@@ -679,7 +679,9 @@ _ocr_log = logging.getLogger("luna.vrchat.ocr")
 
 
 def _name_key(text: str) -> str:
-    return "".join(ch for ch in (text or "").lower() if ch.isalnum())
+    # Same comparison as the world state (handles look-alikes such as "kairuǃ" vs "kairu!")
+    from platforms.vrchat.world_watcher import _name_key as world_name_key
+    return world_name_key(text)
 
 
 def _match_player_name(text: str, known_names: dict[str, str]) -> str | None:

@@ -44,6 +44,18 @@ RE_JOIN = re.compile(r"\[Behaviour\] OnPlayerJoined ([^\r\n(]+)")
 RE_LEFT = re.compile(r"\[Behaviour\] OnPlayerLeft ([^\r\n(]+)")
 RE_LOCAL = re.compile(r'Initialized PlayerAPI "([^"]+)" is local')
 
+
+def _name_key(name: str) -> str:
+    """
+    Comparison key for player names: plain ASCII letters/digits, lowercase.
+    'kairuǃ' (U+01C3 is a *letter* look-alike for '!') and 'kairu!' both -> 'kairu'.
+    Non-Latin names (e.g. Japanese) fall back to all their letters so they still compare.
+    """
+    import unicodedata
+    low = unicodedata.normalize("NFKD", (name or "").lower())
+    ascii_key = "".join(ch for ch in low if ch.isascii() and ch.isalnum())
+    return ascii_key or "".join(ch for ch in low if ch.isalnum())
+
 # Shared Friends+ (~hidden) instance of Kai's Home world so both accounts can join without Invite-Only blocks
 SHARED_DEFAULT_INSTANCE = os.getenv(
     "VRCHAT_SHARED_INSTANCE",
@@ -155,6 +167,10 @@ class VRChatWorldState:
     def __init__(self, self_name: str = "Luna"):
         self._lock = threading.Lock()
         self.self_name = self_name
+        # Luna's own account names, compared by letters/digits only: VRChat logs her name as
+        # "kairuǃ" (U+01C3 look-alike) while .env says "kairu!", so exact matching missed it and
+        # she counted HERSELF as another player.
+        self._self_keys = {k for k in (_name_key(self_name), _name_key(os.getenv("VRCHAT_LUNA_USER", ""))) if k}
         self.world_name: str = "VRChat World"
         self.current_instance_id: str = ""
         self.players: set[str] = set()
@@ -177,9 +193,17 @@ class VRChatWorldState:
             self.players.clear()
             self.recent_events.append(f"Entered world '{self.world_name}'")
 
+    def is_self(self, name: str) -> bool:
+        """True if `name` is Luna's own account (robust to look-alike punctuation)."""
+        return bool(name) and _name_key(name) in self._self_keys
+
+    @property
+    def self_names(self) -> list[str]:
+        return [n for n in (self.self_name, os.getenv("VRCHAT_LUNA_USER", "")) if n]
+
     def player_joined(self, name: str) -> bool:
         clean = name.strip()
-        if not clean or clean.lower() == self.self_name.lower():
+        if not clean or self.is_self(clean):
             return False
         with self._lock:
             is_new = clean not in self.players

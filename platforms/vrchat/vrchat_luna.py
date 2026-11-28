@@ -114,19 +114,6 @@ _LATENCY_MARKS = (
 
 _event_seq = itertools.count()
 
-# Short reactions played while the first real sentence is still being written/synthesized,
-# so there's no dead air. (text, emotion used for its delivery)
-FILLER_LINES = [
-    ("Hmm.", "curious"), ("Wait.", "surprised"), ("Ooh!", "excited"), ("Okay okay.", "neutral"),
-    ("Huh?", "curious"), ("Mm, let me think.", "neutral"), ("Oh?", "curious"), ("Pfft.", "smug"),
-    ("Hmm, hold on.", "neutral"), ("Ah!", "surprised"),
-]
-FILLERS_ENABLED = os.getenv("VRCHAT_FILLERS", "true").lower() not in ("false", "0", "no")
-try:
-    FILLER_AFTER_S = max(0.2, float(os.getenv("VRCHAT_FILLER_AFTER_S", "0.7")))
-except ValueError:
-    FILLER_AFTER_S = 0.7
-FILLER_COOLDOWN_S = 8.0  # not on every single turn
 
 
 @dataclass(order=True)
@@ -496,9 +483,6 @@ class LunaInVRChat:
         self._recent_self: list[tuple[set[str], str]] = []
         self._seen_chatboxes: dict[str, float] = {}
         self._scenery_texts: set[str] = set()  # world text (signs) mistaken for chat; reset per world
-        self._fillers: list[tuple[str, object]] = []  # (text, pre-rendered 48 kHz audio)
-        self._last_filler_text = ""
-        self._last_filler_ts = 0.0
         self._last_speak_end_ts: float = 0.0
         # VRChat Talk-Gate Toggle: when True, Luna ONLY hears you when you talk in VRChat (Hold V or unmute in VRChat).
         # Press F8 anytime (or type 'toggle' in console) to switch between VRC-Talk-Only and Always-Listen!
@@ -587,48 +571,6 @@ class LunaInVRChat:
                 time.sleep(0.025)
 
         threading.Thread(target=_key_watcher, daemon=True).start()
-
-    async def _prepare_fillers(self):
-        """Pre-renders filler reactions with the current voice in the background (skipped on failure)."""
-        if not (self.voice and FILLERS_ENABLED):
-            return
-        for text, emo in FILLER_LINES:
-            while self.busy:  # don't compete with a real reply for the voice model / GPU
-                await asyncio.sleep(0.3)
-            try:
-                seg = await self.voice.synth_sentence(text, emotion=emo, lead_s=0.12, tail_s=0.05)
-            except Exception:
-                log.debug("filler pre-render failed: %s", text, exc_info=True)
-                continue
-            if seg is not None and len(seg) > 0:
-                self._fillers.append((text, seg))
-        if self._fillers:
-            print(f"[voice] {len(self._fillers)} filler reactions ready (play if a reply takes >{FILLER_AFTER_S:.1f}s)")
-
-    def _pick_filler(self):
-        """A random filler (never the same twice in a row), or None if on cooldown / none ready."""
-        if not self._fillers or time.time() - self._last_filler_ts < FILLER_COOLDOWN_S:
-            return None
-        choices = [f for f in self._fillers if f[0] != self._last_filler_text] or self._fillers
-        text, seg = random.choice(choices)
-        self._last_filler_text, self._last_filler_ts = text, time.time()
-        return text, seg
-
-    async def _filler_after_delay(self, player, real: dict, open_ptt, tag: str):
-        """If no real audio has started within FILLER_AFTER_S, play one short reaction to cover the wait."""
-        await asyncio.sleep(FILLER_AFTER_S)
-        if real["put"]:
-            return  # the reply was fast enough; no filler needed
-        pick = self._pick_filler()
-        if pick is None:
-            return
-        text, seg = pick
-        self.speaking = True
-        self.osc.vr_tracker.set_speaking(True)
-        open_ptt()
-        self._remember_self_sentence(text)  # echo filter only: not chatbox, memory or LLM history
-        print(f"{tag} (filler) > {text}")
-        player.put(seg, (None, "neutral"))
 
     UNKNOWN_SPEAKER = "Someone nearby"
 
@@ -990,12 +932,10 @@ class LunaInVRChat:
         tag: str = "luna",
         allow_roam_action: bool = False,
         timing: dict | None = None,
-        filler: bool = False,
     ) -> str:
         """
         Streams the LLM reply sentence by sentence straight into TTS + playback, so Luna starts
         talking as soon as her FIRST sentence is written instead of waiting for the whole reply.
-        filler=True (replies to people) covers a slow start with a short "Hmm."-style reaction.
         """
         t = timing if timing is not None else {}
         loop = asyncio.get_running_loop()
@@ -1026,7 +966,7 @@ class LunaInVRChat:
 
         try:
             spoken = await self._speak_stream(_sentences(), action=action, tag=tag,
-                                              allow_roam_action=allow_roam_action, timing=t, filler=filler)
+                                              allow_roam_action=allow_roam_action, timing=t)
         finally:
             self.osc.typing(False)
         try:
@@ -1042,32 +982,27 @@ class LunaInVRChat:
         tag: str = "luna",
         allow_roam_action: bool = False,
         timing: dict | None = None,
-        filler: bool = False,
     ) -> str:
         """
         Speaks (text, emotion) sentences as they arrive: sentence N+1 is synthesized while sentence N
         plays, PTT stays held for the whole reply, and the chatbox / speech envelope follow the audio.
-        With filler=True, a short pre-rendered reaction ("Hmm.") plays if no real audio is ready
-        within FILLER_AFTER_S. Never interrupted. Only called from the conductor, never concurrently.
+        Never interrupted. Only called from the conductor, never concurrently.
         """
         spoken: list[str] = []
         shown: list[str] = []
         ptt = {"open": False}
-        real = {"put": False}
 
         def open_ptt():
             if self.use_ptt and not ptt["open"]:
-                # Held from the first sound (filler or sentence) through the whole reply
+                # Held from her first sentence through the whole reply
                 self.osc.client.send_message("/input/Voice", 1)
                 ptt["open"] = True
 
         def on_segment_start(samples, meta):  # player thread: this segment's audio is starting NOW
             text, emo = meta
             self._set_thinking(False)
-            if timing is not None:
-                key = "voice" if text else "filler"
-                if key not in timing:
-                    timing[key] = time.time()
+            if timing is not None and "voice" not in timing:
+                timing["voice"] = time.time()
             self.osc.vr_tracker.set_speech_envelope(samples, 48000)
             # One emotion drives voice (already synthesized), face and body language together
             self.osc.apply_emotion_face(emo)
@@ -1080,18 +1015,11 @@ class LunaInVRChat:
                     line = text
                 self.osc.send_chatbox(line)
 
-        use_filler = filler and FILLERS_ENABLED and self.voice is not None and bool(self._fillers)
-        player = self.voice.open_player(on_segment_start) if use_filler else None
-        filler_task = (asyncio.create_task(self._filler_after_delay(player, real, open_ptt, tag))
-                       if use_filler else None)
+        player = None
         move_task = None
         try:
             first = await anext(sentences, None)
             if first is None:
-                if player is not None:  # let a filler that already started finish naturally
-                    player.close()
-                    await asyncio.to_thread(player.wait)
-                    player = None
                 return ""
             # Gesture: explicit request > LLM's [action:x] > what her emotion suggests > keyword guess
             chosen_action = (action or self.ai.last_action or VRChatOSC.gesture_for_emotion(first[1])
@@ -1104,7 +1032,7 @@ class LunaInVRChat:
 
             self.speaking = True
             self.last_activity = time.time()
-            if player is None and self.voice:
+            if self.voice:
                 player = self.voice.open_player(on_segment_start)
             self.osc.vr_tracker.set_speaking(True)
             open_ptt()
@@ -1123,7 +1051,6 @@ class LunaInVRChat:
                     if timing is not None and idx == 0:
                         timing["tts"] = time.time()
                     if seg is not None:
-                        real["put"] = True  # from here on the filler timer stands down
                         player.put(seg, (text, emo))
                     else:
                         self.osc.send_chatbox(text[:CHATBOX_LIMIT])
@@ -1147,8 +1074,6 @@ class LunaInVRChat:
         finally:
             self._set_thinking(False)
             self.osc.vr_tracker.end_hold_pose()
-            if filler_task is not None:
-                filler_task.cancel()
             if player is not None:
                 player.stop_now()
             self.osc.vr_tracker.set_speaking(False)
@@ -1330,7 +1255,6 @@ class LunaInVRChat:
             tag="luna",
             allow_roam_action=bool(requested_action),
             timing=t,
-            filler=True,
         )
 
     # ── Liveliness: blinking + attentive listening nods ────────────────────
@@ -1376,7 +1300,8 @@ class LunaInVRChat:
                     pending.clear()
                     continue
                 players = self.world.snapshot()["players"]
-                bubbles = await asyncio.to_thread(read_chatbox_bubbles, img, players)
+                # Include her own names so her nametag / bubble (e.g. in a mirror) is recognized as HER
+                bubbles = await asyncio.to_thread(read_chatbox_bubbles, img, players + self.world.self_names)
                 avatar_boxes = None  # YOLO only runs if a bubble has no nametag under it
 
                 now = time.time()
@@ -1390,6 +1315,8 @@ class LunaInVRChat:
                         continue
                     if norm in self._scenery_texts or self._is_own_echo(b["text"]):
                         continue
+                    if self.world.is_self(b["text"]) or (b.get("author") and self.world.is_self(b["author"])):
+                        continue  # her own name / her own chat bubble (mirror), not someone talking
                     # A real chat bubble floats over a player: nametag under it, or an avatar below it.
                     # Text on walls/signs (e.g. "Launch Pad") has neither -> remember it as scenery.
                     if not b.get("tag_below"):
@@ -1658,11 +1585,7 @@ class LunaInVRChat:
         total = t["voice"] - first_val
         record["total"] = round(total, 3)
         start_lbl = "after you stopped talking" if "spoke_end" in t else "after input"
-        filler_lbl = ""
-        if "filler" in t:  # a "Hmm." covered the wait; real words came later
-            record["filler_at"] = round(t["filler"] - first_val, 3)
-            filler_lbl = f" (filler at {record['filler_at']:.2f}s)"
-        print(f"[latency] {' | '.join(parts)} => first words {total:.2f}s {start_lbl}{filler_lbl}")
+        print(f"[latency] {' | '.join(parts)} => first sound {total:.2f}s {start_lbl}")
         try:
             with LATENCY_LOG_PATH.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(record) + "\n")
@@ -1809,7 +1732,6 @@ class LunaInVRChat:
         asyncio.create_task(self.perception_loop())
         asyncio.create_task(self.life_loop())
         asyncio.create_task(self.chatbox_watch_loop())
-        asyncio.create_task(self._prepare_fillers())
         if self.vision:
             asyncio.create_task(self.vision_refresh_loop())
         if self.autonomy_enabled:
@@ -1825,6 +1747,11 @@ class LunaInVRChat:
 
 
 def main():
+    # Player names can contain characters a non-UTF-8 console can't show (e.g. "kairuǃ");
+    # never let a print() crash a loop over that.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     logging.basicConfig(
         level=os.getenv("LUNA_LOG_LEVEL", "INFO").upper(),
         format="[%(levelname)s %(name)s] %(message)s",
