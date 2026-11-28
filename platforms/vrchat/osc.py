@@ -29,6 +29,35 @@ from platforms.vrchat.vr_tracker import VirtualVRPoseController
 CHATBOX_LIMIT = 144          # VRChat hard limit per chatbox message
 PAGE_DELAY = 2.2             # VRChat rate-limits the chatbox; ~2s between pages is safe
 
+# Luna's [emo:x] -> Colibri Blind face parameters (apply_cutesy_smug_face kwargs).
+# Emotion indices follow how existing gestures use them: 1 relaxed/smug, 2 joyful, 3 bashful,
+# 4 playful, 5 shocked/sassy. Tune here if a face looks off on the avatar.
+EMOTION_FACE = {
+    "neutral":   dict(blush=0.35, happy=True,  sleepy_smug=False, emotion_idx=1),
+    "happy":     dict(blush=0.45, happy=True,  sleepy_smug=False, emotion_idx=2),
+    "excited":   dict(blush=0.55, happy=True,  sleepy_smug=False, emotion_idx=2, exp_mod_r=True),
+    "smug":      dict(blush=0.42, happy=True,  sleepy_smug=True,  emotion_idx=1),
+    "teasing":   dict(blush=0.50, happy=True,  sleepy_smug=True,  emotion_idx=4, exp_mod_r=True),
+    "annoyed":   dict(blush=0.20, happy=False, sleepy_smug=True,  emotion_idx=5, exp_mod_l=False, exp_mod_r=True),
+    "surprised": dict(blush=0.30, happy=False, sleepy_smug=False, emotion_idx=5),
+    "sad":       dict(blush=0.15, happy=False, sleepy_smug=True,  emotion_idx=1, exp_mod_l=False),
+    "soft":      dict(blush=0.80, happy=True,  sleepy_smug=True,  emotion_idx=3),
+    "curious":   dict(blush=0.35, happy=True,  sleepy_smug=False, emotion_idx=1, exp_mod_r=True),
+}
+
+# Default gesture for an emotion when the LLM didn't pick an [action:x] (stationary, safe mid-sentence)
+EMOTION_GESTURE = {
+    "happy": ("clap", "cutesy_idle"),
+    "excited": ("cheer",),
+    "smug": ("stare_smug",),
+    "teasing": ("point", "stare_smug"),
+    "annoyed": ("sassy_react",),
+    "surprised": ("sassy_react",),
+    "sad": ("cutesy_idle",),
+    "soft": ("blush",),
+    "curious": ("cutesy_idle",),
+}
+
 
 def _ease_scale(progress: float, duration: float) -> float:
     """Cosine/sine ease-in/ease-out envelope in [0.0, 1.0] for natural analog stick motion."""
@@ -52,6 +81,7 @@ class VRChatOSC:
         self._last_eye_pitch = -1.5
         self._last_eye_yaw = 0.0
         self._last_eye_closed = 0.12
+        self.current_emotion = "smug"  # face to return to after a gesture (smug = her resting look)
         # 60 Hz 6-DOF Virtual VR Head + Left/Right Hands + Joystick streamer (UDP 127.0.0.1:27015 -> driver_luna.dll)
         self.vr_tracker = VirtualVRPoseController()
         self.vr_tracker.start()
@@ -266,6 +296,22 @@ class VRChatOSC:
         self.set_param("VRCFaceBlendH", 0.50 if happy else -0.35)
         self.set_param("VRCFaceBlendV", 0.20 if sleepy_smug else 0.0)
 
+    def apply_emotion_face(self, emotion: str | None):
+        """Sets the avatar face for one of Luna's emotions and remembers it as the face to return to."""
+        emo = (emotion or "neutral").lower()
+        face = EMOTION_FACE.get(emo, EMOTION_FACE["neutral"])
+        self.current_emotion = emo if emo in EMOTION_FACE else "neutral"
+        self.apply_cutesy_smug_face(**face)
+
+    def restore_face(self):
+        """Back to the current emotion's face (used when a gesture's own expression finishes)."""
+        self.apply_cutesy_smug_face(**EMOTION_FACE.get(self.current_emotion, EMOTION_FACE["smug"]))
+
+    @staticmethod
+    def gesture_for_emotion(emotion: str | None) -> str | None:
+        options = EMOTION_GESTURE.get((emotion or "").lower())
+        return random.choice(options) if options else None
+
     async def trigger_colibri_blink(self):
         """Natural eyelid blink that preserves Luna's current eye gaze direction."""
         p, y, prev_c = self._last_eye_pitch, self._last_eye_yaw, self._last_eye_closed
@@ -304,7 +350,7 @@ class VRChatOSC:
             await asyncio.sleep(max(0.5, duration))
         finally:
             self.set_param("VRCEmote", 0)
-            self.apply_cutesy_smug_face(blush=0.40, happy=True, sleepy_smug=True, emotion_idx=1)
+            self.restore_face()
 
     # ── High-Level Expressive Actions & Autonomous Body Language ───────────
 
@@ -388,7 +434,7 @@ class VRChatOSC:
             else:
                 await self.emote(4, duration=2.4, happy=True, blush=0.95, emotion_idx=2)
             self.set_param("Headpat", False)
-            self.apply_cutesy_smug_face(blush=0.45, happy=True, sleepy_smug=True, emotion_idx=1)
+            self.restore_face()
 
         elif action == "boop":
             self.apply_cutesy_smug_face(blush=0.75, happy=True, sleepy_smug=False, emotion_idx=4, exp_mod_r=True)
@@ -404,7 +450,7 @@ class VRChatOSC:
             self.set_param("Slap", True)
             await asyncio.sleep(1.6)
             self.set_param("Slap", False)
-            self.apply_cutesy_smug_face(blush=0.45, happy=True, sleepy_smug=True, emotion_idx=1)
+            self.restore_face()
 
         elif action == "stick":
             # Toggles Colibri Blind's hand stick prop ('Sticc') and points/waves it!
@@ -416,29 +462,19 @@ class VRChatOSC:
             else:
                 await self.emote(3, duration=2.2, happy=True, blush=0.45, emotion_idx=2)
 
-        elif action == "stare_smug":
-            # Calm, consistent smug expression (no random emotion flickering!)
-            self.apply_cutesy_smug_face(
-                blush=0.42,
-                happy=True,
-                sleepy_smug=True,
-                emotion_idx=1,
-                exp_mod_l=True,
-                exp_mod_r=False,
-            )
-            await asyncio.sleep(0.4)
-
-        elif action == "cutesy_idle":
-            # Steady relaxed baseline expression (blinking is handled gently by gaze_track_loop)
-            self.apply_cutesy_smug_face(
-                blush=0.35,
-                happy=True,
-                sleepy_smug=False,
-                emotion_idx=1,
-                exp_mod_l=True,
-                exp_mod_r=False,
-            )
-            await asyncio.sleep(0.3)
+        elif action in ("stare_smug", "cutesy_idle"):
+            if self.vr_tracker.speaking:
+                # Face-only "gestures" while talking: keep the sentence's emotion face instead of overriding it
+                self.restore_face()
+            elif action == "stare_smug":
+                # Calm, consistent smug expression (no random emotion flickering!)
+                self.apply_cutesy_smug_face(blush=0.42, happy=True, sleepy_smug=True, emotion_idx=1,
+                                            exp_mod_l=True, exp_mod_r=False)
+            else:
+                # Steady relaxed baseline expression (blinking is handled gently by gaze_track_loop)
+                self.apply_cutesy_smug_face(blush=0.35, happy=True, sleepy_smug=False, emotion_idx=1,
+                                            exp_mod_l=True, exp_mod_r=False)
+            await asyncio.sleep(0.4 if action == "stare_smug" else 0.3)
 
         elif action == "jump":
             await self.jump()

@@ -11,12 +11,31 @@ by VRCX), Luna automatically knows:
     * When someone new joins or leaves, so she can greet or react on her own!
 """
 import asyncio
+import logging
 import os
 import re
 import threading
 import time
 from collections import deque
 from pathlib import Path
+
+log = logging.getLogger("luna.vrchat.world")
+
+# Strong refs so fire-and-forget event tasks aren't garbage-collected mid-run
+_event_tasks: set[asyncio.Task] = set()
+
+
+def _on_event_done(task: asyncio.Task):
+    _event_tasks.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        log.error("VRChat event handler failed", exc_info=task.exception())
+
+
+def _fire_event(on_event, kind: str, value: str):
+    """Runs the handler as its own task so slow handlers never stall log tailing."""
+    task = asyncio.create_task(on_event(kind, value))
+    _event_tasks.add(task)
+    task.add_done_callback(_on_event_done)
 
 RE_ROOM = re.compile(r"\[Behaviour\] (?:Joining or Creating Room|Entering Room): (.+)")
 RE_WORLD_ID = re.compile(r"\[Behaviour\] Joining (wrld_[^\r\n]+)")
@@ -142,7 +161,12 @@ class VRChatWorldState:
         self.behavior_mode: str = "roam"       # Default: full freedom to explore, approach friends, and chat (say 'chill' anytime to stay put!)
         self.last_action: str = "looking at Kai"
         self.visual_scene: str = ""
+        self.visual_scene_ts: float = 0.0
+        self.visual_source: str = ""          # "cloud" (real description) or "local" (rough guess)
         self.recent_events: deque[str] = deque(maxlen=5)
+        # Account name -> what Luna should call them (Kai's main account shows up as a player in logs)
+        self.host_name = os.getenv("VRCHAT_HOST_NAME", "Kai").strip() or "Kai"
+        self.main_account = os.getenv("VRCHAT_MAIN_USER", "DumAlcoholicPa3").strip()
 
     def set_world(self, name: str):
         with self._lock:
@@ -178,10 +202,31 @@ class VRChatWorldState:
         with self._lock:
             self.last_action = action
 
-    def set_visual_scene(self, scene: str):
+    def set_visual_scene(self, scene: str, source: str = "cloud"):
         with self._lock:
             if scene:
                 self.visual_scene = scene.strip()
+                self.visual_scene_ts = time.time()
+                self.visual_source = source
+
+    def is_host_account(self, name: str) -> bool:
+        return bool(name) and name.strip().lower() in (self.main_account.lower(), self.host_name.lower())
+
+    def display_name(self, name: str) -> str:
+        """How Luna should refer to a player account (Kai's main account -> 'Kai')."""
+        return self.host_name if self.is_host_account(name) else name
+
+    def other_players(self) -> list[str]:
+        """Players in the room who are NOT Kai (and not Luna)."""
+        return [p for p in self.snapshot()["players"] if not self.is_host_account(p)]
+
+    def fresh_scene(self, max_age_s: float = 40.0) -> tuple[str, float] | None:
+        """(description, age_s) of a recent CLOUD vision description, or None if stale / only a rough guess."""
+        with self._lock:
+            age = time.time() - self.visual_scene_ts
+            if self.visual_scene and self.visual_source == "cloud" and age <= max_age_s:
+                return self.visual_scene, age
+        return None
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -195,23 +240,39 @@ class VRChatWorldState:
             }
 
     def get_prompt_context(self) -> str:
+        """
+        Compact PERCEPTION block: only things Luna actually knows, with freshness, so she doesn't
+        invent details. Kai's main account is shown as Kai; stale or guess-only vision is left out.
+        """
         snap = self.snapshot()
-        players_str = ", ".join(snap["players"][:10]) if snap["players"] else "just you and Kai nearby"
-        events_str = "; ".join(snap["events"][-3:]) if snap["events"] else "hanging out"
-        vision_str = f" What your eyes currently see in front of you: \"{snap['visual_scene']}\"." if snap["visual_scene"] else ""
-        mode_desc = (
-            "freely roaming and exploring the room on your own account"
-            if snap["mode"] == "roam"
-            else "hanging out in one spot next to Kai"
-        )
+        names = [self.display_name(p) for p in snap["players"]]
+        kai_here = self.host_name in names
+        others = [n for n in names if n != self.host_name]
+        if others:
+            people = ", ".join(others[:10]) + (f" (plus {self.host_name})" if kai_here else "")
+        else:
+            people = f"just {self.host_name}" if kai_here else "nobody else right now"
+        events = "; ".join(self.display_name_text(e) for e in snap["events"][-3:]) or "nothing new"
+        scene = self.fresh_scene()
+        if scene:
+            sight = f"what you saw {int(scene[1])}s ago: \"{scene[0]}\""
+        else:
+            sight = "you haven't looked around recently, so you don't know details of what's in front of you"
+        mode = {"roam": "roaming around", "follow": f"following {self.host_name}",
+                "chill": "staying in one spot"}.get(snap["mode"], snap["mode"])
         return (
-            f"[LIVE VRCHAT STATE: You are physically inside VRChat on your own avatar account. "
-            f"Current world: \"{snap['world']}\". "
-            f"People in room: {players_str}. "
-            f"Your movement state: {mode_desc} (last move: {snap['last_action']})."
-            f"{vision_str} "
-            f"Recent events: {events_str}.]"
+            f"[PERCEPTION - the only things you know right now. World: \"{snap['world']}\". "
+            f"Others in the room: {people} (you don't know where anyone is standing unless Sight says so). "
+            f"Recent: {events}. Sight: {sight}. You are {mode}. "
+            f"Never invent what you see, where people are, who said something, or past events; "
+            f"if you don't know, say so playfully or ask.]"
         )
+
+    def display_name_text(self, text: str) -> str:
+        """Replaces Kai's account name inside event strings ('DumAlcoholicPa3 joined' -> 'Kai joined')."""
+        if self.main_account and self.main_account in text:
+            return text.replace(self.main_account, self.host_name)
+        return text
 
 
 async def watch_vrchat_logs(state: VRChatWorldState, on_event, log_dir: Path | None = None):
@@ -263,19 +324,19 @@ async def watch_vrchat_logs(state: VRChatWorldState, on_event, log_dir: Path | N
                     if m_room:
                         world = m_room.group(1).strip()
                         state.set_world(world)
-                        await on_event("world_change", world)
+                        _fire_event(on_event, "world_change", world)
                     m_wid = RE_WORLD_ID.search(line)
                     if m_wid:
                         state.current_instance_id = m_wid.group(1).strip()
                     m_inv = RE_INVITE_WORLD.search(line)
                     if m_inv:
                         invited_world = m_inv.group(1).strip()
-                        await on_event("invite_received", invited_world)
+                        _fire_event(on_event, "invite_received", invited_world)
                     m_join = RE_JOIN.search(line)
                     if m_join:
                         player = m_join.group(1).strip()
                         if state.player_joined(player):
-                            await on_event("player_join", player)
+                            _fire_event(on_event, "player_join", player)
                     m_left = RE_LEFT.search(line)
                     if m_left:
                         state.player_left(m_left.group(1).strip())

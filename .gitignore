@@ -28,7 +28,9 @@ Thumbs.db
 **/temp_audio_*.mp3
 **/temp_audio_*.wav
 luna_memory.json
+luna/datasets/long_term_memory.json
 platforms/vrchat/last_eye_view.jpg
+platforms/vrchat/latency_log.jsonl
 *.pt
 dist/
 build/

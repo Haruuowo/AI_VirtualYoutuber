@@ -8,6 +8,7 @@ import ctypes
 from ctypes import wintypes
 import io
 import json
+import logging
 import os
 import re
 import threading
@@ -89,7 +90,7 @@ gdi32.GetDIBits.restype = ctypes.c_int
 def find_vrchat_windows() -> list[tuple[int, tuple[int, int, int, int], int]]:
     """
     Returns all visible non-minimized VRChat windows as [(hwnd, (l, t, r, b), area), ...],
-    sorted from smallest area (Luna's 854x480 window) to largest (main window).
+    sorted from smallest area to largest. Use find_luna_window() to pick Luna's.
     """
     found = []
 
@@ -115,6 +116,37 @@ def find_vrchat_windows() -> list[tuple[int, tuple[int, int, int, int], int]]:
     user32.EnumWindows(enum_cb, 0)
     found.sort(key=lambda item: item[2])
     return found
+
+
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+_PID_IS_LUNA: dict[int, bool] = {}
+
+
+def _is_luna_window(hwnd: int) -> bool:
+    """True if the window belongs to Luna's VRChat process (launched with --profile=1). Cached per PID."""
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    p = int(pid.value)
+    if p not in _PID_IS_LUNA:
+        try:
+            import psutil
+            cmd = " ".join(psutil.Process(p).cmdline()).lower()
+            if not cmd:
+                return False  # unreadable: don't cache, fall back to size
+            _PID_IS_LUNA[p] = "--profile=1" in cmd
+        except Exception:
+            return False  # unknown (e.g. access denied): don't cache, fall back to size
+    return _PID_IS_LUNA[p]
+
+
+def find_luna_window():
+    """Luna's VRChat window: the --profile=1 process if identifiable, else the smallest VRChat window."""
+    wins = find_vrchat_windows()
+    for win in wins:
+        if _is_luna_window(win[0]):
+            return win
+    return wins[0] if wins else None
 
 
 def _capture_hwnd_printwindow(hwnd: int, width: int, height: int) -> Image.Image | None:
@@ -154,16 +186,16 @@ def _capture_hwnd_printwindow(hwnd: int, width: int, height: int) -> Image.Image
 
 def capture_luna_vrchat_frame(max_w: int = 384, max_h: int = 216, save_debug: bool = True) -> Image.Image | None:
     """
-    Captures Luna's VRChat window (prefers the smaller VRChat window when two are open),
+    Captures Luna's VRChat window (identified by its --profile=1 process, else the smaller window),
     saves a debug copy to `platforms/vrchat/last_eye_view.jpg`, and returns a resized PIL Image
-    (default 384x216 for low-token Vision LLM calls, or 854x480 for crisp OCR).
+    (default 384x216 for low-token Vision LLM calls, or full window size for crisp OCR).
     """
-    wins = find_vrchat_windows()
-    if not wins:
+    win = find_luna_window()
+    if win is None:
         # Do NOT fall back to full-desktop grab (which captures VS Code / black terminal!)
         return None
 
-    hwnd, (l, t, r, b), _ = wins[0]
+    hwnd, (l, t, r, b), _ = win
     w, h = r - l, b - t
     img = None
     try:
@@ -367,10 +399,11 @@ def _parse_vision_json(raw: str) -> dict:
             return {
                 "scene": str(data.get("scene", "")).strip(),
                 "steer": str(data.get("steer", "look_around")).strip(),
+                "source": "cloud",
             }
         except Exception:
             pass
-    return {"scene": cleaned[:200], "steer": "look_around"}
+    return {"scene": cleaned[:200], "steer": "look_around", "source": "cloud"}
 
 
 class VRChatVision:
@@ -412,6 +445,11 @@ class VRChatVision:
         return f"{light_desc} {tone}"
 
     def _analyze_local_opencv(self, img: Image.Image) -> dict:
+        res = self._analyze_local_opencv_raw(img)
+        res["source"] = "local"  # rough heuristic guess, not a real description
+        return res
+
+    def _analyze_local_opencv_raw(self, img: Image.Image) -> dict:
         """
         Instant (~15 ms, 0 API tokens) YOLOv8-nano character detector + OpenCV room analyzer.
         Detects real avatars, counts them, gauges distance, and chooses non-twitchy steering.
@@ -574,7 +612,7 @@ class VRChatVision:
         """
         img = await asyncio.to_thread(capture_luna_vrchat_frame)
         if img is None:
-            return {"scene": "", "steer": "look_around", "wall": False}
+            return {"scene": "", "steer": "look_around", "wall": False, "source": "none"}
 
         wall = await asyncio.to_thread(is_facing_blank_wall, img)
 
@@ -604,7 +642,7 @@ class VRChatVision:
             self.last_scene = scene
             self.last_steer = steer
             self.last_seen_ts = time.time()
-        return {"scene": scene, "steer": steer, "wall": wall}
+        return {"scene": scene, "steer": steer, "wall": wall, "source": res.get("source", "local")}
 
 
 _OCR_ENGINE = None
@@ -630,79 +668,148 @@ def _get_ocr():
     return _OCR_ENGINE
 
 
-def read_chatbox_bubbles(img: Image.Image) -> list[str]:
+_ocr_log = logging.getLogger("luna.vrchat.ocr")
+
+
+def _name_key(text: str) -> str:
+    return "".join(ch for ch in (text or "").lower() if ch.isalnum())
+
+
+def _match_player_name(text: str, known_names: dict[str, str]) -> str | None:
+    """Returns the real player name if OCR'd `text` looks like one of the known nametags."""
+    key = _name_key(text)
+    if len(key) < 3 or not known_names:
+        return None
+    if key in known_names:
+        return known_names[key]
+    import difflib
+    best = difflib.get_close_matches(key, list(known_names), n=1, cutoff=0.8)
+    if best:
+        return known_names[best[0]]
+    for k, real in known_names.items():  # OCR often clips a long nametag
+        if len(key) >= 4 and (key in k or k in key):
+            return real
+    return None
+
+
+def parse_chatbox_ocr(result, gray: np.ndarray, frame_h: int, frame_w: int,
+                      known_names: list[str] | None = None) -> list[dict]:
     """
-    Detects and reads VRChat floating chatbox bubbles (white text inside dark rounded
-    rectangles) from an 854x480 capture of Luna's VRChat window.
+    Turns raw RapidOCR results into chatbox bubbles:
+      [{"text", "conf" (lowest line confidence), "box": (x1, y1, x2, y2), "author": name or None}, ...]
+    Pixel thresholds are tuned at 480p and scaled with the frame height.
     """
-    if img is None:
-        return []
-    arr = np.asarray(img)
-    h, w, _ = arr.shape
-    # Crop out bottom 14% HUD strip
-    crop = arr[: int(h * 0.86), :, :]
-    gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
-
-    try:
-        ocr = _get_ocr()
-        result, _ = ocr(crop)
-    except Exception:
-        return []
-
-    if not result:
-        return []
-
-    lines: list[tuple[float, float, str]] = []
-    for item in result:
+    scale = max(0.5, frame_h / 480.0)
+    names = {_name_key(n): n for n in (known_names or []) if _name_key(n)}
+    lines: list[dict] = []
+    name_tags: list[tuple[str, float, float, float]] = []  # (name, center_x, top_y, width)
+    other_lines: list[tuple[float, float]] = []            # (center_x, top_y) of non-bubble text
+    for item in result or []:
         box, text, conf = item[0], str(item[1]).strip(), float(item[2])
-        if conf < 0.62 or not text:
+        if not text:
+            continue
+        xs = [int(pt[0]) for pt in box]
+        ys = [int(pt[1]) for pt in box]
+        player = _match_player_name(text, names)
+        if player and conf >= 0.5:
+            name_tags.append((player, (min(xs) + max(xs)) / 2.0, float(min(ys)), float(max(xs) - min(xs))))
+            continue  # a nametag is never chat text
+        if conf < 0.62:
+            _ocr_log.debug("rejected (low conf %.2f): %r", conf, text)
+            other_lines.append(((min(xs) + max(xs)) / 2.0, float(min(ys))))
             continue
         low = re.sub(r"\s+", " ", text).strip().lower()
         if low in _UI_NOISE_TEXTS or set(low) <= {".", " ", "-", "_"}:
             continue
-
-        xs = [int(pt[0]) for pt in box]
-        ys = [int(pt[1]) for pt in box]
-        x1 = max(0, min(xs) - 6)
-        x2 = min(w, max(xs) + 6)
-        y1 = max(0, min(ys) - 6)
-        y2 = min(crop.shape[0], max(ys) + 6)
+        pad = int(6 * scale)
+        x1, x2 = max(0, min(xs) - pad), min(frame_w, max(xs) + pad)
+        y1, y2 = max(0, min(ys) - pad), min(gray.shape[0], max(ys) + pad)
         if x2 <= x1 or y2 <= y1:
             continue
-
         patch = gray[y1:y2, x1:x2]
         # VRChat chatbox signature: bright white text (p95 > 185) on dark translucent bubble (p25 < 105)
-        if float(np.percentile(patch, 95)) < 185.0 or float(np.percentile(patch, 25)) > 105.0:
+        p95, p25 = float(np.percentile(patch, 95)), float(np.percentile(patch, 25))
+        if p95 < 185.0 or p25 > 105.0:
+            _ocr_log.debug("rejected (not bubble-coloured p95=%.0f p25=%.0f): %r", p95, p25, text)
+            other_lines.append(((min(xs) + max(xs)) / 2.0, float(min(ys))))  # e.g. an unknown nametag pill
             continue
-
-        lines.append((float(min(ys)), float(min(xs)), text))
+        lines.append({"y": float(min(ys)), "x": float(min(xs)), "text": text, "conf": conf,
+                      "box": [min(xs), min(ys), max(xs), max(ys)]})
 
     if not lines:
         return []
 
     # Merge vertically adjacent lines belonging to the same multi-line chatbox bubble
-    lines.sort(key=lambda it: (it[0], it[1]))
-    bubbles: list[str] = []
-    cur_y, cur_x, cur_txt = lines[0]
-    for y, x, txt in lines[1:]:
-        if abs(y - cur_y) <= 28.0 and abs(x - cur_x) <= 90.0:
-            cur_txt = f"{cur_txt} {txt}"
-            cur_y = y
+    lines.sort(key=lambda it: (it["y"], it["x"]))
+    groups: list[list[dict]] = [[lines[0]]]
+    for ln in lines[1:]:
+        last = groups[-1][-1]
+        if abs(ln["y"] - last["y"]) <= 28.0 * scale and abs(ln["x"] - groups[-1][0]["x"]) <= 90.0 * scale:
+            groups[-1].append(ln)
         else:
-            bubbles.append(cur_txt)
-            cur_y, cur_x, cur_txt = y, x, txt
-    bubbles.append(cur_txt)
+            groups.append([ln])
 
-    clean_bubbles: list[str] = []
-    for b in bubbles:
-        b = re.sub(r"\s+", " ", b).strip()
-        low = b.lower()
-        if low in _UI_NOISE_TEXTS:
+    bubbles: list[dict] = []
+    for g in groups:
+        text = re.sub(r"\s+", " ", " ".join(ln["text"] for ln in g)).strip()
+        low = text.lower()
+        if low in _UI_NOISE_TEXTS or (len(text) < 4 and low not in _SHORT_VALID_CHAT):
             continue
-        if len(b) < 4 and low not in _SHORT_VALID_CHAT:
-            continue
-        clean_bubbles.append(b)
-    return clean_bubbles
+        bx1 = min(ln["box"][0] for ln in g)
+        by1 = min(ln["box"][1] for ln in g)
+        bx2 = max(ln["box"][2] for ln in g)
+        by2 = max(ln["box"][3] for ln in g)
+        # The writer's nametag floats just BELOW their chatbox bubble, roughly centred under it
+        author = None
+        best_dy = 1e9
+        cx = (bx1 + bx2) / 2.0
+        reach_x = (bx2 - bx1) * 0.75 + 20 * scale
+
+        def _below(ncx: float, ny: float) -> float | None:
+            dy = ny - by2
+            return dy if (-4 * scale <= dy <= 140.0 * scale and abs(ncx - cx) <= reach_x) else None
+
+        for name, ncx, ny, nw in name_tags:
+            dy = ny - by2
+            if -4 * scale <= dy <= 140.0 * scale and abs(ncx - cx) <= max(bx2 - bx1, nw) * 0.75 + 20 * scale:
+                if dy < best_dy:
+                    author, best_dy = name, dy
+        # Some non-bubble text right under it (an unknown player's nametag) = it's floating over a player
+        tag_below = author is not None or any(_below(ox, oy) is not None for ox, oy in other_lines)
+        bubbles.append({"text": text, "conf": min(ln["conf"] for ln in g),
+                        "box": (bx1, by1, bx2, by2), "author": author, "tag_below": tag_below})
+    return bubbles
+
+
+def bubble_over_avatar(box: tuple, avatar_boxes: list[tuple]) -> bool:
+    """True if a chat bubble box sits above (roughly over the head of) one of the detected avatars."""
+    bx1, by1, bx2, by2 = box[:4]
+    cx = (bx1 + bx2) / 2.0
+    for ax1, ay1, ax2, ay2, *_ in avatar_boxes:
+        aw, ah = ax2 - ax1, ay2 - ay1
+        if ax1 - 0.6 * aw <= cx <= ax2 + 0.6 * aw and ay1 - 1.3 * ah <= by2 <= ay1 + 0.35 * ah:
+            return True
+    return False
+
+
+def read_chatbox_bubbles(img: Image.Image, known_names: list[str] | None = None) -> list[dict]:
+    """
+    Detects and reads VRChat floating chatbox bubbles (white text inside dark rounded rectangles)
+    from a capture of Luna's VRChat window, and names the writer when their nametag is visible
+    under the bubble. See parse_chatbox_ocr() for the returned dicts.
+    """
+    if img is None:
+        return []
+    arr = np.asarray(img)
+    h, w, _ = arr.shape
+    crop = arr[: int(h * 0.86), :, :]  # crop out the bottom HUD strip
+    gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+    try:
+        result, _ = _get_ocr()(crop)
+    except Exception:
+        _ocr_log.debug("OCR failed", exc_info=True)
+        return []
+    return parse_chatbox_ocr(result, gray, h, w, known_names)
 
 
 def is_visual_question(text: str) -> bool:
@@ -711,7 +818,7 @@ def is_visual_question(text: str) -> bool:
     return bool(
         re.search(
             r"\b(what do you see|look at|can you see|see me|my avatar|what am i wearing|"
-            r"how do i look|rate my avatar|what is in front|where am i|follow me|come to me|"
+            r"how do i look|rate my avatar|what is in front|where am i|"
             r"look here|watch this|in the mirror|what color|describe|around you)\b",
             low,
         )

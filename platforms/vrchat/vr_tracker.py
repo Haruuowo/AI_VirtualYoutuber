@@ -22,6 +22,21 @@ import threading
 import time
 
 
+# Luna's [emo:x] -> (head pitch offset deg [- = down], head roll offset deg, gesture size, gesture tempo)
+EMOTION_POSE = {
+    "neutral":   (0.0,   0.0, 1.00, 1.00),
+    "happy":     (2.0,   4.0, 1.20, 1.10),
+    "excited":   (7.0,   0.0, 1.45, 1.25),
+    "smug":      (-3.0, 10.0, 0.85, 0.90),
+    "teasing":   (0.0,   8.0, 1.10, 1.05),
+    "annoyed":   (-2.0, -5.0, 1.30, 1.15),
+    "surprised": (9.0,   0.0, 1.35, 1.20),
+    "sad":       (-7.0,  2.0, 0.55, 0.75),
+    "soft":      (-4.0,  7.0, 0.60, 0.80),
+    "curious":   (2.0,  12.0, 1.00, 1.00),
+}
+
+
 def euler_deg_to_quat(pitch_x: float, yaw_y: float, roll_z: float) -> tuple[float, float, float, float]:
     """Converts (pitch_x, yaw_y, roll_z) in degrees to (qw, qx, qy, qz)."""
     rx = math.radians(pitch_x) * 0.5
@@ -64,6 +79,7 @@ class VirtualVRPoseController:
         self.addr = (host, port)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.speaking = False
+        self.emotion = "neutral"
         self.current_action = "idle"
         self.action_until = 0.0
         self.action_started = 0.0
@@ -90,6 +106,11 @@ class VirtualVRPoseController:
 
     def stop(self):
         self._running = False
+
+    def set_emotion(self, emotion: str | None):
+        """Body-language emotion; per-frame smoothing makes posture changes glide, never snap."""
+        emo = (emotion or "neutral").lower()
+        self.emotion = emo if emo in EMOTION_POSE else "neutral"
 
     def set_speaking(self, speaking: bool):
         self.speaking = bool(speaking)
@@ -332,11 +353,18 @@ class VirtualVRPoseController:
             r_x, r_y, r_z = 0.14, 1.70, -0.20
             r_pitch, r_yaw = 70.0, scan * 0.5
 
+        # ── Emotion body language (head posture) while not mid-gesture ──────
+        emo_pitch, emo_roll, emo_gain, emo_tempo = EMOTION_POSE.get(self.emotion, EMOTION_POSE["neutral"])
+        if act in ("idle", "cutesy_idle", "stare_smug"):
+            h_pitch += emo_pitch
+            h_roll += emo_roll
+
         # ── Audio-Synced Conversational Hand & Head Talking Overlay ────────
         if self.speaking and act in ("idle", "cutesy_idle", "stare_smug"):
             # Driven by live 60 Hz RMS speech envelope so nods & hand gestures match real syllables!
-            energy = self._current_speech_energy(t)
-            talk_t = t * 4.2
+            # Emotion scales how big/fast she gestures (excited = big & quick, sad/soft = small & slow)
+            energy = min(1.25, self._current_speech_energy(t) * emo_gain)
+            talk_t = t * 4.2 * emo_tempo
             h_pitch += -energy * 6.5 + math.sin(talk_t) * (1.5 + energy * 3.0)
             h_roll += math.cos(talk_t * 0.7) * (2.5 + energy * 5.5)
             h_z -= energy * 0.025

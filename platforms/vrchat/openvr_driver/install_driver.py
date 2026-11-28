@@ -63,19 +63,33 @@ def ensure_steamvr_chaperone():
         chap_path.write_text(json.dumps(out, indent=2), encoding="utf-8")
         print(f"[install] Wrote calibrated Standing Chaperone -> {chap_path}")
 
-    # Also ensure SteamVR Safe Mode never blocks driver_luna after an abrupt restart
+    # Also ensure SteamVR Safe Mode never blocks driver_luna after an abrupt restart,
+    # and that the SteamVR dashboard never covers Luna's view (her virtual hands can't click
+    # "Resume Game"). Set LUNA_STEAMVR_DASHBOARD=1 to keep the dashboard enabled.
+    # NOTE: SteamVR rewrites this file on exit, so this only sticks when SteamVR is closed.
     vrsettings_path = STEAM_CONFIG_DIR / "steamvr.vrsettings"
     if vrsettings_path.exists():
         try:
             cfg = json.loads(vrsettings_path.read_text(encoding="utf-8"))
+            changed = False
             luna_sec = cfg.setdefault("driver_luna", {})
             if luna_sec.get("blocked_by_safe_mode") or not luna_sec.get("enable", True):
                 luna_sec["blocked_by_safe_mode"] = False
                 luna_sec["enable"] = True
-                vrsettings_path.write_text(json.dumps(cfg, indent=3), encoding="utf-8")
+                changed = True
                 print("[install] Cleared SteamVR Safe Mode block on driver_luna")
-        except Exception:
-            pass
+            keep_dashboard = os.getenv("LUNA_STEAMVR_DASHBOARD", "").lower() in ("1", "true", "yes")
+            dash_sec = cfg.setdefault("dashboard", {})
+            want_enabled = bool(keep_dashboard)
+            if dash_sec.get("enableDashboard", True) != want_enabled:
+                dash_sec["enableDashboard"] = want_enabled
+                changed = True
+                state = "enabled" if want_enabled else "disabled (so it never blocks Luna's view)"
+                print(f"[install] SteamVR dashboard {state}")
+            if changed:
+                vrsettings_path.write_text(json.dumps(cfg, indent=3), encoding="utf-8")
+        except Exception as e:
+            print(f"[install] Could not update steamvr.vrsettings: {e}")
 
 
 def install():

@@ -27,6 +27,8 @@ _STOPWORDS = {
 }
 
 _WORD_RE = re.compile(r"[a-z0-9']+")
+# Rows about Neuro-sama's universe (other characters/lore) make Luna repeat those "facts" as her own
+_LORE_RE = re.compile(r"\b(vedal|neuro|evil|anny|harrison|turtles?|tutel|filian|camila|swarm)\b", re.IGNORECASE)
 
 
 def _tokenize(text: str) -> list[str]:
@@ -61,6 +63,8 @@ class SassyDatasetRetriever:
                     continue
                 try:
                     rec = json.loads(line)
+                    if _LORE_RE.search(rec["instruction"] + " " + rec["output"]):
+                        continue
                     tokens = set(_tokenize(rec["instruction"] + " " + rec["output"]))
                     q_tokens = set(_tokenize(rec["instruction"]))
                     rec["_tokens"] = tokens
@@ -109,7 +113,7 @@ class SassyDatasetRetriever:
         examples = self.retrieve_examples(query, top_k=2, random_anchors=1)
         if not examples:
             return ""
-        lines = ["[PLAYFUL & WITTY STYLE EXAMPLES (keep it lighthearted, fun, and friendly, never mean):]"]
+        lines = ["[STYLE EXAMPLES - copy the tone only, never the facts or events in them:]"]
         for ex in examples:
             act = ex.get("action", "stare_smug")
             lines.append(f"- User: \"{ex['instruction']}\" -> Luna: \"[action:{act}] {ex['output']}\"")
@@ -119,10 +123,21 @@ class SassyDatasetRetriever:
 class PersistentMemory:
     """Lightweight JSON-backed episodic memory for facts about Kai & VRChat players."""
 
+    # Lasting personal facts only (bare "i'm"/"i am" saved junk like "i'm tired")
     _FACT_PATTERNS = re.compile(
-        r"\b(my name is|call me|i'm |i am |i love|i hate|i like|i play|my favorite|my friend|remember that|don't forget|i am studying|i work on|i'm from|this is my friend)\b",
+        r"\b(my name is|call me|i love|i hate|i like|i really like|i play|i main|my favou?rite|"
+        r"remember that|don't forget|i'm studying|i am studying|i work on|i work as|i'm from|i am from|"
+        r"this is my friend|my birthday is|i'm learning|i am learning)\b",
         re.IGNORECASE,
     )
+    # Never write personal identifying info to disk (phone numbers, emails, addresses, socials, passwords)
+    _PII_PATTERNS = re.compile(
+        r"(\b\d{3}[\s.-]?\d{3,4}[\s.-]?\d{4}\b|[\w.+-]+@[\w-]+\.[\w.]+|\b(i live at|my address|"
+        r"street|password|passcode|my number is|social security|credit card)\b)",
+        re.IGNORECASE,
+    )
+    MAX_FACTS = 60
+    MAX_FRIENDS = 40
 
     _IGNORE_FRIEND_NAMES = {
         "kai", "system", "vrchat friend", "another vrchat player",
@@ -142,9 +157,13 @@ class PersistentMemory:
                 self.facts = []
 
     def _save(self):
+        # Separate caps so friend entries never push personal facts out
+        friends = [f for f in self.facts if f.get("friend")][-self.MAX_FRIENDS:]
+        facts = [f for f in self.facts if not f.get("friend")][-self.MAX_FACTS:]
+        self.facts = sorted(friends + facts, key=lambda f: f.get("ts", 0))
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(self.facts[-80:], indent=2, ensure_ascii=False), encoding="utf-8")
+            self.path.write_text(json.dumps(self.facts, indent=2, ensure_ascii=False), encoding="utf-8")
         except Exception:
             pass
 
@@ -153,7 +172,7 @@ class PersistentMemory:
         clean = (name or "").strip()
         if not clean or clean.lower() in self._IGNORE_FRIEND_NAMES:
             return
-        if clean.lower().startswith(("other player", "nearby player")):
+        if clean.lower().startswith(("other player", "nearby player", "someone nearby")):
             return
         detail = f"met in {world}" if world else "VRChat friend of Kai"
         if note:
@@ -174,8 +193,12 @@ class PersistentMemory:
         """Automatically saves notable personal facts or explicit 'remember' statements."""
         if not message or user == "System" or message.startswith("[System:"):
             return
+        if str(user).strip().lower().startswith(("someone nearby", "other player", "nearby player")):
+            return  # can't attribute a fact to an unidentified speaker
         clean = message.strip()
         if len(clean) < 5 or len(clean) > 180:
+            return
+        if self._PII_PATTERNS.search(clean):
             return
         if self._FACT_PATTERNS.search(clean):
             entry = f"{user}: {clean}"

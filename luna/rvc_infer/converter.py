@@ -195,6 +195,8 @@ class RVCv2Converter:
         f0_up_key: float = 0.0,
         protect: float = 0.33,
         style_contour: str = "neutral",
+        lead_s: float = 0.18,
+        tail_s: float = 0.45,
     ) -> np.ndarray:
         """
         Converts input TTS audio (`samples` at `sr_in` Hz) into Gawr Gura's voice
@@ -311,9 +313,10 @@ class RVCv2Converter:
         if peak > 0.01:
             s48 = (s48 / peak) * 0.88
 
-        # Prepend 180ms & append 450ms zero silence so VB-Cable and VRChat uSpeak never clip start/tail
-        lead_sil = np.zeros(int(48000 * 0.18), dtype=np.float32)
-        tail_sil = np.zeros(int(48000 * 0.45), dtype=np.float32)
+        # Prepend/append zero silence so VB-Cable and VRChat uSpeak never clip start/tail
+        # (defaults 180ms / 450ms; streaming sentence-by-sentence passes smaller values to avoid gaps)
+        lead_sil = np.zeros(int(48000 * max(0.0, lead_s)), dtype=np.float32)
+        tail_sil = np.zeros(int(48000 * max(0.0, tail_s)), dtype=np.float32)
         s48 = np.concatenate((lead_sil, s48, tail_sil))
 
         return np.column_stack((s48, s48))

@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import time
 import random
 import asyncio
 from collections import deque
@@ -23,6 +24,47 @@ how you talk (CRITICAL - LIVELY, EMOTIONAL, VEDAL-AND-NEURO BANTER):
 
 _ACTION_TAG_RE = re.compile(r"^\s*\[(?:action|emote|move)\s*:\s*([a-z0-9_]+)\s*\]\s*", re.IGNORECASE)
 _ANY_ACTION_TAG_RE = re.compile(r"\[(?:action|emote|move)\s*:\s*([a-z0-9_]+)\s*\]", re.IGNORECASE)
+# Any control tag: [action:wave], [emo:smug], [emotion:happy] ...
+_ANY_TAG_RE = re.compile(r"\[\s*(action|emote|move|emo|emotion|mood)\s*:\s*([a-z0-9_]+)\s*\]", re.IGNORECASE)
+_UNCLOSED_BRACKET_RE = re.compile(r"\[[^\]]*$")      # e.g. a reply cut off as "[action:po"
+_SENTENCE_END_RE = re.compile(r"^(.*[.!?])[^.!?]*$", re.DOTALL)
+# A finished sentence inside streamed text: punctuation (+ closing quote/bracket) followed by whitespace
+_STREAM_BOUNDARY_RE = re.compile(r"[.!?]+[\"')\]]*\s+")
+
+# Voice emotions the LLM can pick per reply (or per sentence); drive TTS delivery.
+VALID_EMOTIONS = {
+    "neutral", "happy", "excited", "smug", "teasing", "annoyed",
+    "surprised", "sad", "soft", "curious",
+}
+
+# Grounding rules (the model knows Neuro-sama lore from pretraining and will happily invent shared history)
+GROUNDING_INSTRUCTION = (
+    "IDENTITY & MEMORY: you are Luna, made by Kai. You are NOT Neuro-sama: you have no sister, twin or AI "
+    "family (no 'Evil'), and you don't know Vedal. If someone assumes otherwise, playfully correct them. "
+    "You only remember people and events listed in your LONG-TERM MEMORY; if someone asks whether you "
+    "remember them or something and it isn't there, admit it with a joke instead of pretending."
+)
+
+EMOTION_TAG_INSTRUCTION = (
+    "VOICE EMOTION TAG (REQUIRED): start every reply with [emo:X] where X is one of "
+    "neutral, happy, excited, smug, teasing, annoyed, surprised, sad, soft, curious. "
+    "It sets your tone of voice, so pick what you actually feel. You may switch emotion "
+    "mid-reply by putting another [emo:X] before a later sentence. "
+    "Example: [emo:surprised] Wait, seriously?! [emo:smug] [action:point] Called it. "
+    "WRITE LIKE YOU TALK OUT LOUD: open with a quick spoken reaction when it fits (Wait, Ugh, Hah, Hmm, "
+    "Ooh, Pfft, Hmph, Ehehe, Oh please), use '...' for a dramatic pause, '?!' for disbelief, and keep "
+    "sentences short so each one lands."
+)
+
+# Fallback order when the active Groq model is rate-limited (chat-capable models only).
+GROQ_CHAT_POOL = (
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+)
+PRIMARY_RETRY_AFTER_S = 600.0  # after a failover, try the configured model again after 10 min
+# Reply creativity: lower = fewer invented details (was 0.82)
+REPLY_TEMPERATURE = float(os.getenv("LUNA_TEMPERATURE", "0.7") or 0.7)
 
 VALID_ACTIONS = {
     "stare_smug", "point", "blush", "wave", "clap", "cheer", "dance",
@@ -31,6 +73,52 @@ VALID_ACTIONS = {
     "wander_step", "turn_left", "turn_right", "spin", "happy_hop", "stop",
     "headpat", "boop", "sassy_react", "stick", "hug",
 }
+
+
+class _SentenceStreamer:
+    """
+    Accumulates streamed LLM text and emits each finished sentence (cleaned, with its emotion)
+    the moment it completes. Leading [emo:x]/[action:x] tags are absorbed before the first sentence.
+    """
+
+    def __init__(self, handler: "AIHandler", on_sentence):
+        self.h = handler
+        self.on_sentence = on_sentence
+        self.buf = ""
+        self.sentences: list[str] = []
+
+    @property
+    def emitted(self) -> bool:
+        return bool(self.sentences)
+
+    def feed(self, delta: str):
+        self.buf += delta
+        while True:
+            m = _STREAM_BOUNDARY_RE.search(self.buf)
+            if not m:
+                return
+            # Don't split inside an unclosed tag like "[emo: sm"
+            head = self.buf[:m.end()]
+            if head.count("[") > head.count("]"):
+                return
+            self.buf = self.buf[m.end():]
+            self._emit(head)
+
+    def _emit(self, raw: str):
+        self.h._absorb_tags(raw)  # tags before/inside this sentence set its emotion
+        text = self.h._clean_spoken(raw)
+        if text:
+            self.sentences.append(text)
+            self.on_sentence(text, self.h.last_emotion or "neutral")
+
+    def finish(self, truncated: bool) -> str:
+        tail, self.buf = self.buf, ""
+        if tail.strip():
+            if truncated:
+                self.h._absorb_tags(tail)  # keep tags, drop the cut-off words
+            else:
+                self._emit(tail)
+        return " ".join(self.sentences)
 
 
 def load_persona_config():
@@ -58,6 +146,8 @@ class AIHandler:
             self.model = model or os.getenv('OLLAMA_MODEL', 'dolphin-llama3:8b')
         else:
             self.model = model or os.getenv('GROQ_MODEL', 'qwen/qwen3.8-27b')
+            self.primary_model = self.model
+            self._primary_retry_at = 0.0
             from groq import Groq
             # max_retries=0 ensures instant (<0.1s) failover across Groq model pools on 429
             self.client = Groq(api_key=os.getenv('GROQ_API_KEY'), max_retries=0)
@@ -69,6 +159,7 @@ class AIHandler:
         self.retriever = SassyDatasetRetriever()
         self.long_term_memory = PersistentMemory()
         self.last_action: str | None = None
+        self.last_emotion: str | None = None
 
         persona = load_persona_config()
         self.character_name = persona["name"]
@@ -76,30 +167,70 @@ class AIHandler:
         self.system_prompt = persona["system_prompt"]
 
         self.moods = [
-            "animated, sassy, and playfully superior",
-            "expressive, bratty, and teasing",
-            "bouncy, sharp-tongued, and smug",
-            "dramatic, witty, and roasting Kai affectionately",
+            "animated, playful, and a little smug",
+            "expressive, teasing, and warm",
+            "bouncy, witty, and cheeky",
+            "dramatic, funny, and roasting Kai affectionately",
         ]
+        # One vibe per session (a new random mood every message made her personality jump around)
+        self.session_mood = random.choice(self.moods)
 
     def set_world_state(self, world_state):
         """Attach or update the shared world state."""
         self.world_state = world_state
 
+    def _absorb_tags(self, text: str):
+        """Reads every [action:x] / [emo:x] tag in `text` into last_action / last_emotion (first action wins)."""
+        for kind, value in _ANY_TAG_RE.findall(text or ""):
+            kind, value = kind.lower(), value.lower()
+            if kind in ("action", "emote", "move"):
+                if value in VALID_ACTIONS and self.last_action is None:
+                    self.last_action = value
+            elif value in VALID_EMOTIONS:
+                self.last_emotion = value
+
+    @staticmethod
+    def _clean_spoken(text: str) -> str:
+        """Removes control tags / stage directions; returns '' if nothing speakable is left."""
+        cleaned = _ANY_TAG_RE.sub("", text or "")
+        cleaned = _UNCLOSED_BRACKET_RE.sub("", cleaned).strip()
+        cleaned = filter_response(cleaned)
+        if not any(ch.isalnum() for ch in cleaned):
+            return ""
+        return cleaned
+
     def _extract_action_and_clean(self, raw_text: str) -> str:
-        """Extracts optional [action:...] tag into self.last_action and cleans the spoken reply."""
+        """Extracts [action:...] / [emo:...] tags into last_action / last_emotion and cleans the spoken reply."""
         self.last_action = None
+        self.last_emotion = None
         if not raw_text:
             return ""
-        m = _ACTION_TAG_RE.search(raw_text) or _ANY_ACTION_TAG_RE.search(raw_text)
-        if m:
-            candidate = m.group(1).lower().strip()
-            if candidate in VALID_ACTIONS:
-                self.last_action = candidate
-        cleaned = _ANY_ACTION_TAG_RE.sub("", raw_text).strip()
-        return filter_response(cleaned)
+        self._absorb_tags(raw_text)
+        return self._clean_spoken(raw_text)
+
+    @staticmethod
+    def _trim_truncated(text: str) -> str | None:
+        """For a reply cut off by max_tokens: keep up to the last full sentence, or None if nothing usable."""
+        m = _SENTENCE_END_RE.match(text.strip())
+        if m and len(m.group(1).split()) >= 2:
+            return m.group(1).strip()
+        return None
 
     # ── LLM Dispatch ─────────────────────────────────────────────
+
+    @staticmethod
+    def _groq_kwargs(target_model: str, messages, max_tokens: int, temperature: float) -> dict:
+        # max_tokens is only a ceiling (you pay for tokens actually generated), so keep it roomy
+        # enough that short replies never get cut mid-sentence. gpt-oss also spends tokens reasoning.
+        m_low = (target_model or "").lower()
+        kw = dict(model=target_model, temperature=temperature, messages=messages)
+        if "qwen" in m_low:
+            kw.update(max_tokens=max(max_tokens, 150), reasoning_effort="none")
+        elif "gpt-oss" in m_low:
+            kw.update(max_tokens=max(max_tokens, 450), reasoning_effort="low")
+        else:
+            kw.update(max_tokens=max(max_tokens, 150))
+        return kw
 
     def _call_llm(self, messages, max_tokens=60, temperature=0.80):
         if self.provider == 'ollama':
@@ -131,37 +262,14 @@ class AIHandler:
                 raise
         else:
             def _make_groq_kwargs(target_model: str):
-                m_low = (target_model or "").lower()
-                if "qwen" in m_low:
-                    return dict(
-                        model=target_model,
-                        max_tokens=max(max_tokens, 75),
-                        temperature=temperature,
-                        reasoning_effort="none",
-                        messages=messages,
-                    )
-                if "gpt-oss" in m_low:
-                    return dict(
-                        model=target_model,
-                        max_tokens=max(max_tokens, 220),
-                        temperature=temperature,
-                        reasoning_effort="low",
-                        messages=messages,
-                    )
-                return dict(
-                    model=target_model,
-                    max_tokens=max(max_tokens, 80),
-                    temperature=temperature,
-                    messages=messages,
-                )
+                return self._groq_kwargs(target_model, messages, max_tokens, temperature)
 
-            groq_pool = (
-                self.model,
-                "qwen/qwen3.8-27b",
-                "openai/gpt-oss-safeguard-20b",
-                "openai/gpt-oss-120b",
-                "openai/gpt-oss-20b",
-            )
+            # After a failover, go back to the configured model once its cooldown has passed
+            if self.model != self.primary_model and time.time() >= self._primary_retry_at:
+                print(f"[AI Failover] retrying primary brain {self.primary_model}")
+                self.model = self.primary_model
+
+            groq_pool = (self.model, self.primary_model, *GROQ_CHAT_POOL)
             tried = set()
             last_err = None
             for target_model in groq_pool:
@@ -170,12 +278,20 @@ class AIHandler:
                 tried.add(target_model)
                 try:
                     resp = self.client.chat.completions.create(**_make_groq_kwargs(target_model))
-                    text = (resp.choices[0].message.content or "").strip()
+                    choice = resp.choices[0]
+                    text = (choice.message.content or "").strip()
+                    if text and getattr(choice, "finish_reason", None) == "length":
+                        trimmed = self._trim_truncated(text)
+                        print(f"[AI] {target_model} hit max_tokens; "
+                              f"{'trimmed to last full sentence' if trimmed else 'discarding cut-off reply'}")
+                        text = trimmed or ""
                     if not text:
                         continue
                     if target_model != self.model:
-                        print(f"[AI Failover] {self.model} rate-limited -> switched active brain to {target_model}")
+                        print(f"[AI Failover] {self.model} unavailable -> switched active brain to {target_model}")
                         self.model = target_model
+                        if target_model != self.primary_model:
+                            self._primary_retry_at = time.time() + PRIMARY_RETRY_AFTER_S
                     return text
                 except Exception as e:
                     last_err = e
@@ -201,7 +317,8 @@ class AIHandler:
 
     def _build_system_prompt(self, mood: str, query: str = "") -> str:
         """Constructs system prompt with current mood, live world context, long-term memory, and Hugging Face dataset examples."""
-        prompt = f"{self.system_prompt}\n\n[current stream vibe: {mood}]"
+        prompt = (f"{self.system_prompt}\n- {GROUNDING_INSTRUCTION}\n- {EMOTION_TAG_INSTRUCTION}"
+                  f"\n\n[current stream vibe: {mood}]")
         if self.world_state:
             game_context = self.world_state.get_prompt_context()
             if game_context:
@@ -222,10 +339,10 @@ class AIHandler:
 
     # ── Core Synchronous Methods ──────────────────────────────────
 
-    def generate_response(self, message, platform, username):
-        mood = random.choice(self.moods)
+    def _prepare_messages(self, message, platform, username) -> list[dict]:
+        """Builds the LLM message list (and records the user turn in rolling memory)."""
         query_str = str(message)
-        full_system = self._build_system_prompt(mood, query=query_str)
+        full_system = self._build_system_prompt(self.session_mood, query=query_str)
 
         is_system_prompt = (username == "System") or query_str.strip().startswith("[System:")
         if is_system_prompt:
@@ -233,20 +350,116 @@ class AIHandler:
             messages = self._build_messages(full_system)
             messages.append({"role": "user", "content": query_str})
         else:
-            self.long_term_memory.maybe_remember(username, query_str)
             host_name = os.getenv("VRCHAT_HOST_NAME", "Kai").strip().lower()
-            if str(username).strip().lower() == host_name:
+            uname = str(username).strip()
+            unknown = uname.lower().startswith("someone nearby")
+            if not unknown:
+                # Only remember facts from people we can actually identify
+                self.long_term_memory.maybe_remember(username, query_str)
+            if uname.lower() == host_name:
                 speaker_tag = f"{username} (your creator, {platform})"
+            elif unknown:
+                speaker_tag = (f"{username} (an unidentified player, not Kai; you don't know who, so don't "
+                               f"guess a name, {platform})")
             else:
-                speaker_tag = f"{username} (another VRChat player — NOT Kai, {platform})"
+                speaker_tag = f"{username} (another VRChat player, not Kai, {platform})"
             self.memory.append({"role": "user", "content": f"{speaker_tag}: {message}"})
             messages = self._build_messages(full_system)
+        return messages
+
+    def generate_response_stream(self, message, platform, username, on_sentence) -> str | None:
+        """
+        Streams the reply and calls on_sentence(text, emotion) for each finished, cleaned sentence
+        as soon as it is complete, so TTS can start on sentence 1 while the LLM is still writing.
+        Sets last_action / last_emotion from tags. Returns the full spoken reply (or None).
+        Blocking: run it in a worker thread.
+        """
+        self.last_action = None
+        self.last_emotion = None
+        messages = self._prepare_messages(message, platform, username)
+        try:
+            full = self._stream_llm(messages, on_sentence, max_tokens=65, temperature=REPLY_TEMPERATURE)
+        except Exception as e:
+            print(f"AI generation error ({self.provider} / {self.model}): {e}")
+            return None
+        if not full:
+            return None
+        self._remember_reply(message, username, full)
+        return full
+
+    def _remember_reply(self, message, username, reply: str):
+        """Stores Luna's reply; for self-initiated lines, add a tiny context turn so history isn't orphaned."""
+        if username == "System" or str(message).strip().startswith("[System:"):
+            self.memory.append({"role": "user", "content": "(no one spoke; you said this on your own)"})
+        self.memory.append({"role": "assistant", "content": reply})
+
+    def _stream_llm(self, messages, on_sentence, max_tokens=65, temperature=REPLY_TEMPERATURE) -> str:
+        """Groq streaming with failover (only before the first sentence is out). Ollama: emit after completion."""
+        if self.provider == "ollama":
+            raw = self._call_llm(messages, max_tokens=max_tokens, temperature=temperature)
+            streamer = _SentenceStreamer(self, on_sentence)
+            streamer.feed(raw)
+            return streamer.finish(truncated=False)
+
+        if self.model != self.primary_model and time.time() >= self._primary_retry_at:
+            print(f"[AI Failover] retrying primary brain {self.primary_model}")
+            self.model = self.primary_model
+
+        tried = set()
+        last_err = None
+        for target_model in (self.model, self.primary_model, *GROQ_CHAT_POOL):
+            if not target_model or target_model in tried:
+                continue
+            tried.add(target_model)
+            streamer = _SentenceStreamer(self, on_sentence)
+            try:
+                kwargs = self._groq_kwargs(target_model, messages, max_tokens, temperature)
+                finish = None
+                for chunk in self.client.chat.completions.create(stream=True, **kwargs):
+                    if not chunk.choices:
+                        continue
+                    choice = chunk.choices[0]
+                    delta = getattr(choice.delta, "content", None) or ""
+                    if delta:
+                        streamer.feed(delta)
+                    if choice.finish_reason:
+                        finish = choice.finish_reason
+                if finish == "length":
+                    print(f"[AI] {target_model} hit max_tokens; dropping the unfinished last sentence")
+                full = streamer.finish(truncated=(finish == "length"))
+                if not full:
+                    continue
+                if target_model != self.model:
+                    print(f"[AI Failover] {self.model} unavailable -> switched active brain to {target_model}")
+                    self.model = target_model
+                    if target_model != self.primary_model:
+                        self._primary_retry_at = time.time() + PRIMARY_RETRY_AFTER_S
+                return full
+            except Exception as e:
+                last_err = e
+                if streamer.emitted:
+                    # Already speaking: keep what we have instead of restarting on another model
+                    print(f"[AI] stream from {target_model} broke mid-reply: {e}")
+                    return streamer.finish(truncated=True)
+                err_str = str(e)
+                if '429' in err_str or 'rate_limit' in err_str:
+                    continue
+                raise
+        if last_err is not None:
+            raise last_err
+        return ""
+
+    def generate_response(self, message, platform, username):
+        messages = self._prepare_messages(message, platform, username)
 
         try:
-            raw_text = self._call_llm(messages, max_tokens=65, temperature=0.82)
+            raw_text = self._call_llm(messages, max_tokens=65, temperature=REPLY_TEMPERATURE)
             filtered = self._extract_action_and_clean(raw_text.strip())
+            if not filtered:
+                print(f"[AI] empty/unspeakable reply from {self.model}: {raw_text[:60]!r}")
+                return None
 
-            self.memory.append({"role": "assistant", "content": filtered})
+            self._remember_reply(message, username, filtered)
             return filtered
         except Exception as e:
             print(f"AI generation error ({self.provider} / {self.model}): {e}")
