@@ -416,6 +416,12 @@ class VRChatVision:
 
     def __init__(self):
         self.gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+        # Which cloud model describes the scene: auto (Gemini if keyed, else Groq), gemini, groq, or local
+        self.provider = os.getenv("VISION_PROVIDER", "auto").strip().lower()
+        if self.provider == "groq":
+            self.gemini_key = ""          # keep Gemini's free quota for other uses
+        elif self.provider == "local":
+            self.gemini_key = ""
         self.gemini_model = os.getenv("GEMINI_VISION_MODEL", "gemini-2.5-flash").strip()
         self.api_key = os.getenv("GROQ_API_KEY", "").strip()
         self.model = os.getenv("VISION_MODEL", "qwen/qwen3.8-27b").strip()
@@ -571,7 +577,8 @@ class VRChatVision:
         if self.gemini_key:
             return self._call_gemini_vision_sync(b64, prompt)
 
-        if not self.api_key:
+        if not self.api_key or self.provider in ("local", "gemini"):
+            # local: never call a cloud model; gemini chosen but no key: don't silently use Groq
             return self._analyze_local_opencv(img)
 
         from groq import Groq

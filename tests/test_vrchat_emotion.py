@@ -1,0 +1,122 @@
+"""Phase 3 checks: one emotion drives voice + face + gesture + body (no VRChat, no audio device)."""
+import asyncio
+import math
+import sys
+import threading
+import time
+import types
+
+import numpy as np
+
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
+from luna.brain import VALID_EMOTIONS  # noqa: E402
+from luna.voice import EMOTION_STYLES  # noqa: E402
+from platforms.vrchat.osc import EMOTION_FACE, EMOTION_GESTURE, VRChatOSC  # noqa: E402
+from platforms.vrchat.vr_tracker import EMOTION_POSE, VirtualVRPoseController  # noqa: E402
+import platforms.vrchat.vrchat_luna as vl  # noqa: E402
+
+# 1. Coverage: every emotion the LLM may emit is handled everywhere
+for name, table in [("voice", EMOTION_STYLES), ("face", EMOTION_FACE), ("pose", EMOTION_POSE)]:
+    missing = VALID_EMOTIONS - set(table)
+    assert not missing, f"{name} table missing {missing}"
+assert all(g in {"clap", "cutesy_idle", "cheer", "stare_smug", "point", "sassy_react", "blush"}
+           for opts in EMOTION_GESTURE.values() for g in opts)
+print("coverage OK")
+
+# 2. Body language: sad droops + small gestures, excited lifts + big gestures
+def head_and_hand(emotion):
+    vr = VirtualVRPoseController()
+    vr.set_emotion(emotion)
+    vr.speaking = True
+    vr._speech_env = [0.8] * 600
+    vr._speech_start_ts = 0.0
+    pitches, hand_y = [], []
+    for k in range(300):  # 5 s at 60 Hz, let smoothing settle
+        p = vr._compute_poses(k / 60.0)
+        hq = p[3:7]
+        pitches.append(vr._smooth_state[3])
+        hand_y.append(vr._smooth_state[13])
+    return float(np.mean(pitches[-120:])), float(np.ptp(hand_y[-120:])), float(np.mean(hand_y[-120:]))
+
+sad, exc, neu = head_and_hand("sad"), head_and_hand("excited"), head_and_hand("neutral")
+print(f"head pitch  sad {sad[0]:.1f}  neutral {neu[0]:.1f}  excited {exc[0]:.1f}")
+print(f"hand height sad {sad[2]:.3f}  neutral {neu[2]:.3f}  excited {exc[2]:.3f}")
+assert sad[0] < neu[0] < exc[0], "sad should look down, excited up"
+assert sad[2] < exc[2], "excited gestures should lift hands higher than sad"
+print("body language OK")
+
+# 3. Speaker wiring: face/posture follow each sentence's audio, gesture picked from emotion
+events = []
+
+
+class FakeTracker:
+    speaking = False
+    def set_speaking(self, s): self.speaking = s
+    def set_speech_envelope(self, *a): pass
+    def set_emotion(self, e): events.append(f"pose:{e}")
+    def set_thinking(self, t): pass
+    def end_hold_pose(self): pass
+    think_side = 1.0
+
+
+class FakeOSC:
+    def __init__(self):
+        self.client = types.SimpleNamespace(send_message=lambda a, v: None)
+        self.vr_tracker = FakeTracker()
+    def typing(self, on): pass
+    def set_eyes(self, **k): pass
+    def send_chatbox(self, text): pass
+    def apply_emotion_face(self, e): events.append(f"face:{e}")
+    async def perform(self, action): events.append(f"perform:{action}")
+    async def say(self, text): pass
+
+
+class FakePlayer:
+    def __init__(self, cb):
+        self.cb, self.items, self.closed = cb, [], False
+        self.cv = threading.Condition()
+        self.t = threading.Thread(target=self.run, daemon=True); self.t.start()
+    def put(self, s, meta=None):
+        with self.cv: self.items.append((s, meta)); self.cv.notify()
+    def close(self):
+        with self.cv: self.closed = True; self.cv.notify()
+    stop_now = close
+    def wait(self): self.t.join()
+    def run(self):
+        while True:
+            with self.cv:
+                while not self.items and not self.closed: self.cv.wait()
+                if not self.items: return
+                s, meta = self.items.pop(0)
+            self.cb(s, meta); events.append(f"play:{meta[0]}"); time.sleep(0.05)
+
+
+class FakeVoice:
+    def open_player(self, cb): return FakePlayer(cb)
+    async def synth_sentence(self, text, emotion=None, lead_s=0.0, tail_s=0.12):
+        return np.zeros((2400, 2), dtype=np.float32)
+
+
+async def speak():
+    luna = object.__new__(vl.LunaInVRChat)
+    luna.ai = types.SimpleNamespace(last_action=None)
+    luna.voice, luna.osc = FakeVoice(), FakeOSC()
+    luna.world = types.SimpleNamespace(snapshot=lambda: {"mode": "roam"}, record_action=lambda a: None)
+    luna.use_ptt, luna._recent_self, luna.speaking = False, [], False
+    luna.thinking = False
+
+    async def sents():
+        for item in [("Ugh, you muted me.", "annoyed"), ("Fine, I forgive you.", "soft")]:
+            yield item
+    await luna._speak_stream(sents(), tag="luna")
+
+asyncio.run(speak())
+print(events)
+i_face_annoyed = events.index("face:annoyed")
+assert events[i_face_annoyed + 1] == "pose:annoyed" and events[i_face_annoyed + 2] == "play:Ugh, you muted me."
+i_soft = events.index("face:soft")
+assert events[i_soft + 2] == "play:Fine, I forgive you."
+assert "perform:sassy_react" in events, "annoyed should pick the sassy_react gesture"
+assert events[-2:] == ["pose:neutral", "face:smug"], "settles back to resting look"
+print("speaker wiring OK")
+print("\nALL EMOTION CHECKS PASSED")

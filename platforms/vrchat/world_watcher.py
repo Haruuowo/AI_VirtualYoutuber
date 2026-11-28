@@ -166,6 +166,9 @@ class VRChatWorldState:
         self.recent_events: deque[str] = deque(maxlen=5)
         # Account name -> what Luna should call them (Kai's main account shows up as a player in logs)
         self.host_name = os.getenv("VRCHAT_HOST_NAME", "Kai").strip() or "Kai"
+        # Which account Luna's VRChat window (Profile 1) is logged into, read from its log
+        self.luna_account: str = ""
+        self.luna_log_is_profile1: bool = False
         self.main_account = os.getenv("VRCHAT_MAIN_USER", "DumAlcoholicPa3").strip()
 
     def set_world(self, name: str):
@@ -208,6 +211,12 @@ class VRChatWorldState:
                 self.visual_scene = scene.strip()
                 self.visual_scene_ts = time.time()
                 self.visual_source = source
+
+    def wrong_account(self) -> bool:
+        """True if Luna's own window (a confirmed --profile=1 log) is logged into Kai's main account.
+        Then anything she says or does would happen AS Kai, so the brain must stay silent."""
+        return (self.luna_log_is_profile1 and bool(self.luna_account) and bool(self.main_account)
+                and self.luna_account.strip().lower() == self.main_account.strip().lower())
 
     def is_host_account(self, name: str) -> bool:
         return bool(name) and name.strip().lower() in (self.main_account.lower(), self.host_name.lower())
@@ -301,6 +310,12 @@ async def watch_vrchat_logs(state: VRChatWorldState, on_event, log_dir: Path | N
                     except Exception:
                         pass
                 current_path = newest
+                state.luna_account = ""
+                try:
+                    head = current_path.read_text(encoding="utf-8", errors="ignore")[:8000]
+                    state.luna_log_is_profile1 = "Arg: --profile=1" in head
+                except OSError:
+                    state.luna_log_is_profile1 = False
                 file_obj = current_path.open("r", encoding="utf-8", errors="ignore")
                 # Pre-scan existing file for current world & players without firing old events
                 for line in file_obj:
@@ -316,6 +331,9 @@ async def watch_vrchat_logs(state: VRChatWorldState, on_event, log_dir: Path | N
                     m_left = RE_LEFT.search(line)
                     if m_left:
                         state.player_left(m_left.group(1))
+                    m_local = RE_LOCAL.search(line)
+                    if m_local:
+                        state.luna_account = m_local.group(1).strip()
 
             if file_obj:
                 line = file_obj.readline()
@@ -340,6 +358,9 @@ async def watch_vrchat_logs(state: VRChatWorldState, on_event, log_dir: Path | N
                     m_left = RE_LEFT.search(line)
                     if m_left:
                         state.player_left(m_left.group(1).strip())
+                    m_local = RE_LOCAL.search(line)
+                    if m_local:
+                        state.luna_account = m_local.group(1).strip()
                     line = file_obj.readline()
 
             await asyncio.sleep(1.0)

@@ -1678,6 +1678,31 @@ class LunaInVRChat:
             return
         await self._generate_and_speak(prompt, "System", action=action, tag=ev.tag)
 
+    async def account_guard_loop(self):
+        """
+        Every 2s: if Luna's VRChat window (Profile 1) is logged into Kai's main account, close the
+        OSC/headset output gate so nothing is said or done as Kai; reopen it once she's on her own account.
+        """
+        last_warn = 0.0
+        while True:
+            await asyncio.sleep(2.0)
+            wrong = self.world.wrong_account()
+            if wrong:
+                if self.osc.enabled:
+                    self.osc.set_enabled(False)
+                    last_warn = 0.0
+                if time.time() - last_warn > 60.0:
+                    last_warn = time.time()
+                    print("\n" + "!" * 64)
+                    print(f"[guard] Luna's VRChat window is logged in as '{self.world.luna_account}' "
+                          f"(your main account).")
+                    print("[guard] She is muted and frozen so nothing happens as you. In her window:")
+                    print("[guard]   Esc -> Settings -> Log Out, then log in as her account (not Google/Steam).")
+                    print("!" * 64 + "\n")
+            elif not self.osc.enabled:
+                self.osc.set_enabled(True)
+                print(f"[guard] Luna is on '{self.world.luna_account or 'her own account'}' again; resuming.")
+
     async def vision_refresh_loop(self):
         """Keeps a recent scene description cached so replies never wait on cloud vision."""
         interval = max(15.0, float(os.getenv("VRCHAT_VISION_REFRESH_S", "45") or 45))
@@ -1699,6 +1724,10 @@ class LunaInVRChat:
         while True:
             ev = await self.events.get()
             if self._is_expired(ev):
+                continue
+            if self.world.wrong_account():
+                # Her window is logged into Kai's account: speaking now would happen AS Kai
+                print(f"[guard] dropped {ev.kind} ({ev.user or ev.tag}): Luna's window is on the wrong account")
                 continue
             if ev.kind == "chat":
                 ev = self._merge_pending_chat(ev)
@@ -1742,7 +1771,14 @@ class LunaInVRChat:
         print(f"  Dataset   : {len(self.ai.retriever.rows)} rows (HuggingFace Neuro-sama-QnA + neuro.alpha + Sassy/Smug)")
         eyes_desc = "OFF"
         if self.vision:
-            cloud_v = f"Gemini {self.vision.gemini_model}" if self.vision.gemini_key else self.vision.model
+            if self.vision.provider == "local":
+                cloud_v = "local only (VISION_PROVIDER=local)"
+            elif self.vision.gemini_key:
+                cloud_v = f"Gemini {self.vision.gemini_model}"
+            elif self.vision.provider == "gemini":
+                cloud_v = "local only (VISION_PROVIDER=gemini but no GEMINI_API_KEY)"
+            else:
+                cloud_v = f"Groq {self.vision.model}"
             eyes_desc = f"ON ({cloud_v} + YOLOv8-nano avatar tracking)"
         print(f"  Eyes      : {eyes_desc}")
         print(f"  VRChat    : world='{snap['world']}' | players={snap['players'] or ['(solo)']}")
@@ -1769,6 +1805,7 @@ class LunaInVRChat:
             self.start_all_ears()
         asyncio.create_task(self.console_loop())
         self.osc.start_drive()
+        asyncio.create_task(self.account_guard_loop())
         asyncio.create_task(self.perception_loop())
         asyncio.create_task(self.life_loop())
         asyncio.create_task(self.chatbox_watch_loop())

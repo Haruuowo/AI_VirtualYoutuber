@@ -228,6 +228,9 @@ class AIHandler:
             kw.update(max_tokens=max(max_tokens, 150), reasoning_effort="none")
         elif "gpt-oss" in m_low:
             kw.update(max_tokens=max(max_tokens, 450), reasoning_effort="low")
+            if "gpt-oss-20b" in m_low:
+                # Weakest backup: invents the most details in eval_hallucination.py, so keep it cooler
+                kw["temperature"] = min(temperature, 0.5)
         else:
             kw.update(max_tokens=max(max_tokens, 150))
         return kw

@@ -79,6 +79,7 @@ class VirtualVRPoseController:
         self.addr = (host, port)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.speaking = False
+        self.paused = False  # set by the wrong-account guard
         self.listening = False
         self.thinking = False
         self.think_side = 1.0
@@ -524,7 +525,15 @@ class VirtualVRPoseController:
         ]
 
     def _loop(self):
+        sent_pause_packet = False
         while self._running:
+            if self.paused and sent_pause_packet:
+                # Wrong-account guard: headset/hands frozen, sticks released, nothing streamed
+                time.sleep(1.0 / 60.0)
+                continue
+            if self.paused:
+                self.reset_locomotion()  # final packet has every stick/button at zero
+            sent_pause_packet = self.paused
             t = time.monotonic()
             floats = self._compute_poses(t)
             floats.extend([

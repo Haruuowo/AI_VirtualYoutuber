@@ -71,12 +71,25 @@ def _ease_scale(progress: float, duration: float) -> float:
     return 1.0
 
 
+class _GatedClient:
+    """OSC client that silently drops every message while the gate is closed (wrong-account guard)."""
+
+    def __init__(self, client, is_open):
+        self._client = client
+        self._is_open = is_open
+
+    def send_message(self, address, value):
+        if self._is_open():
+            self._client.send_message(address, value)
+
+
 class VRChatOSC:
     def __init__(self, host: str | None = None, port: int | None = None, use_vr: bool = True):
         self.host = host or os.getenv("VRCHAT_OSC_HOST", "127.0.0.1")
         self.port = int(port or os.getenv("VRCHAT_OSC_PORT", "9000"))
         self.use_vr = bool(use_vr)
-        self.client = SimpleUDPClient(self.host, self.port)
+        self.enabled = True  # False = wrong account logged in: send nothing at all
+        self.client = _GatedClient(SimpleUDPClient(self.host, self.port), lambda: self.enabled)
         self._move_lock = asyncio.Lock()
         # Continuous drive (smooth following): target (forward, turn) the 30 Hz loop eases toward
         self._drive_target = (0.0, 0.0)
@@ -176,6 +189,17 @@ class VRChatOSC:
                 self._send_drive(0.0, 0.0)  # land exactly on zero once, then stay quiet
                 active = False
             self.drive_state = (cur_f, cur_t)
+
+    def set_enabled(self, enabled: bool):
+        """Open/close the output gate. Closing first stops all movement so nothing is left held down."""
+        if not enabled and self.enabled:
+            self.stop_all()
+            self.typing(False)
+            self.enabled = False
+            self.vr_tracker.paused = True
+        elif enabled and not self.enabled:
+            self.enabled = True
+            self.vr_tracker.paused = False
 
     def stop_all(self):
         """Immediately zeroes all movement axes and buttons so the avatar never gets stuck walking."""
