@@ -117,6 +117,8 @@ async def follow_test():
     luna.world = types.SimpleNamespace(snapshot=lambda: {"mode": mode["m"]})
     luna.last_user_activity = time.time()
     luna._approaching, luna._last_turn_ts = False, 0.0
+    luna.motion = vl.MotionLearner(path=None, enabled=False)
+    luna._approach_goal, luna._hr_rate = None, 0.0
     def see(ox, hr):
         luna._ema_ox, luna._ema_oy, luna._ema_hr = ox, 0.0, hr
         luna._on_target_seen(time.time())
@@ -133,6 +135,17 @@ async def follow_test():
     see(0.7, 0.5); await asyncio.sleep(0.01)
     assert luna.osc.turns and luna.osc.turns[0] > 0, "idle: big offset turns body toward them"
     print("follow logic OK")
+
+    # Hug walk-up never walks blind, and doesn't walk when already close
+    luna.PERCEPTION_PERIOD_S = 0.01
+    luna.osc.drive = None
+    luna._last_person_seen_ts = 0.0
+    t0 = time.time(); await luna.approach_until(0.70)
+    assert time.time() - t0 < 0.05 and luna.osc.drive is None, "nobody visible -> no walk"
+    luna._last_person_seen_ts, luna._ema_hr = time.time(), 0.68
+    await luna.approach_until(0.70)
+    assert luna.osc.drive is None and luna._approach_goal is None, "already close -> no walk"
+    print("hug approach guards OK")
 asyncio.run(follow_test())
 
 # ── 6. Speech never attaches a walk-away move unless asked ───────────────────

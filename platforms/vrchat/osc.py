@@ -24,6 +24,7 @@ import textwrap
 import time
 
 from pythonosc.udp_client import SimpleUDPClient
+from platforms.vrchat.motion import HUG_STOP_HR, ramp_step
 from platforms.vrchat.vr_tracker import VirtualVRPoseController
 
 CHATBOX_LIMIT = 144          # VRChat hard limit per chatbox message
@@ -95,6 +96,8 @@ class VRChatOSC:
         self._drive_target = (0.0, 0.0)
         self._drive_target_ts = 0.0
         self._drive_task = None
+        # async (stop_hr) -> None, set by the VRChat agent: vision-guided walk up to the person
+        self.approach_hook = None
         self.drive_state = (0.0, 0.0)  # current smoothed (forward, turn), for tests/telemetry
         self._last_eye_pitch = -1.5
         self._last_eye_yaw = 0.0
@@ -141,6 +144,7 @@ class VRChatOSC:
     DRIVE_HZ = 30.0
     DRIVE_ACCEL = 1.8     # forward stick units per second (gentle start/stop, no lurching)
     DRIVE_TURN_ACCEL = 2.6
+    DRIVE_DECEL = 4.0     # slowing down is quicker than speeding up, so she doesn't coast past you
     DRIVE_STALE_S = 0.8   # no fresh target for this long -> ease to a stop (safety)
 
     def start_drive(self):
@@ -178,8 +182,8 @@ class VRChatOSC:
             tf, tt = self._drive_target
             if time.monotonic() - self._drive_target_ts > self.DRIVE_STALE_S:
                 tf = tt = 0.0
-            cur_f += max(-self.DRIVE_ACCEL * dt, min(self.DRIVE_ACCEL * dt, tf - cur_f))
-            cur_t += max(-self.DRIVE_TURN_ACCEL * dt, min(self.DRIVE_TURN_ACCEL * dt, tt - cur_t))
+            cur_f = ramp_step(cur_f, tf, dt, self.DRIVE_ACCEL, self.DRIVE_DECEL)
+            cur_t = ramp_step(cur_t, tt, dt, self.DRIVE_TURN_ACCEL, self.DRIVE_TURN_ACCEL * 1.5)
             moving = abs(cur_f) > 0.02 or abs(cur_t) > 0.02
             if moving:
                 self._send_drive(cur_f, cur_t)
@@ -445,7 +449,8 @@ class VRChatOSC:
         if self.vr_tracker.speaking and action in self.vr_tracker.HOLD_POSES:
             # Hands-on-hips / cheek-cover poses last as long as she talks (ended by end_hold_pose)
             pose_dur = 60.0
-        self.vr_tracker.trigger_pose(action, duration=pose_dur)
+        if action != "hug":  # the hug pose starts once she has walked up to you
+            self.vr_tracker.trigger_pose(action, duration=pose_dur)
 
         if action == "stop":
             self.stop_all()
@@ -514,7 +519,12 @@ class VRChatOSC:
         elif action == "hug":
             # Walks in close to you, blushes warmly, and raises her 6-DOF VR arms for a hug
             self.apply_cutesy_smug_face(blush=0.95, happy=True, sleepy_smug=True, emotion_idx=2, exp_mod_l=True, exp_mod_r=True)
-            await self.move(vertical=0.75, duration=0.90)
+            if self.approach_hook is not None:
+                # Walks up to you using her eyes and stops at hug distance (stays put if you're not visible)
+                await self.approach_hook(HUG_STOP_HR)
+            else:
+                await self.move(vertical=0.6, duration=0.5)  # no vision: a short, careful step
+            self.vr_tracker.trigger_pose("hug", duration=pose_dur)
             self.set_param("Headpat", True)
             if self.use_vr:
                 await asyncio.sleep(2.6)

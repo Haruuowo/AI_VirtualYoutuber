@@ -39,3 +39,7 @@ build/
 node_modules/
 
 luna/models/
+
+# Luna motion self-calibration (per machine)
+data/luna_motion.json
+data/luna_motion.tmp

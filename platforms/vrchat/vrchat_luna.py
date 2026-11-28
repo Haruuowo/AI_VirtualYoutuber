@@ -44,6 +44,7 @@ if str(_ROOT) not in sys.path:
 import luna  # noqa: E402,F401  (loads project .env)
 from luna.brain import AIHandler  # noqa: E402
 from luna.core.intent import is_luna_mentioned  # noqa: E402
+from platforms.vrchat.motion import FOLLOW_STOP_HR, MotionLearner, compute_approach  # noqa: E402
 from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_request  # noqa: E402
 from platforms.vrchat.vision import (  # noqa: E402
     VRChatVision,
@@ -467,6 +468,10 @@ class LunaInVRChat:
         self.thinking = False  # working out a reply (thinking glance), cleared at first sound
         self._world_speech_ts = 0.0  # last time friends' voices were heard (listening nods)
         self._bg_tasks: set = set()
+        self.motion = MotionLearner()
+        self._approach_goal: tuple[float, float] | None = None  # (stop_hr, deadline) during a hug walk-up
+        self._hr_rate = 0.0
+        self.osc.approach_hook = self.approach_until
         if getattr(args, "no_ptt", False):
             self.use_ptt = False
         elif getattr(args, "ptt", False):
@@ -1119,6 +1124,8 @@ class LunaInVRChat:
         self._last_turn_ts = 0.0
         self._last_search_ts = 0.0
         self._ema_ox = None
+        self._ema_hr = None
+        self._hr_rate = 0.0
         self._approaching = False
         while True:
             await asyncio.sleep(self.PERCEPTION_PERIOD_S)
@@ -1132,10 +1139,15 @@ class LunaInVRChat:
                     # Exponential moving average removes single-frame YOLO/nametag box jitter
                     if self._ema_ox is None or now - self._last_person_seen_ts > 2.5:
                         self._ema_ox, self._ema_oy, self._ema_hr = raw_ox, raw_oy, raw_hr
+                        self._hr_rate = 0.0
                     else:
+                        prev_hr = self._ema_hr
                         self._ema_ox = self._ema_ox * 0.55 + raw_ox * 0.45
                         self._ema_oy = self._ema_oy * 0.55 + raw_oy * 0.45
                         self._ema_hr = self._ema_hr * 0.60 + raw_hr * 0.40
+                        step = max(0.05, now - self._last_person_seen_ts)
+                        # How fast she's closing in (hr/s), used to brake before she gets there
+                        self._hr_rate = 0.5 * self._hr_rate + 0.5 * (self._ema_hr - prev_hr) / step
                     self._last_person_seen_ts = now
                     self._last_seen_offset_x = self._target_bearing()
                     self._on_target_seen(now)
@@ -1155,27 +1167,24 @@ class LunaInVRChat:
         if self.use_vr:
             self.osc.vr_tracker.nudge_gaze(gx, gy)  # head-relative: settles instead of wobbling
         bearing = self._target_bearing()
+        self._learn_from_settle(hr, bearing, now)
         mode = self.world.snapshot()["mode"]
-        following = self._should_follow(now) and not (self.speaking and mode != "follow")
+        goal = self._approach_goal
+        following = goal is not None or (self._should_follow(now) and not (self.speaking and mode != "follow"))
         if following:
-            # Smooth approach with distance hysteresis: start below 0.40 frame height, stop at 0.50
-            if hr < 0.40:
-                self._approaching = True
-            elif hr >= 0.50:
-                self._approaching = False
-            if self._approaching:
-                fwd = max(0.25, min(0.85, 0.25 + (0.50 - hr) * 1.6))
-                if abs(bearing) > 0.5:
-                    fwd *= 0.5  # mostly turn first when they're well off to the side
-            elif hr > 0.88:
-                fwd = -0.3  # too close: ease back a little
-            else:
-                fwd = 0.0
-            turn = max(-0.6, min(0.6, bearing * 0.9)) if abs(bearing) > 0.12 else 0.0
-            if self.speaking:
-                fwd *= 0.5  # walk-and-talk calmly in follow mode
-            self.osc.set_drive(fwd, turn)
+            stop_hr = goal[0] if goal is not None else FOLLOW_STOP_HR
+            was = self._approaching
+            cmd = compute_approach(hr, self._hr_rate, bearing, stop_hr, self.motion.lookahead_s,
+                                   self._approaching, speaking=self.speaking and goal is None)
+            self._approaching = cmd.approaching
+            if was and not cmd.approaching:
+                self.motion.on_stop(stop_hr, self._hr_rate, bearing, now)
+            elif cmd.approaching and not was:
+                self.motion.cancel()
+            self.osc.set_drive(cmd.forward, cmd.turn)
         else:
+            if self._approaching:
+                self.motion.cancel()
             self._approaching = False
             self.osc.stop_drive()
             # Idle: neck/eyes do the work; only turn the body when the person is well off to the side
@@ -1184,8 +1193,37 @@ class LunaInVRChat:
                 dur = min(0.45, max(0.16, (abs(bearing) - 0.18) * 0.42))
                 self._bg(self.osc.turn(speed=0.42 if bearing > 0 else -0.42, duration=dur))
 
+    def _learn_from_settle(self, hr: float | None, bearing: float, now: float):
+        err = self.motion.observe(hr, bearing, now)
+        if err is not None:
+            print(f"[motion] {'overshoot' if err >= 0 else 'stopped short'} {err:+.2f} "
+                  f"-> brake lookahead {self.motion.lookahead_s:.2f}s ({self.motion.samples} tries)")
+
+    async def approach_until(self, stop_hr: float, timeout: float = 4.0):
+        """Walks up to the person she can see and stops at `stop_hr` (used by hug).
+        Returns at once if nobody is visible, so she never walks blind."""
+        if time.time() - getattr(self, "_last_person_seen_ts", 0.0) > 0.6:
+            return
+        if (self._ema_hr or 0.0) >= stop_hr - 0.10:
+            return  # already close enough
+        deadline = time.time() + timeout
+        self._approach_goal = (stop_hr, deadline)
+        self._approaching = False
+        try:
+            await asyncio.sleep(self.PERCEPTION_PERIOD_S * 1.5)
+            while time.time() < deadline:
+                if not self._approaching and abs(self.osc.drive_state[0]) < 0.05:
+                    break
+                if time.time() - self._last_person_seen_ts > 1.0:
+                    break  # lost them
+                await asyncio.sleep(0.05)
+        finally:
+            self._approach_goal = None
+            self.osc.stop_drive()
+
     def _on_target_lost(self, now: float):
         self.osc.stop_drive()
+        self.motion.observe(None, 0.0, now)
         self._approaching = False
         lost_for = now - self._last_person_seen_ts
         if (
