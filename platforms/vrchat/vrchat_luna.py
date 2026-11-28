@@ -477,6 +477,9 @@ class LunaInVRChat:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.speaking = False
         self.busy = False  # True while the conductor is thinking OR speaking
+        self.thinking = False  # working out a reply (thinking glance), cleared at first sound
+        self._world_speech_ts = 0.0  # last time friends' voices were heard (listening nods)
+        self._bg_tasks: set = set()
         if getattr(args, "no_ptt", False):
             self.use_ptt = False
         elif getattr(args, "ptt", False):
@@ -872,6 +875,8 @@ class LunaInVRChat:
                         arr = arr.reshape(-1, channels).mean(axis=1).astype(np.int16)
                     rms = float(np.sqrt(np.mean((arr.astype(np.float32) / 32768.0) ** 2))) if len(arr) else 0.0
                     if rms > 0.009:
+                        if not self.speaking:
+                            self._world_speech_ts = now
                         if not in_speech:
                             in_speech = True
                             speech_start_ts = now
@@ -1000,6 +1005,7 @@ class LunaInVRChat:
             loop.call_soon_threadsafe(sent_q.put_nowait, (text, emotion))
 
         self.osc.typing(True)
+        self._set_thinking(True)
         gen = asyncio.ensure_future(
             asyncio.to_thread(self.ai.generate_response_stream, prompt, "VRChat", user, on_sentence)
         )
@@ -1057,6 +1063,7 @@ class LunaInVRChat:
 
         def on_segment_start(samples, meta):  # player thread: this segment's audio is starting NOW
             text, emo = meta
+            self._set_thinking(False)
             if timing is not None:
                 key = "voice" if text else "filler"
                 if key not in timing:
@@ -1089,9 +1096,10 @@ class LunaInVRChat:
             # Gesture: explicit request > LLM's [action:x] > what her emotion suggests > keyword guess
             chosen_action = (action or self.ai.last_action or VRChatOSC.gesture_for_emotion(first[1])
                              or VRChatOSC.pick_reaction_for_reply(first[0]))
-            if not allow_roam_action and self.world.snapshot()["mode"] == "chill":
-                if chosen_action in self._ROAM_ONLY_ACTIONS:
-                    chosen_action = "stare_smug"
+            # Talking never triggers walking/turning away unless someone explicitly asked for it
+            # (e.g. a vision "turn_left" steer or autonomous wander attached to a line)
+            if not allow_roam_action and chosen_action in self._ROAM_ONLY_ACTIONS:
+                chosen_action = VRChatOSC.gesture_for_emotion(first[1]) or "stare_smug"
             self.world.record_action(chosen_action)
 
             self.speaking = True
@@ -1137,6 +1145,8 @@ class LunaInVRChat:
             if move_task is not None:
                 await asyncio.gather(move_task, return_exceptions=True)
         finally:
+            self._set_thinking(False)
+            self.osc.vr_tracker.end_hold_pose()
             if filler_task is not None:
                 filler_task.cancel()
             if player is not None:
@@ -1153,67 +1163,136 @@ class LunaInVRChat:
             self.last_activity = self._last_speak_end_ts
         return " ".join(spoken)
 
-    async def _stare_at_speaker(self, allow_approach: bool = False) -> bool:
-        """
-        Smooth, hysteresis-stabilized 2D gaze & person follower (<20ms, 0 API tokens):
-        - Low-pass filters raw YOLO/nametag coordinates so box jitter never yanks her head/body.
-        - Enforces turn cooldowns and distance hysteresis so she never oscillates or lurches.
-        - Curves smoothly toward a person (`steer_walk`) only when they are consistently far away.
-        """
-        frame = await asyncio.to_thread(capture_luna_vrchat_frame, 640, 360, False)
-        if frame is None:
-            return False
+    # ── Single perception loop (5 Hz) + motor reactions ────────────────────
+    # One place captures the window and runs YOLO; gaze, body turns and following all read its result.
 
-        found, raw_ox, raw_oy, raw_hr = await asyncio.to_thread(track_target_person_2d, frame)
-        if not found:
-            self._far_streak = 0
-            return False
+    PERCEPTION_PERIOD_S = 0.2
 
-        now = time.time()
-        # Exponential moving average to eliminate single-frame YOLO/nametag bounding-box jitter
-        if getattr(self, "_ema_ox", None) is None or (now - getattr(self, "_last_person_seen_ts", 0.0) > 2.5):
-            self._ema_ox, self._ema_oy, self._ema_hr = raw_ox, raw_oy, raw_hr
-        else:
-            self._ema_ox = self._ema_ox * 0.55 + raw_ox * 0.45
-            self._ema_oy = self._ema_oy * 0.55 + raw_oy * 0.45
-            self._ema_hr = self._ema_hr * 0.60 + raw_hr * 0.40
+    def _bg(self, coro):
+        """Fire-and-forget with a strong reference (so short motor tasks aren't garbage-collected)."""
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+        return task
 
+    def _should_follow(self, now: float) -> bool:
+        mode = self.world.snapshot()["mode"]
+        recent_chat = (now - self.last_user_activity) < 90.0
+        return mode == "follow" or (mode == "roam" and recent_chat)
+
+    def _target_bearing(self) -> float:
+        """Where the person is relative to Luna's BODY, in screen-offset units (+ = right).
+        In VR the camera is her head, so add the neck turn back in."""
+        bearing = self._ema_ox
+        if self.use_vr:
+            bearing -= self.osc.vr_tracker.gaze_yaw_deg / 34.0
+        return bearing
+
+    async def perception_loop(self):
+        self._last_person_seen_ts = 0.0
+        self._last_seen_offset_x = 0.0
+        self._last_turn_ts = 0.0
+        self._last_search_ts = 0.0
+        self._ema_ox = None
+        self._approaching = False
+        while True:
+            await asyncio.sleep(self.PERCEPTION_PERIOD_S)
+            try:
+                frame = await asyncio.to_thread(capture_luna_vrchat_frame, 640, 360, False)
+                found = False
+                if frame is not None:
+                    found, raw_ox, raw_oy, raw_hr = await asyncio.to_thread(track_target_person_2d, frame)
+                now = time.time()
+                if found:
+                    # Exponential moving average removes single-frame YOLO/nametag box jitter
+                    if self._ema_ox is None or now - self._last_person_seen_ts > 2.5:
+                        self._ema_ox, self._ema_oy, self._ema_hr = raw_ox, raw_oy, raw_hr
+                    else:
+                        self._ema_ox = self._ema_ox * 0.55 + raw_ox * 0.45
+                        self._ema_oy = self._ema_oy * 0.55 + raw_oy * 0.45
+                        self._ema_hr = self._ema_hr * 0.60 + raw_hr * 0.40
+                    self._last_person_seen_ts = now
+                    self._last_seen_offset_x = self._target_bearing()
+                    self._on_target_seen(now)
+                else:
+                    self._on_target_lost(now)
+            except Exception:
+                log.debug("perception_loop iteration failed", exc_info=True)
+
+    def _on_target_seen(self, now: float):
         ox, oy, hr = self._ema_ox, self._ema_oy, self._ema_hr
-        self._last_person_seen_ts = now
-        self._last_seen_offset_x = ox
+        # Small deadzone so she holds steady eye contact when you stand still
+        gx = 0.0 if abs(ox) < 0.06 else ox
+        gy = 0.0 if abs(oy) < 0.06 else oy
+        if not self.thinking:  # the thinking glance owns the eyes for a moment
+            self.osc.set_eyes(pitch=float(max(-14.0, min(16.0, -gy * 12.0))),
+                              yaw=float(max(-18.0, min(18.0, gx * 15.0))), closed=0.12)
+        if self.use_vr:
+            self.osc.vr_tracker.nudge_gaze(gx, gy)  # head-relative: settles instead of wobbling
+        bearing = self._target_bearing()
+        mode = self.world.snapshot()["mode"]
+        following = self._should_follow(now) and not (self.speaking and mode != "follow")
+        if following:
+            # Smooth approach with distance hysteresis: start below 0.40 frame height, stop at 0.50
+            if hr < 0.40:
+                self._approaching = True
+            elif hr >= 0.50:
+                self._approaching = False
+            if self._approaching:
+                fwd = max(0.25, min(0.85, 0.25 + (0.50 - hr) * 1.6))
+                if abs(bearing) > 0.5:
+                    fwd *= 0.5  # mostly turn first when they're well off to the side
+            elif hr > 0.88:
+                fwd = -0.3  # too close: ease back a little
+            else:
+                fwd = 0.0
+            turn = max(-0.6, min(0.6, bearing * 0.9)) if abs(bearing) > 0.12 else 0.0
+            if self.speaking:
+                fwd *= 0.5  # walk-and-talk calmly in follow mode
+            self.osc.set_drive(fwd, turn)
+        else:
+            self._approaching = False
+            self.osc.stop_drive()
+            # Idle: neck/eyes do the work; only turn the body when the person is well off to the side
+            if abs(bearing) > 0.45 and now - self._last_turn_ts > 1.5 and not self.osc._move_lock.locked():
+                self._last_turn_ts = now
+                dur = min(0.45, max(0.16, (abs(bearing) - 0.18) * 0.42))
+                self._bg(self.osc.turn(speed=0.42 if bearing > 0 else -0.42, duration=dur))
 
-        # Small deadzone on gaze so she holds steady eye contact when you stand still
-        gaze_ox = 0.0 if abs(ox) < 0.06 else ox
-        gaze_oy = 0.0 if abs(oy) < 0.06 else oy
-        eye_pitch = float(max(-14.0, min(16.0, -gaze_oy * 12.0)))
-        eye_yaw = float(max(-18.0, min(18.0, gaze_ox * 15.0)))
-        self.osc.vr_tracker.set_gaze_target(gaze_ox, gaze_oy)
-        self.osc.set_eyes(pitch=eye_pitch, yaw=eye_yaw, closed=0.12)
+    def _on_target_lost(self, now: float):
+        self.osc.stop_drive()
+        self._approaching = False
+        lost_for = now - self._last_person_seen_ts
+        if (
+            self._should_follow(now)
+            and self._last_person_seen_ts > 0.0
+            and 2.5 < lost_for < 7.5
+            and now - self._last_search_ts > 1.8
+            and not self.speaking
+            and not self.osc._move_lock.locked()
+        ):
+            # Wait 2.5s first so 1-2 dropped YOLO frames never cause erratic spinning
+            self._last_search_ts = now
+            direction = 1.0 if self._last_seen_offset_x >= 0.0 else -1.0
+            self._bg(self.osc.turn(speed=0.42 * direction, duration=0.40))
+        elif lost_for > 4.0:
+            # Gently relax neck & eyes back toward straight ahead
+            if self.use_vr:
+                self.osc.vr_tracker.relax_gaze(0.9)
+            else:
+                self.osc.vr_tracker.set_gaze_target(0.0, 0.0)
+            if not self.thinking:
+                self.osc.set_eyes(pitch=-1.5, yaw=0.0, closed=0.12)
 
-        if allow_approach:
-            # Distance hysteresis: require 2 consecutive far frames (<0.42) to start walking, stop at >=0.52
-            if hr < 0.42:
-                self._far_streak = getattr(self, "_far_streak", 0) + 1
-            elif hr >= 0.52:
-                self._far_streak = 0
-
-            if getattr(self, "_far_streak", 0) >= 2:
-                turn_cmd = float(max(-0.55, min(0.55, ox * 0.75))) if abs(ox) > 0.18 else 0.0
-                fwd_cmd = 0.65 if abs(ox) < 0.45 else 0.35
-                await self.osc.steer_walk(vertical=fwd_cmd, turn=turn_cmd, duration=0.55)
-                self._last_turn_ts = time.time()
-                return True
-            if hr > 0.88 and (now - getattr(self, "_last_turn_ts", 0.0) > 1.2):
-                await self.osc.steer_walk(vertical=-0.38, turn=0.0, duration=0.35)
-                self._last_turn_ts = time.time()
-                return True
-
-        # Only rotate whole body when clearly off-center (>0.34) and after a 1.4s cooldown
-        if abs(ox) > 0.34 and (now - getattr(self, "_last_turn_ts", 0.0) > 1.4):
-            await self.osc.lock_gaze_on_offset(ox, oy)
-            self._last_turn_ts = time.time()
-
-        return True
+    def _set_thinking(self, on: bool):
+        """Thinking glance while she works out a reply (cleared the moment she makes a sound)."""
+        if on == self.thinking:
+            return
+        self.thinking = on
+        self.osc.vr_tracker.set_thinking(on)
+        if on:
+            side = self.osc.vr_tracker.think_side  # +1 = head turns left
+            self.osc.set_eyes(pitch=9.0, yaw=-12.0 * side, closed=0.10)
 
     async def respond(self, user: str, text: str, timing: dict | None = None):
         t = timing if timing is not None else {}
@@ -1230,10 +1309,7 @@ class LunaInVRChat:
             self.world.set_behavior(mode_change, requested_action or mode_change)
             print(f"[autonomy] behavior mode -> {mode_change.upper()}")
 
-        # Turn/approach visible avatar while thinking of her reply (approaches in roam & follow modes!)
-        is_following = self.world.snapshot()["mode"] in ("roam", "follow")
-        stare_task = asyncio.create_task(self._stare_at_speaker(allow_approach=is_following))
-
+        # Facing/approaching the speaker is handled continuously by perception_loop().
         # Cloud vision only blocks the reply when you explicitly ask a visual question
         # ("what do you see?", "look at my avatar"). Otherwise she uses the scene that
         # vision_refresh_loop() keeps fresh in the background.
@@ -1256,64 +1332,32 @@ class LunaInVRChat:
             timing=t,
             filler=True,
         )
-        try:
-            await stare_task
-        except Exception:
-            log.debug("stare_at_speaker failed during reply", exc_info=True)
 
-    # ── Continuous Gaze-Lock + Autonomous Body Loop ────────────────────────
+    # ── Liveliness: blinking + attentive listening nods ────────────────────
 
-    async def gaze_track_loop(self):
+    async def life_loop(self):
         """
-        Fast ~0.40s closed-loop 2D gaze & person-following loop (0 API tokens):
-        - Keeps Luna's eyes and 3D VR neck (horizontal + vertical) locked onto whoever she sees.
-        - In FOLLOW mode (or in ROAM mode while actively chatting with someone), smoothly curves
-          and walks after them (`steer_walk`) as they move around!
-        - If the person walks off the left or right edge of her view, turns in their last-seen
-          direction to re-acquire them instead of blindly walking straight.
+        10 Hz: natural blinking, and listening nods whenever someone else is talking
+        (Kai: V key / his VRChat voice parameter; friends: speaker audio) while Luna is quiet.
         """
-        self._last_person_seen_ts = 0.0
-        self._last_seen_offset_x = 0.0
-        self._last_turn_ts = 0.0
-        self._last_search_ts = 0.0
-        self._far_streak = 0
-        self._ema_ox = None
         next_blink_ts = time.time() + random.uniform(3.8, 6.8)
         while True:
-            await asyncio.sleep(0.55)
+            await asyncio.sleep(0.1)
             now = time.time()
-            # Natural periodic blinking so her eyes look alive without snapping gaze
             if now >= next_blink_ts and not self.speaking:
                 next_blink_ts = now + random.uniform(3.8, 6.8)
                 try:
                     await self.osc.trigger_colibri_blink()
                 except Exception:
                     log.debug("blink failed", exc_info=True)
-            if self.speaking or self.osc._move_lock.locked():
-                continue
-            try:
-                mode = self.world.snapshot()["mode"]
-                recent_chat = (now - self.last_user_activity) < 90.0
-                should_follow = (mode == "follow") or (mode == "roam" and recent_chat)
-                saw = await self._stare_at_speaker(allow_approach=should_follow)
-                if not saw:
-                    lost_for = now - self._last_person_seen_ts
-                    if (
-                        should_follow
-                        and self._last_person_seen_ts > 0.0
-                        and 2.5 < lost_for < 7.5
-                        and (now - self._last_search_ts > 1.8)
-                    ):
-                        # Wait 2.5s before turning so 1-2 dropped YOLO frames never cause erratic spinning!
-                        search_dir = 1.0 if self._last_seen_offset_x >= 0.0 else -1.0
-                        await self.osc.turn(speed=0.42 * search_dir, duration=0.40)
-                        self._last_search_ts = time.time()
-                    elif lost_for > 4.0:
-                        # Gently relax neck & eyes back toward neutral forward
-                        self.osc.vr_tracker.set_gaze_target(0.0, 0.0)
-                        self.osc.set_eyes(pitch=-1.5, yaw=0.0, closed=0.12)
-            except Exception:
-                log.debug("gaze_track_loop iteration failed", exc_info=True)
+            others_talking_ts = max(self.last_vrc_talk_ts, self._world_speech_ts)
+            listening = (
+                not self.speaking
+                and not self.thinking
+                and now - others_talking_ts < 0.7
+                and now - self._last_speak_end_ts > 0.8  # ignore the tail of her own echo
+            )
+            self.osc.vr_tracker.set_listening(listening)
 
     async def chatbox_watch_loop(self):
         """
@@ -1397,39 +1441,37 @@ class LunaInVRChat:
         self.osc.apply_cutesy_smug_face(blush=0.4, happy=True, sleepy_smug=True)
         while True:
             await asyncio.sleep(random.uniform(6.0, 10.5))
-            if not self.autonomy_enabled or self.speaking:
+            # Never wander off while she's thinking of a reply, talking, or about to answer someone
+            if not self.autonomy_enabled or self.speaking or self.busy or not self.events.empty():
                 continue
 
             mode = self.world.snapshot()["mode"]
+            # perception_loop() keeps _last_person_seen_ts fresh (gaze + following live there)
+            seen_recently = time.time() - getattr(self, "_last_person_seen_ts", 0.0)
 
             if mode == "chill":
                 # Stay right in place, keep natural eye/neck contact, and avoid robotic pose cycling
-                await self._stare_at_speaker(allow_approach=False)
                 action = random.choices(["cutesy_idle", "stare_smug"], weights=[75, 25], k=1)[0]
             elif mode == "follow":
-                # Active follow mode is driven continuously by gaze_track_loop(); don't wander away!
-                if time.time() - getattr(self, "_last_person_seen_ts", 0.0) < 10.0:
+                # Following is driven continuously by perception_loop(); only look around if she lost you
+                if seen_recently < 10.0:
                     continue
                 action = random.choice(["turn_left", "turn_right"])
             else:
                 # If a player is visible (or was just being followed), stay focused on them instead of wandering away!
-                if time.time() - getattr(self, "_last_person_seen_ts", 0.0) < 8.0:
+                if seen_recently < 8.0:
                     action = random.choices(["cutesy_idle", "stare_smug"], weights=[70, 30], k=1)[0]
                 else:
-                    saw_player = await self._stare_at_speaker(allow_approach=True)
-                    if saw_player:
-                        action = random.choices(["cutesy_idle", "stare_smug"], weights=[70, 30], k=1)[0]
+                    frame = await asyncio.to_thread(capture_luna_vrchat_frame)
+                    if frame is not None and await asyncio.to_thread(is_facing_blank_wall, frame):
+                        action = random.choice(["turn_left", "turn_right"])
+                        print(f"[eyes] wall ahead (OpenCV) -> {action}")
                     else:
-                        frame = await asyncio.to_thread(capture_luna_vrchat_frame)
-                        if frame is not None and await asyncio.to_thread(is_facing_blank_wall, frame):
-                            action = random.choice(["turn_left", "turn_right"])
-                            print(f"[eyes] wall ahead (OpenCV) -> {action}")
-                        else:
-                            action = random.choices(
-                                ["turn_left", "turn_right", "wander_step", "look_around"],
-                                weights=[30, 30, 25, 15],
-                                k=1,
-                            )[0]
+                        action = random.choices(
+                            ["turn_left", "turn_right", "wander_step", "look_around"],
+                            weights=[30, 30, 25, 15],
+                            k=1,
+                        )[0]
 
             self.world.record_action(action)
             try:
@@ -1726,7 +1768,9 @@ class LunaInVRChat:
         if self.args.listen:
             self.start_all_ears()
         asyncio.create_task(self.console_loop())
-        asyncio.create_task(self.gaze_track_loop())
+        self.osc.start_drive()
+        asyncio.create_task(self.perception_loop())
+        asyncio.create_task(self.life_loop())
         asyncio.create_task(self.chatbox_watch_loop())
         asyncio.create_task(self._prepare_fillers())
         if self.vision:

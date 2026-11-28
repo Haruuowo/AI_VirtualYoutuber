@@ -79,6 +79,9 @@ class VirtualVRPoseController:
         self.addr = (host, port)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.speaking = False
+        self.listening = False
+        self.thinking = False
+        self.think_side = 1.0
         self.emotion = "neutral"
         self.current_action = "idle"
         self.action_until = 0.0
@@ -173,6 +176,42 @@ class VirtualVRPoseController:
     def set_gaze_offset(self, offset_norm: float):
         """Backward-compatible horizontal-only gaze setter (-1.0 left .. +1.0 right)."""
         self.set_gaze_target(offset_norm, 0.0)
+
+    def nudge_gaze(self, offset_x: float, offset_y: float = 0.0, gain: float = 0.35):
+        """
+        Head-relative gaze correction for VR mode. Luna's camera IS her head, so a person's screen
+        offset is measured relative to where she's already looking. Setting an absolute neck angle
+        from that (set_gaze_target) overshoots and swings back (the old wobble). Instead, turn the
+        neck a fraction of the remaining error each update; it settles smoothly on the target.
+        """
+        self.gaze_yaw_deg = float(max(-36.0, min(36.0, self.gaze_yaw_deg - offset_x * 34.0 * gain)))
+        self.gaze_pitch_deg = float(max(-18.0, min(22.0, self.gaze_pitch_deg - offset_y * 24.0 * gain)))
+
+    def relax_gaze(self, factor: float = 0.85):
+        """Ease the neck back toward straight ahead (called repeatedly while no one is visible)."""
+        self.gaze_yaw_deg *= factor
+        self.gaze_pitch_deg *= factor
+
+    def set_listening(self, listening: bool):
+        """Someone else is talking: small attentive nods while idle."""
+        self.listening = bool(listening)
+
+    def set_thinking(self, thinking: bool):
+        """Working out a reply: brief glance up and to one side, like people do."""
+        if thinking and not self.thinking:
+            self.think_side = 1.0 if (time.monotonic() * 7.31) % 2.0 < 1.0 else -1.0
+        self.thinking = bool(thinking)
+
+    HOLD_POSES = ("stare_smug", "blush", "headpat")
+
+    def extend_hold_pose(self, seconds: float):
+        """Hold-style poses (hands on hips, covering cheeks) last as long as she keeps talking."""
+        if self.current_action in self.HOLD_POSES:
+            self.action_until = max(self.action_until, time.monotonic() + max(0.0, seconds))
+
+    def end_hold_pose(self):
+        if self.current_action in self.HOLD_POSES:
+            self.action_until = min(self.action_until, time.monotonic() + 0.4)
 
     def set_locomotion(
         self,
@@ -358,6 +397,16 @@ class VirtualVRPoseController:
         if act in ("idle", "cutesy_idle", "stare_smug"):
             h_pitch += emo_pitch
             h_roll += emo_roll
+            if self.thinking and not self.speaking:
+                # Thinking glance: eyes/head drift up and to one side
+                h_yaw += 15.0 * self.think_side
+                h_pitch += 9.0
+                h_roll += 4.0 * self.think_side
+            elif self.listening and not self.speaking:
+                # Attentive listening: soft downward nods (~1 per second) + slight interested tilt
+                nod = max(0.0, math.sin(t * 2.0 * math.pi * 0.85)) ** 3
+                h_pitch -= 4.5 * nod
+                h_roll += 3.0
 
         # ── Audio-Synced Conversational Hand & Head Talking Overlay ────────
         if self.speaking and act in ("idle", "cutesy_idle", "stare_smug"):

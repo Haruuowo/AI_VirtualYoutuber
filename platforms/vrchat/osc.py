@@ -78,6 +78,11 @@ class VRChatOSC:
         self.use_vr = bool(use_vr)
         self.client = SimpleUDPClient(self.host, self.port)
         self._move_lock = asyncio.Lock()
+        # Continuous drive (smooth following): target (forward, turn) the 30 Hz loop eases toward
+        self._drive_target = (0.0, 0.0)
+        self._drive_target_ts = 0.0
+        self._drive_task = None
+        self.drive_state = (0.0, 0.0)  # current smoothed (forward, turn), for tests/telemetry
         self._last_eye_pitch = -1.5
         self._last_eye_yaw = 0.0
         self._last_eye_closed = 0.12
@@ -118,8 +123,63 @@ class VRChatOSC:
 
     # ── Low-Level Locomotion (/input/*) ────────────────────────────────────
 
+    # ── Continuous smooth drive (following people) ─────────────────────────
+
+    DRIVE_HZ = 30.0
+    DRIVE_ACCEL = 1.8     # forward stick units per second (gentle start/stop, no lurching)
+    DRIVE_TURN_ACCEL = 2.6
+    DRIVE_STALE_S = 0.8   # no fresh target for this long -> ease to a stop (safety)
+
+    def start_drive(self):
+        """Starts the 30 Hz drive loop (call once from inside the running event loop)."""
+        if self._drive_task is None:
+            self._drive_task = asyncio.create_task(self._drive_loop())
+
+    def set_drive(self, forward: float, turn: float = 0.0):
+        """Desired walking speed/turn; must be refreshed (each perception tick) or it decays to zero."""
+        self._drive_target = (float(max(-1.0, min(1.0, forward))), float(max(-1.0, min(1.0, turn))))
+        self._drive_target_ts = time.monotonic()
+
+    def stop_drive(self):
+        self._drive_target = (0.0, 0.0)
+        self._drive_target_ts = time.monotonic()
+
+    def _send_drive(self, forward: float, turn: float):
+        if self.use_vr:
+            self.vr_tracker.set_locomotion(strafe=0.0, forward=forward, turn=turn)
+        self.client.send_message("/input/Vertical", float(forward))
+        self.client.send_message("/input/LookHorizontal", float(turn))
+
+    async def _drive_loop(self):
+        cur_f = cur_t = 0.0
+        active = False
+        dt = 1.0 / self.DRIVE_HZ
+        while True:
+            await asyncio.sleep(dt)
+            if self._move_lock.locked():
+                # A discrete move (turn_left, wave + step, ...) owns the sticks right now
+                cur_f = cur_t = 0.0
+                active = False
+                self.drive_state = (0.0, 0.0)
+                continue
+            tf, tt = self._drive_target
+            if time.monotonic() - self._drive_target_ts > self.DRIVE_STALE_S:
+                tf = tt = 0.0
+            cur_f += max(-self.DRIVE_ACCEL * dt, min(self.DRIVE_ACCEL * dt, tf - cur_f))
+            cur_t += max(-self.DRIVE_TURN_ACCEL * dt, min(self.DRIVE_TURN_ACCEL * dt, tt - cur_t))
+            moving = abs(cur_f) > 0.02 or abs(cur_t) > 0.02
+            if moving:
+                self._send_drive(cur_f, cur_t)
+                active = True
+            elif active:
+                cur_f = cur_t = 0.0
+                self._send_drive(0.0, 0.0)  # land exactly on zero once, then stay quiet
+                active = False
+            self.drive_state = (cur_f, cur_t)
+
     def stop_all(self):
         """Immediately zeroes all movement axes and buttons so the avatar never gets stuck walking."""
+        self.stop_drive()
         self.vr_tracker.reset_locomotion()
         self.set_param("VRCEmote", 0)
         self.set_param("DoingEmote", False)
@@ -358,6 +418,9 @@ class VRChatOSC:
         """Executes a named physical behavior, locomotion step, 6-DOF VR arm/head pose, or hand emote."""
         # Trigger matching 6-DOF VR Head & Hand pose in driver_luna.dll (if running in VR mode)
         pose_dur = 5.5 if action == "dance" else (3.8 if action == "hug" else 2.6)
+        if self.vr_tracker.speaking and action in self.vr_tracker.HOLD_POSES:
+            # Hands-on-hips / cheek-cover poses last as long as she talks (ended by end_hold_pose)
+            pose_dur = 60.0
         self.vr_tracker.trigger_pose(action, duration=pose_dur)
 
         if action == "stop":
