@@ -46,6 +46,7 @@ from luna.brain import AIHandler  # noqa: E402
 from luna.core.intent import is_luna_mentioned  # noqa: E402
 from platforms.vrchat.motion import FOLLOW_STOP_HR, MotionLearner, compute_approach  # noqa: E402
 from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_request  # noqa: E402
+from platforms.vrchat.skills import SKILLS, run_skill  # noqa: E402
 from platforms.vrchat.vision import (  # noqa: E402
     VRChatVision,
     bubble_over_avatar,
@@ -472,6 +473,13 @@ class LunaInVRChat:
         self._approach_goal: tuple[float, float] | None = None  # (stop_hr, deadline) during a hug walk-up
         self._hr_rate = 0.0
         self.osc.approach_hook = self.approach_until
+        # Her "will": an LLM picks body goals from skills.py (VRCHAT_WILL=false -> old random idling)
+        self.will_enabled = os.getenv("VRCHAT_WILL", "true").lower() not in ("false", "0", "no")
+        self._will_wake: asyncio.Event | None = None
+        self._recent_goals: list[str] = []
+        self._last_join: tuple[str, float] = ("", 0.0)
+        self._will_spoke_ts = 0.0
+        self._lost_wake_sent = False
         if getattr(args, "no_ptt", False):
             self.use_ptt = False
         elif getattr(args, "ptt", False):
@@ -1149,6 +1157,7 @@ class LunaInVRChat:
                         # How fast she's closing in (hr/s), used to brake before she gets there
                         self._hr_rate = 0.5 * self._hr_rate + 0.5 * (self._ema_hr - prev_hr) / step
                     self._last_person_seen_ts = now
+                    self._lost_wake_sent = False
                     self._last_seen_offset_x = self._target_bearing()
                     self._on_target_seen(now)
                 else:
@@ -1226,6 +1235,9 @@ class LunaInVRChat:
         self.motion.observe(None, 0.0, now)
         self._approaching = False
         lost_for = now - self._last_person_seen_ts
+        if lost_for > 20.0 and not getattr(self, "_lost_wake_sent", True):
+            self._lost_wake_sent = True
+            self._wake_will()
         if (
             self._should_follow(now)
             and self._last_person_seen_ts > 0.0
@@ -1426,6 +1438,8 @@ class LunaInVRChat:
                 # If a player is visible (or was just being followed), stay focused on them instead of wandering away!
                 if seen_recently < 8.0:
                     action = random.choices(["cutesy_idle", "stare_smug"], weights=[70, 30], k=1)[0]
+                elif self.will_enabled:
+                    continue  # autonomy_loop() decides where she goes when nobody is around
                 else:
                     frame = await asyncio.to_thread(capture_luna_vrchat_frame)
                     if frame is not None and await asyncio.to_thread(is_facing_blank_wall, frame):
@@ -1444,6 +1458,121 @@ class LunaInVRChat:
             except Exception as e:
                 print(f"[body] {e}")
 
+    # ── Will: she picks her own body goals (skills.py) ─────────────────────
+
+    def _wake_will(self):
+        if self._will_wake is not None and self.loop is not None:
+            self.loop.call_soon_threadsafe(self._will_wake.set)
+
+    async def facing_wall(self) -> bool:
+        frame = await asyncio.to_thread(capture_luna_vrchat_frame)
+        return frame is not None and await asyncio.to_thread(is_facing_blank_wall, frame)
+
+    def _skill_should_stop(self) -> bool:
+        """Anyone talking to her (or her talking) always wins over what her body is doing."""
+        return self.speaking or self.busy or not self.events.empty()
+
+    def _allowed_skills(self, mode: str, now: float) -> list[str]:
+        if mode == "follow":
+            return []
+        names = [n for n, sk in SKILLS.items() if mode != "chill" or not sk.moves]
+        if not (self._last_join[0] and now - self._last_join[1] < 60.0):
+            names = [n for n in names if n != "greet_newcomer"]
+        return names
+
+    def _will_context(self, mode: str, now: float) -> str:
+        seen_ago = now - getattr(self, "_last_person_seen_ts", 0.0)
+        others = self.world.other_players()
+        scene = self.world.fresh_scene()
+        quiet = int(now - max(self.last_user_activity, self.last_activity))
+        if seen_ago < 1.0:
+            sight = "Someone is in view right now."
+        elif seen_ago < 900:
+            sight = f"Nobody in view (last saw someone {int(seen_ago)}s ago)."
+        else:
+            sight = "Nobody in view."
+        lines = [
+            f"Mode: {mode}.",
+            f"Players in the room: {', '.join(others) if others else 'nobody else'}.",
+            sight,
+            f"Quiet for {quiet}s.",
+            f"Recent goals: {', '.join(self._recent_goals) or 'none'}.",
+        ]
+        if scene:
+            lines.append(f"What she sees: {scene[0]}")
+        if self._last_join[0] and now - self._last_join[1] < 60.0:
+            lines.append(f"{self._last_join[0]} just joined.")
+        return " ".join(lines)
+
+    @staticmethod
+    def _fallback_goal(allowed: list[str]) -> str:
+        weights = {"chill": 3, "explore": 3, "look_for_people": 2, "approach_person": 2, "show_off": 1}
+        pool = [n for n in allowed if n in weights]
+        return random.choices(pool, weights=[weights[n] for n in pool], k=1)[0] if pool else allowed[0]
+
+    async def autonomy_loop(self):
+        """Every ~30s of calm (or right after a join / losing everyone), she decides what to do next."""
+        self._will_wake = asyncio.Event()
+        every = float(os.getenv("VRCHAT_AUTONOMY_EVERY_S", "30") or 30)
+        await asyncio.sleep(10.0)
+        while True:
+            try:
+                await asyncio.wait_for(self._will_wake.wait(), timeout=random.uniform(every * 0.85, every * 1.3))
+            except asyncio.TimeoutError:
+                pass
+            self._will_wake.clear()
+            try:
+                await self._will_step()
+            except Exception:
+                log.exception("autonomy step failed")
+
+    async def _will_step(self) -> str | None:
+        now = time.time()
+        if self._last_join[0] and now - self._last_join[1] < 60.0:
+            # A join: let her finish saying hi first, then walk over
+            for _ in range(80):
+                if not self._skill_should_stop():
+                    break
+                await asyncio.sleep(0.25)
+            now = time.time()
+        if (not self.autonomy_enabled or self._skill_should_stop() or now - self.last_user_activity < 15.0
+                or self.world.wrong_account()):
+            return None
+        mode = self.world.snapshot()["mode"]
+        allowed = self._allowed_skills(mode, now)
+        if not allowed:
+            return None
+        talk = False
+        if "greet_newcomer" in allowed:
+            goal, why = "greet_newcomer", f"{self._last_join[0]} joined"
+            self._last_join = ("", 0.0)
+        else:
+            choices = {n: SKILLS[n].description for n in allowed}
+            try:
+                goal, talk = await asyncio.wait_for(
+                    asyncio.to_thread(self.ai.pick_goal, self._will_context(mode, now), choices), timeout=8.0)
+            except Exception:
+                goal = None
+            why = "picked"
+            if goal is None:
+                goal, talk, why = self._fallback_goal(allowed), False, "fallback"
+        if self._skill_should_stop():
+            return None  # someone spoke while she was deciding
+        print(f"[will] goal={goal} ({why}{', will comment' if talk else ''})")
+        self._recent_goals = (self._recent_goals + [goal])[-3:]
+        self.world.record_action(goal)
+        result = await run_skill(self, goal, self._skill_should_stop)
+        if result != "done":
+            print(f"[will] {goal} -> {result}")
+        if talk and result == "done" and not self._skill_should_stop():
+            self._will_spoke_ts = time.time()
+            self.enqueue(LunaEvent(
+                priority=P_IDLE, kind="prompt", ttl=6.0, tag="luna (will)",
+                text=(f"[System: You just decided on your own to {SKILLS[goal].description}. Say one short, "
+                      f"natural line about it. Don't claim anything you weren't told.{self._sight_clause()}]"),
+            ))
+        return goal
+
     # ── Autonomous Mind Loop (Vision-Grounded Spontaneous Thoughts) ────────
 
     async def mind_loop(self):
@@ -1456,6 +1585,8 @@ class LunaInVRChat:
                 continue
             if time.time() - self.last_activity < base_interval * 0.7:
                 continue
+            if time.time() - self._will_spoke_ts < 60.0:
+                continue  # she just talked about what she's doing; don't double up
             # Short TTL: if anyone talks first, the idle thought is simply dropped
             self.enqueue(LunaEvent(
                 priority=P_IDLE, kind="prompt", ttl=5.0,
@@ -1526,6 +1657,10 @@ class LunaInVRChat:
 
         if kind == "player_join":
             self.ai.long_term_memory.remember_friend(value, world=self.world.snapshot().get("world", ""))
+            if not self.world.is_self(value):
+                self._last_join = (value, time.time())
+                if self.loop is not None:
+                    self.loop.call_later(3.0, self._wake_will)  # after the spoken greeting is queued
 
         if not self.autonomy_enabled or kind not in ("world_change", "player_join"):
             return
@@ -1775,6 +1910,8 @@ class LunaInVRChat:
         if self.autonomy_enabled:
             asyncio.create_task(self.body_loop())
             asyncio.create_task(self.mind_loop())
+            if self.will_enabled:
+                asyncio.create_task(self.autonomy_loop())
 
         # Take an initial look through her VRChat window and greet (via the conductor like everything else)
         self.enqueue(LunaEvent(

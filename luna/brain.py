@@ -536,6 +536,37 @@ class AIHandler:
             print(f"AI random comment error: {e}")
             return None
 
+    def pick_goal(self, context: str, skills: dict[str, str]) -> tuple[str | None, bool]:
+        """Luna's "will": picks what her body does next from `skills` ({name: description}).
+        Returns (skill name or None if the answer was unusable, whether to say something about it)."""
+        listing = "\n".join(f"- {name}: {desc}" for name, desc in skills.items())
+        system = (
+            "You decide what Luna, a sassy-smug AI VTuber hanging out in VRChat, does next with her body. "
+            f"Her vibe right now: {self.session_mood}. Pick ONE goal that fits the situation and feels "
+            "natural and varied (don't repeat recent goals without a reason). Set talk=true only "
+            "occasionally, when saying something would feel natural.\n"
+            f"Goals:\n{listing}\n"
+            'Answer with ONLY JSON: {"goal": "<one goal name>", "talk": true or false}'
+        )
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": context}]
+        try:
+            raw = self._call_llm(messages, max_tokens=60, temperature=0.8) or ""
+        except Exception as e:
+            print(f"[will] goal pick failed: {e}")
+            return None, False
+        raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL)
+        m = re.search(r"\{.*?\}", raw, re.DOTALL)
+        if not m:
+            return None, False
+        try:
+            data = json.loads(m.group(0))
+        except Exception:
+            return None, False
+        goal = str(data.get("goal", "")).strip()
+        if goal not in skills:
+            return None, False
+        return goal, bool(data.get("talk", False))
+
     # ── Asynchronous Non-Blocking Wrappers ─────────────────────────
 
     async def async_generate_response(self, message, platform, username):

@@ -1,0 +1,137 @@
+"""
+Luna's body skills: the things her "will" (the autonomy goal picker) can choose to do.
+
+Each skill is a small async routine built from moves she already has (approach_until,
+follow mode, turns, wander steps, emotes). Skills only promise what her eyes can deliver:
+YOLO sees the *nearest* person, so "approach_person" walks to whoever is in view,
+not to someone by name.
+
+Interruptible skills are cancelled the moment anyone talks to her (see run_skill);
+movement primitives always stop the sticks when cancelled.
+"""
+from __future__ import annotations
+
+import asyncio
+import random
+import time
+from dataclasses import dataclass
+from typing import Awaitable, Callable
+
+from platforms.vrchat.motion import FOLLOW_STOP_HR
+
+
+@dataclass
+class Skill:
+    name: str
+    description: str          # one line, shown to the goal picker
+    run: Callable[["object"], Awaitable[None]]
+    timeout: float
+    interruptible: bool = True
+    moves: bool = True        # False = allowed in chill mode
+
+
+def _sees_someone(luna, within_s: float = 0.8) -> bool:
+    return time.time() - getattr(luna, "_last_person_seen_ts", 0.0) < within_s
+
+
+async def _approach_person(luna):
+    if not _sees_someone(luna):
+        await _look_for_people(luna)
+        if not _sees_someone(luna):
+            return
+    await luna.approach_until(FOLLOW_STOP_HR + 0.05, timeout=6.0)
+    if _sees_someone(luna, 1.5):
+        await luna.osc.perform("wave")
+
+
+async def _follow_for_a_while(luna):
+    snap = luna.world.snapshot()
+    prev_mode, prev_desc = snap["mode"], snap.get("last_action") or snap["mode"]
+    luna.world.set_behavior("follow", "tagging along")
+    try:
+        await asyncio.sleep(random.uniform(30.0, 60.0))
+    finally:
+        if luna.world.snapshot()["mode"] == "follow":   # nobody changed it meanwhile
+            luna.world.set_behavior(prev_mode, prev_desc)
+
+
+async def _look_for_people(luna):
+    direction = random.choice((-1.0, 1.0))
+    for _ in range(8):                      # ~ one full turn in steps
+        if _sees_someone(luna, 0.5):
+            return
+        await luna.osc.turn(speed=0.45 * direction, duration=0.45)
+        await asyncio.sleep(0.5)            # let perception catch up
+
+
+async def _explore(luna):
+    for _ in range(random.randint(2, 4)):
+        if await luna.facing_wall():
+            await luna.osc.perform(random.choice(("turn_left", "turn_right")))
+        else:
+            await luna.osc.perform(random.choice(("wander_step", "wander_step", "look_around")))
+        await asyncio.sleep(0.4)
+
+
+async def _chill(luna):
+    await luna.osc.perform(random.choice(("cutesy_idle", "stare_smug")))
+
+
+_SHOW_OFF_BY_MOOD = {   # keyed on words in brain.AIHandler.moods
+    "bouncy": ("happy_hop", "dance", "cheer"),
+    "dramatic": ("spin", "cheer", "dance"),
+    "teasing": ("point", "sassy_react", "stare_smug"),
+    "smug": ("stare_smug", "dance", "point"),
+}
+
+
+async def _show_off(luna):
+    mood = (getattr(luna.ai, "session_mood", "") or "").lower()
+    options = next((v for k, v in _SHOW_OFF_BY_MOOD.items() if k in mood), ("dance", "cheer", "clap"))
+    await luna.osc.perform(random.choice(options))
+
+
+async def _greet_newcomer(luna):
+    await _look_for_people(luna)
+    if _sees_someone(luna):
+        await luna.approach_until(FOLLOW_STOP_HR, timeout=6.0)
+        await luna.osc.perform("wave")
+
+
+SKILLS: dict[str, Skill] = {s.name: s for s in (
+    Skill("approach_person", "walk up to the person you can see (or look for one first) and wave", _approach_person, 14.0),
+    Skill("follow_for_a_while", "tag along behind whoever is near you for a bit", _follow_for_a_while, 65.0,
+          interruptible=False),
+    Skill("look_for_people", "turn around looking for someone to hang out with", _look_for_people, 9.0),
+    Skill("explore", "wander a few steps around the world, avoiding walls", _explore, 12.0),
+    Skill("chill", "stay where you are, relaxed, keeping eye contact", _chill, 4.0, moves=False),
+    Skill("show_off", "do a little dance, cheer or emote that fits your mood", _show_off, 7.0, moves=False),
+    Skill("greet_newcomer", "find the player who just joined, walk over and wave", _greet_newcomer, 16.0),
+)}
+
+
+async def run_skill(luna, name: str, should_stop: Callable[[], bool]) -> str:
+    """Runs a skill with its time limit; interruptible ones are cancelled as soon as `should_stop()`.
+    Returns 'done', 'interrupted', 'timeout' or 'error'."""
+    skill = SKILLS[name]
+    task = asyncio.create_task(skill.run(luna))
+    deadline = time.monotonic() + skill.timeout
+    result = "done"
+    try:
+        while not task.done():
+            if skill.interruptible and should_stop():
+                result = "interrupted"
+                break
+            if time.monotonic() > deadline:
+                result = "timeout"
+                break
+            await asyncio.sleep(0.1)
+        if task.done():
+            if task.exception() is not None:
+                result = "error"
+            return result
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return result
+    finally:
+        luna.osc.stop_drive()
