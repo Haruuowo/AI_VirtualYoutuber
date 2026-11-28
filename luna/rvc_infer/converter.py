@@ -133,7 +133,12 @@ class RVCv2Converter:
         p_len: int,
         f0_up_key: float = 0.0,
         style_contour: str = "neutral",
+        expressiveness: float = 1.28,
+        contour_gain: float = 1.0,
     ) -> tuple[np.ndarray, np.ndarray]:
+        """`expressiveness` widens (>1) or flattens (<1) the natural pitch movement around her median;
+        `contour_gain` scales the emotion's sentence-level pitch shape. Clamped relative to her own
+        median (+-9 semitones, 110..520 Hz) so lowering the voice never clips and big swings never crack."""
         time_step = (self.window / self.sr_in)
         f0_min, f0_max = 50.0, 800.0
         f0_mel_min = 1127.0 * np.log(1.0 + f0_min / 700.0)
@@ -164,9 +169,12 @@ class RVCv2Converter:
             if len(idx_v) >= 3:
                 f0[idx_v] = scipy.signal.medfilt(f0[idx_v], kernel_size=3)
             prog = np.linspace(0.0, 1.0, len(idx_v), dtype=np.float32)
-            # Clean, crack-free emotional pitch dynamics (1.28x natural range, clamped to 155..410 Hz)
             med_f0 = float(np.median(f0[idx_v]))
-            f0[idx_v] = np.clip(med_f0 + (f0[idx_v] - med_f0) * 1.28, 155.0, 410.0)
+            lo = max(110.0, med_f0 * 2.0 ** (-9.0 / 12.0))
+            hi = min(520.0, med_f0 * 2.0 ** (9.0 / 12.0))
+            # Scale pitch movement in semitones around her median (musical, so low and high voices behave alike)
+            dev = 12.0 * np.log2(np.maximum(f0[idx_v], 1.0) / med_f0)
+            f0[idx_v] = np.clip(med_f0 * 2.0 ** (dev * float(expressiveness) / 12.0), lo, hi)
             if style_contour == "question":
                 semi_curve = -0.3 + 2.0 * (prog ** 2.2)
             elif style_contour == "excited":
@@ -177,7 +185,8 @@ class RVCv2Converter:
                 semi_curve = -0.8 * np.sin(prog * np.pi) + 1.2 * (prog ** 1.8)
             else:
                 semi_curve = 0.6 * np.sin(prog * np.pi * 1.8)
-            f0[idx_v] = np.clip(f0[idx_v] * (2.0 ** (semi_curve / 12.0)), 155.0, 410.0)
+            semi_curve = semi_curve * float(contour_gain)
+            f0[idx_v] = np.clip(f0[idx_v] * (2.0 ** (semi_curve / 12.0)), lo, hi)
 
         f0bak = f0.copy().astype(np.float32)
         f0_mel = 1127.0 * np.log(1.0 + f0 / 700.0)
@@ -197,6 +206,8 @@ class RVCv2Converter:
         style_contour: str = "neutral",
         lead_s: float = 0.18,
         tail_s: float = 0.45,
+        expressiveness: float = 1.28,
+        contour_gain: float = 1.0,
     ) -> np.ndarray:
         """
         Converts input TTS audio (`samples` at `sr_in` Hz) into Gawr Gura's voice
@@ -246,7 +257,8 @@ class RVCv2Converter:
 
         # 2. Extract F0 Pitch Contour
         f0_coarse, f0_float = self._extract_f0(
-            audio_pad, p_len, f0_up_key=f0_up_key, style_contour=style_contour
+            audio_pad, p_len, f0_up_key=f0_up_key, style_contour=style_contour,
+            expressiveness=expressiveness, contour_gain=contour_gain,
         )
 
         # 3. Extract 768-D ContentVec features via ONNX

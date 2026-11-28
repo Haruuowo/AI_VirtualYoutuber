@@ -119,4 +119,46 @@ assert events[i_soft + 2] == "play:Fine, I forgive you."
 assert "perform:sassy_react" in events, "annoyed should pick the sassy_react gesture"
 assert events[-2:] == ["pose:neutral", "face:smug"], "settles back to resting look"
 print("speaker wiring OK")
+
+# 4. Voice emotion range (no RVC model needed: pitch math + loudness only)
+import numpy as np  # noqa: E402
+from luna.rvc_infer.converter import RVCv2Converter  # noqa: E402
+from luna.voice import (  # noqa: E402
+    EMOTION_LOUDNESS, _emotion_gain, _normalize, emotion_expressiveness,
+)
+
+conv = object.__new__(RVCv2Converter)
+conv.sr_in, conv.window = 16000, 160
+t = np.arange(int(16000 * 1.5)) / 16000.0
+f_inst = 260.0 * 2.0 ** (2.0 * np.sin(2 * np.pi * 1.3 * t) / 12.0)   # speech-like +-2 semitone wobble
+voice_like = (0.5 * np.sin(2 * np.pi * np.cumsum(f_inst) / 16000.0)).astype(np.float32)
+p_len = len(voice_like) // 160
+
+
+def f0_for(emotion, shift=0.0):
+    _, f0 = conv._extract_f0(voice_like, p_len, f0_up_key=shift, style_contour="neutral",
+                             expressiveness=emotion_expressiveness(emotion), contour_gain=1.6)
+    v = f0[f0 > 0]
+    return v
+
+
+spread = {e: float(np.std(12 * np.log2(f0_for(e) / np.median(f0_for(e))))) for e in ("excited", "neutral", "sad")}
+print("pitch spread (semitones):", {k: round(v, 2) for k, v in spread.items()})
+assert spread["excited"] > spread["neutral"] > spread["sad"], spread
+base, deep = f0_for("neutral"), f0_for("neutral", shift=-1.5)
+drop = 12 * np.log2(np.median(base) / np.median(deep))
+assert 1.2 < drop < 1.8, drop
+assert deep.min() >= 110.0 and base.max() <= 520.0
+assert np.mean(deep <= 155.5) < 0.2, "deeper voice must not pile up on the old 155 Hz floor"
+print(f"deeper -1.5 st: median {np.median(base):.0f} -> {np.median(deep):.0f} Hz OK")
+
+loud = np.column_stack([voice_like * 1.76] * 2)  # RVC output is peak-normalised to ~0.88
+def rms(x):
+    return float(np.sqrt(np.mean(x[:, 0] ** 2)))
+r = {e: rms(_emotion_gain(loud, e)) for e in ("excited", "neutral", "soft")}
+assert r["excited"] > r["neutral"] > r["soft"], r
+assert max(float(np.max(np.abs(_emotion_gain(loud, e)))) for e in EMOTION_LOUDNESS) <= 0.951
+n = {e: rms(_normalize(loud * 0.3, 0.16 * EMOTION_LOUDNESS[e])) for e in ("excited", "neutral", "soft")}
+assert n["excited"] > n["neutral"] > n["soft"], n
+print("emotional loudness OK")
 print("\nALL EMOTION CHECKS PASSED")

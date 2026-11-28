@@ -57,16 +57,42 @@ _REACTION_RE = re.compile(
 #             azure pitch delta %, azure rate delta %, azure volume delta %, azure style)
 EMOTION_STYLES = {
     "neutral":   ("+7Hz",  "+8%",  "neutral",  0.0,   0,   0,  0, None),
-    "happy":     ("+11Hz", "+10%", "excited",  0.4,  +6,  +5, +5, "cheerful"),
-    "excited":   ("+13Hz", "+14%", "excited",  0.8, +10, +12, +10, "excited"),
-    "smug":      ("+4Hz",  "+2%",  "smug",     0.2,  -3,  -6,  0, None),
-    "teasing":   ("+9Hz",  "+6%",  "smug",     0.3,  +4,  -2, +3, "cheerful"),
-    "annoyed":   ("+2Hz",  "+10%", "neutral", -0.3,  -2,  +8, +8, "angry"),
-    "surprised": ("+13Hz", "+12%", "question", 0.9, +12,  +8, +10, "excited"),
-    "sad":       ("-2Hz",  "-8%",  "soft",    -0.8,  -8, -12, -10, "sad"),
-    "soft":      ("+2Hz",  "-4%",  "soft",    -0.4,  -4,  -8, -15, "whispering"),
-    "curious":   ("+10Hz", "+4%",  "question", 0.3,  +5,   0,  0, "friendly"),
+    "happy":     ("+12Hz", "+12%", "excited",  1.0,  +6,  +5, +5, "cheerful"),
+    "excited":   ("+15Hz", "+18%", "excited",  1.8, +10, +12, +10, "excited"),
+    "smug":      ("+3Hz",  "-2%",  "smug",    -0.3,  -3,  -6,  0, None),
+    "teasing":   ("+9Hz",  "+6%",  "smug",     0.6,  +4,  -2, +3, "cheerful"),
+    "annoyed":   ("+1Hz",  "+12%", "neutral", -0.6,  -2,  +8, +8, "angry"),
+    "surprised": ("+15Hz", "+14%", "question", 2.0, +12,  +8, +10, "excited"),
+    "sad":       ("-4Hz",  "-14%", "soft",    -2.0,  -8, -12, -10, "sad"),
+    "soft":      ("+1Hz",  "-8%",  "soft",    -1.0,  -4,  -8, -15, "whispering"),
+    "curious":   ("+10Hz", "+5%",  "question", 0.6,  +5,   0,  0, "friendly"),
 }
+# How much her pitch moves within a sentence (RVC voices): >1 livelier, <1 flatter on purpose
+EMOTION_EXPRESSIVENESS = {
+    "excited": 1.6, "surprised": 1.6, "happy": 1.45, "teasing": 1.45, "curious": 1.35,
+    "neutral": 1.3, "annoyed": 1.25, "smug": 1.15, "soft": 0.95, "sad": 0.85,
+}
+# Loudness relative to neutral (every engine)
+EMOTION_LOUDNESS = {
+    "excited": 1.25, "surprised": 1.25, "annoyed": 1.2, "happy": 1.1, "teasing": 1.05,
+    "curious": 1.0, "neutral": 1.0, "smug": 0.95, "sad": 0.8, "soft": 0.7,
+}
+RVC_CONTOUR_GAIN = 1.6
+# Global knob: 1.0 = as tuned above, lower if she gets too sing-songy, higher for more drama
+try:
+    VOICE_EXPRESSIVENESS = max(0.3, min(2.0, float(os.getenv("VOICE_EXPRESSIVENESS", "1.0") or 1.0)))
+except ValueError:
+    VOICE_EXPRESSIVENESS = 1.0
+
+
+def emotion_expressiveness(emotion: str | None) -> float:
+    base = EMOTION_EXPRESSIVENESS.get((emotion or "neutral").lower(), EMOTION_EXPRESSIVENESS["neutral"])
+    # The knob scales the *extra* movement, so 1.0 stays natural speech
+    return max(0.6, 1.0 + (base - 1.0) * VOICE_EXPRESSIVENESS)
+
+
+def emotion_loudness(emotion: str | None) -> float:
+    return EMOTION_LOUDNESS.get((emotion or "neutral").lower(), 1.0)
 
 
 def emotion_style(emotion: str | None) -> tuple:
@@ -97,6 +123,18 @@ def _normalize(stereo: np.ndarray, target_rms: float = 0.16) -> np.ndarray:
     if peak > 0.92:
         stereo = stereo * (0.92 / peak)
     return stereo.astype(np.float32)
+
+
+def _emotion_gain(stereo: np.ndarray, emotion: str | None) -> np.ndarray:
+    """RVC output arrives peak-normalized (0.88) for every sentence; give it back emotional loudness.
+    Neutral sits a little below the old level so excited lines have room to be louder."""
+    if stereo is None or len(stereo) == 0:
+        return stereo
+    out = stereo * (0.9 * emotion_loudness(emotion))
+    peak = float(np.max(np.abs(out)))
+    if peak > 0.95:
+        out = out * (0.95 / peak)
+    return out.astype(np.float32)
 
 
 def _pad_silence(stereo: np.ndarray, lead_s: float, tail_s: float) -> np.ndarray:
@@ -405,9 +443,11 @@ class VoiceHandler:
         if text.rstrip().endswith("?"):
             contour = "question"
         protect = max(0.05, min(0.50, self.rvc_protect))
-        return await asyncio.to_thread(
-            conv.convert_to_48k_stereo, mono, sr, self.rvc_pitch_shift + semis, protect, contour, 0.0, 0.0
+        out = await asyncio.to_thread(
+            conv.convert_to_48k_stereo, mono, sr, self.rvc_pitch_shift + semis, protect, contour, 0.0, 0.0,
+            emotion_expressiveness(emotion), RVC_CONTOUR_GAIN * min(1.5, VOICE_EXPRESSIVENESS),
         )
+        return _emotion_gain(out, emotion)
 
     async def synth_sentence(self, text: str, emotion: str | None = None,
                              lead_s: float = 0.0, tail_s: float = 0.12) -> np.ndarray | None:
@@ -423,7 +463,7 @@ class VoiceHandler:
         try:
             if eng == 'azure' and AZURE_SPEECH_KEY:
                 mono, sr = await self._azure_pcm(text, emotion)
-                out = _normalize(_to_48k_stereo(mono, sr))
+                out = _normalize(_to_48k_stereo(mono, sr), 0.16 * emotion_loudness(emotion))
             elif eng in RVC_ENGINES:
                 pcm = await self._edge_pcm(text, e_pitch, e_rate)
                 if pcm is not None:
@@ -434,7 +474,7 @@ class VoiceHandler:
                 s24, sr = await asyncio.to_thread(
                     k.create, text, voice=self.kokoro_voice, speed=max(0.8, min(1.3, speed)), lang="en-us"
                 )
-                out = _normalize(_to_48k_stereo(s24, sr))
+                out = _normalize(_to_48k_stereo(s24, sr), 0.16 * emotion_loudness(emotion))
         except Exception as e:
             print(f"[TTS] {eng} failed on {text[:40]!r}: {e}; falling back to Edge")
             out = None
@@ -442,7 +482,7 @@ class VoiceHandler:
             try:
                 pcm = await self._edge_pcm(text, e_pitch, e_rate)
                 if pcm is not None:
-                    out = _normalize(_to_48k_stereo(*pcm))
+                    out = _normalize(_to_48k_stereo(*pcm), 0.16 * emotion_loudness(emotion))
             except Exception as e:
                 print(f"[TTS] Edge fallback failed: {e}")
                 return None
