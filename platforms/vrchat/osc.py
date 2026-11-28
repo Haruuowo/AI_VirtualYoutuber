@@ -98,6 +98,8 @@ class VRChatOSC:
         self._drive_task = None
         # async (stop_hr) -> None, set by the VRChat agent: vision-guided walk up to the person
         self.approach_hook = None
+        # name -> last time Luna set it herself, so AvatarSense ignores her own changes echoing back
+        self.recent_self_sets: dict[str, float] = {}
         self.drive_state = (0.0, 0.0)  # current smoothed (forward, turn), for tests/telemetry
         self._last_eye_pitch = -1.5
         self._last_eye_yaw = 0.0
@@ -343,6 +345,7 @@ class VRChatOSC:
 
     def set_param(self, name: str, value):
         """Drives an avatar parameter, e.g. VRCEmote or custom gesture toggle."""
+        self.recent_self_sets[name] = time.time()
         self.client.send_message(f"/avatar/parameters/{name}", value)
 
     def set_eyes(self, pitch: float = 0.0, yaw: float = 0.0, closed: float = 0.14):

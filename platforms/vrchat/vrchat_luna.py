@@ -47,6 +47,8 @@ from luna.core.intent import is_luna_mentioned  # noqa: E402
 from platforms.vrchat.motion import FOLLOW_STOP_HR, MotionLearner, compute_approach  # noqa: E402
 from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_request  # noqa: E402
 from platforms.vrchat.skills import SKILLS, run_skill  # noqa: E402
+from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
+from platforms.vrchat.touch import TouchReactor, touch_enabled  # noqa: E402
 from platforms.vrchat.vision import (  # noqa: E402
     VRChatVision,
     bubble_over_avatar,
@@ -480,6 +482,9 @@ class LunaInVRChat:
         self._last_join: tuple[str, float] = ("", 0.0)
         self._will_spoke_ts = 0.0
         self._lost_wake_sent = False
+        # Her own avatar's parameters (127.0.0.1:9003): feel touch (touch.py), later body awareness
+        self.avatar = AvatarSense(self_set_ts=self.osc.recent_self_sets)
+        self.touch = TouchReactor(self)
         if getattr(args, "no_ptt", False):
             self.use_ptt = False
         elif getattr(args, "ptt", False):
@@ -622,6 +627,10 @@ class LunaInVRChat:
     def enqueue(self, ev: LunaEvent):
         """Adds an event to the conductor queue. Must be called on the event loop thread."""
         self.events.put_nowait(ev)
+
+    def enqueue_prompt(self, text: str, ttl: float = 6.0, tag: str = "luna", priority: int = P_EVENT):
+        """Queues an internal prompt (used by touch.py, which can't import LunaEvent)."""
+        self.enqueue(LunaEvent(priority=priority, kind="prompt", ttl=ttl, tag=tag, text=text))
 
     def push(self, user: str, text: str, heard: bool, timing: dict | None = None):
         """
@@ -1535,6 +1544,9 @@ class LunaInVRChat:
                     break
                 await asyncio.sleep(0.25)
             now = time.time()
+        touched = getattr(self, "touch", None)
+        if touched is not None and now - touched.last_touch_ts < 15.0:
+            return None  # someone is petting / booping her: stay put
         if (not self.autonomy_enabled or self._skill_should_stop() or now - self.last_user_activity < 15.0
                 or self.world.wrong_account()):
             return None
@@ -1899,6 +1911,12 @@ class LunaInVRChat:
 
         if self.args.listen:
             self.start_all_ears()
+        if self.avatar.start(self.loop):
+            touch = touch_enabled()
+            if touch:
+                self.touch.attach(self.avatar)
+            print(f"[avatar] listening on 127.0.0.1:{self.avatar.port} (touch {'ON' if touch else 'OFF'}"
+                  f"{', debug' if self.avatar.debug else ''})")
         asyncio.create_task(self.console_loop())
         self.osc.start_drive()
         asyncio.create_task(self.account_guard_loop())
