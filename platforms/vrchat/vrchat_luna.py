@@ -154,6 +154,10 @@ def _find_vrc_dir() -> Path | None:
     return None
 
 
+# Exit code that tells the launcher .bat to start a fresh brain right away (with --resume)
+RESTART_EXIT_CODE = 3
+
+
 def _kill_other_luna_brains():
     """Ensures only one vrchat_luna.py process runs at a time."""
     if sys.platform != "win32":
@@ -431,6 +435,8 @@ def parse_args():
     p.add_argument("--chill", action="store_true", help="Start in stay-put mode (subtle idle movement, no roaming)")
     p.add_argument("--think-every", type=int, default=38, help="Average seconds between autonomous thoughts (default: 38)")
     p.add_argument("--no-launch", action="store_true", help="Do not auto-launch missing VRChat windows on startup")
+    p.add_argument("--resume", action="store_true",
+                   help="Brain-only restart: leave SteamVR + her VRChat as they are, say a short 'I'm back'")
     p.add_argument("--vr", action="store_true", help="Launch Luna in SteamVR 6-DOF Virtual Headset + Hands mode (driver_luna)")
     p.add_argument("--world-ears", type=str, default=None, help="Audio input device substring for hearing other VRChat players (e.g. 'CABLE-B Output')")
     p.add_argument("--always-listen", action="store_true", help="Start in Always-Listen (Open Mic) mode instead of VRChat Talk-Only (Hold V) mode")
@@ -665,6 +671,15 @@ class LunaInVRChat:
                 self.osc.stop_all()
                 self.osc.clear()
                 os._exit(0)
+            if text.lower() in ("restart", "reload", "rs"):
+                # Body stays in VRChat (the VR driver idles her until the new brain connects)
+                print("[brain] restarting... (VRChat stays open)")
+                self.osc.stop_all()
+                self.osc.clear()
+                if self.use_ptt:
+                    self.osc.client.send_message("/input/Voice", 0)
+                sys.stdout.flush()
+                os._exit(RESTART_EXIT_CODE)
             if text.lower() in ("join", "join me", "follow me"):
                 target = get_target_instance_for_luna()
                 await asyncio.to_thread(travel_luna_to_instance, target, self.use_vr)
@@ -1957,6 +1972,10 @@ class LunaInVRChat:
 
         if self.args.listen:
             self.start_all_ears()
+        # A brain that crashed or was killed may have left sticks / buttons / talk held down
+        self.osc.stop_all()
+        if self.use_ptt:
+            self.osc.client.send_message("/input/Voice", 0)
         if self.avatar.start(self.loop):
             touch = touch_enabled()
             if touch:
@@ -1978,10 +1997,17 @@ class LunaInVRChat:
                 asyncio.create_task(self.autonomy_loop())
 
         # Take an initial look through her VRChat window and greet (via the conductor like everything else)
-        self.enqueue(LunaEvent(
-            priority=P_EVENT, kind="prompt", ttl=60.0, action="wave",
-            tag="luna (awake)", make=self._make_wake_prompt,
-        ))
+        if getattr(self.args, "resume", False):
+            self.enqueue(LunaEvent(
+                priority=P_EVENT, kind="prompt", ttl=20.0, tag="luna (back)",
+                text="[System: Your brain just restarted, so you zoned out for a few seconds. You're still in "
+                     "the same place. Say one very short line that you're back. Don't describe the room.]",
+            ))
+        else:
+            self.enqueue(LunaEvent(
+                priority=P_EVENT, kind="prompt", ttl=60.0, action="wave",
+                tag="luna (awake)", make=self._make_wake_prompt,
+            ))
         await self.conductor_loop()
 
 
@@ -2001,7 +2027,9 @@ def main():
         return
     _kill_other_luna_brains()
     use_vr = getattr(args, "vr", False) or os.getenv("VRCHAT_VR_MODE", "false").lower() in ("true", "1", "yes")
-    if not getattr(args, "no_launch", False):
+    if getattr(args, "resume", False):
+        print("[brain] resuming: SteamVR and Luna's VRChat are left as they are")
+    elif not getattr(args, "no_launch", False):
         ensure_luna_vrchat_window(use_vr=use_vr)
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
