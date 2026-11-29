@@ -178,15 +178,33 @@ class VirtualVRPoseController:
         """Backward-compatible horizontal-only gaze setter (-1.0 left .. +1.0 right)."""
         self.set_gaze_target(offset_norm, 0.0)
 
-    def nudge_gaze(self, offset_x: float, offset_y: float = 0.0, gain: float = 0.35):
+    def nudge_gaze(self, offset_x: float, offset_y: float = 0.0, gain: float = 0.35,
+                   head_extra: tuple[float, float] = (0.0, 0.0)):
         """
         Head-relative gaze correction for VR mode. Luna's camera IS her head, so a person's screen
-        offset is measured relative to where she's already looking. Setting an absolute neck angle
-        from that (set_gaze_target) overshoots and swings back (the old wobble). Instead, turn the
-        neck a fraction of the remaining error each update; it settles smoothly on the target.
+        offset is measured relative to where her head actually pointed when the frame was taken.
+        `head_extra` = (yaw, pitch) the head was turned AWAY from the gaze on purpose at that moment
+        (gesture, thinking glance, talking nods; see head_extra()). Without it the loop "corrects"
+        those deliberate turns, and when the gesture ends she is left looking past the person.
+        Turns the neck a fraction of the remaining error each update so it settles without wobble.
         """
-        self.gaze_yaw_deg = float(max(-36.0, min(36.0, self.gaze_yaw_deg - offset_x * 34.0 * gain)))
-        self.gaze_pitch_deg = float(max(-18.0, min(22.0, self.gaze_pitch_deg - offset_y * 24.0 * gain)))
+        extra_yaw, extra_pitch = head_extra
+        self.gaze_yaw_deg = float(max(-36.0, min(36.0,
+                                  self.gaze_yaw_deg + gain * (extra_yaw - offset_x * 34.0))))
+        self.gaze_pitch_deg = float(max(-18.0, min(22.0,
+                                    self.gaze_pitch_deg + gain * (extra_pitch - offset_y * 24.0))))
+
+    def head_extra(self) -> tuple[float, float]:
+        """(yaw, pitch) degrees her real (smoothed) head is turned away from the gaze target right now."""
+        s = self._smooth_state
+        if s is None:
+            return 0.0, 0.0
+        return s[4] - self.gaze_yaw_deg, s[3] - self.gaze_pitch_deg
+
+    def head_yaw(self) -> float:
+        """Where her head (= camera) actually points, degrees (+ = left)."""
+        s = self._smooth_state
+        return self.gaze_yaw_deg if s is None else s[4]
 
     def relax_gaze(self, factor: float = 0.85):
         """Ease the neck back toward straight ahead (called repeatedly while no one is visible)."""

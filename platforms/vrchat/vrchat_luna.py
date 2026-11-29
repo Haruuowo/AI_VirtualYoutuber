@@ -1132,7 +1132,7 @@ class LunaInVRChat:
         In VR the camera is her head, so add the neck turn back in."""
         bearing = self._ema_ox
         if self.use_vr:
-            bearing -= self.osc.vr_tracker.gaze_yaw_deg / 34.0
+            bearing -= self._cap_head_yaw / 34.0
         return bearing
 
     async def perception_loop(self):
@@ -1144,15 +1144,25 @@ class LunaInVRChat:
         self._ema_hr = None
         self._hr_rate = 0.0
         self._approaching = False
+        self._cap_head_yaw, self._cap_head_extra = 0.0, (0.0, 0.0)
+        last_raw_ox, last_raw_yaw = None, 0.0
+        tracker = self.osc.vr_tracker
         while True:
             await asyncio.sleep(self.PERCEPTION_PERIOD_S)
             try:
+                # Where her head (= camera) points as this frame is taken
+                head_yaw, head_extra = (tracker.head_yaw(), tracker.head_extra()) if self.use_vr else (0.0, (0.0, 0.0))
                 frame = await asyncio.to_thread(capture_luna_vrchat_frame, 640, 360, False)
                 found = False
                 if frame is not None:
-                    found, raw_ox, raw_oy, raw_hr = await asyncio.to_thread(track_target_person_2d, frame)
+                    prefer = None
+                    if last_raw_ox is not None and time.time() - self._last_person_seen_ts < 1.0:
+                        prefer = last_raw_ox + (head_yaw - last_raw_yaw) / 34.0  # same person, after her head moved
+                    found, raw_ox, raw_oy, raw_hr = await asyncio.to_thread(track_target_person_2d, frame, prefer)
                 now = time.time()
                 if found:
+                    last_raw_ox, last_raw_yaw = raw_ox, head_yaw
+                    self._cap_head_yaw, self._cap_head_extra = head_yaw, head_extra
                     # Exponential moving average removes single-frame YOLO/nametag box jitter
                     if self._ema_ox is None or now - self._last_person_seen_ts > 2.5:
                         self._ema_ox, self._ema_oy, self._ema_hr = raw_ox, raw_oy, raw_hr
@@ -1183,7 +1193,8 @@ class LunaInVRChat:
             self.osc.set_eyes(pitch=float(max(-14.0, min(16.0, -gy * 12.0))),
                               yaw=float(max(-18.0, min(18.0, gx * 15.0))), closed=0.12)
         if self.use_vr:
-            self.osc.vr_tracker.nudge_gaze(gx, gy)  # head-relative: settles instead of wobbling
+            # head-relative, minus any deliberate head turn (gesture / thinking glance) at capture time
+            self.osc.vr_tracker.nudge_gaze(gx, gy, head_extra=self._cap_head_extra)
         bearing = self._target_bearing()
         self._learn_from_settle(hr, bearing, now)
         mode = self.world.snapshot()["mode"]

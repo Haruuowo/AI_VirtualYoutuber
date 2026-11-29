@@ -344,7 +344,7 @@ def _detect_vrchat_nametag_offset(img: Image.Image) -> tuple[bool, float, float]
     return (found, ox, est_h)
 
 
-def track_target_person_2d(img: Image.Image) -> tuple[bool, float, float, float]:
+def track_target_person_2d(img: Image.Image, prefer_x: float | None = None) -> tuple[bool, float, float, float]:
     """
     Finds the closest avatar/person in Luna's VRChat camera view using YOLOv8-nano,
     with a VRChat glowing nametag pill fallback for dark/stylized anime avatars.
@@ -363,6 +363,12 @@ def track_target_person_2d(img: Image.Image) -> tuple[bool, float, float, float]
 
     w, h = img.size
     x1, y1, x2, y2, _ = boxes[0]
+    if prefer_x is not None and len(boxes) > 1:
+        # Keep looking at the person she was already tracking (not whoever is biggest this frame),
+        # unless they're now much smaller than the closest avatar
+        big = (x2 - x1) * (y2 - y1)
+        near = [b for b in boxes if (b[2] - b[0]) * (b[3] - b[1]) >= 0.35 * big]
+        x1, y1, x2, y2, _ = min(near, key=lambda b: abs(((b[0] + b[2]) / 2.0 - w / 2.0) / (w / 2.0) - prefer_x))
     cx = (x1 + x2) / 2.0
     # Aim at the upper ~22% of the avatar bounding box (face / eyes, not chest/legs!)
     cy = y1 + (y2 - y1) * 0.22

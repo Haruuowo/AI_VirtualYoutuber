@@ -98,10 +98,24 @@ class RVCv2Converter:
                     pass
                 if torch_lib not in os.environ.get("PATH", ""):
                     os.environ["PATH"] = torch_lib + os.pathsep + os.environ.get("PATH", "")
+        # RVC_CONTENTVEC_DEVICE: auto (GPU if available) | cuda | cpu. The GPU is shared with two
+        # VRChat clients + YOLO, so CUDA runs with a small, non-greedy memory arena.
+        cv_dev = os.getenv("RVC_CONTENTVEC_DEVICE", "auto").strip().lower()
+        use_cuda_cv = torch.cuda.is_available() and cv_dev != "cpu" and \
+            "CUDAExecutionProvider" in ort.get_available_providers()
         sess_opts = ort.SessionOptions()
-        sess_opts.intra_op_num_threads = max(4, (os.cpu_count() or 8) // 2)
+        sess_opts.intra_op_num_threads = 2 if use_cuda_cv else max(4, (os.cpu_count() or 8) // 2)
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if torch.cuda.is_available() else ["CPUExecutionProvider"]
+        # Idle ORT worker threads otherwise spin at 100% on several cores between sentences
+        sess_opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        if use_cuda_cv:
+            providers = [("CUDAExecutionProvider", {
+                "arena_extend_strategy": "kSameAsRequested",
+                "cudnn_conv_algo_search": "HEURISTIC",
+                "gpu_mem_limit": str(int(float(os.getenv("RVC_CONTENTVEC_GPU_MB", "768")) * 1024 * 1024)),
+            }), "CPUExecutionProvider"]
+        else:
+            providers = ["CPUExecutionProvider"]
         self.hubert_sess = ort.InferenceSession(CONTENTVEC_ONNX, sess_options=sess_opts, providers=providers)
 
         # 2. Load RVC v2 Generator (GuraTalkV2.pth)

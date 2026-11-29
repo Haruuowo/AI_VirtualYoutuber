@@ -102,7 +102,7 @@ print("hold pose OK")
 class FakeOSC:
     def __init__(self):
         self.drive = None; self.turns = []; self.eyes = None
-        self.vr_tracker = types.SimpleNamespace(gaze_yaw_deg=0.0, nudge_gaze=lambda *a: None)
+        self.vr_tracker = types.SimpleNamespace(gaze_yaw_deg=0.0, nudge_gaze=lambda *a, **k: None)
         self._move_lock = asyncio.Lock()
     def set_drive(self, f, t): self.drive = (f, t)
     def stop_drive(self): self.drive = (0.0, 0.0)
@@ -119,6 +119,7 @@ async def follow_test():
     luna._approaching, luna._last_turn_ts = False, 0.0
     luna.motion = vl.MotionLearner(path=None, enabled=False)
     luna._approach_goal, luna._hr_rate = None, 0.0
+    luna._cap_head_yaw, luna._cap_head_extra = 0.0, (0.0, 0.0)
     def see(ox, hr):
         luna._ema_ox, luna._ema_oy, luna._ema_hr = ox, 0.0, hr
         luna._on_target_seen(time.time())
