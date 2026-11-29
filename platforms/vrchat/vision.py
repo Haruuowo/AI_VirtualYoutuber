@@ -344,6 +344,20 @@ def _detect_vrchat_nametag_offset(img: Image.Image) -> tuple[bool, float, float]
     return (found, ox, est_h)
 
 
+def box_offsets(box, w: float, h: float) -> tuple[float, float, float]:
+    """(offset_x, offset_y, height_ratio) for a person box: aims at the face (upper ~22% of the box)."""
+    x1, y1, x2, y2 = box[:4]
+    ox = ((x1 + x2) / 2.0 - w / 2.0) / (w / 2.0)
+    oy = (y1 + (y2 - y1) * 0.22 - h / 2.0) / (h / 2.0)
+    return (float(max(-1.0, min(1.0, ox))), float(max(-1.0, min(1.0, oy))),
+            float(max(0.0, min(1.0, (y2 - y1) / float(h)))))
+
+
+def detect_nametag_2d(img: Image.Image) -> tuple[bool, float, float, float]:
+    """Public name for the glowing-nametag fallback (dark / stylized avatars YOLO misses)."""
+    return _detect_vrchat_nametag_2d(img)
+
+
 def track_target_person_2d(img: Image.Image, prefer_x: float | None = None) -> tuple[bool, float, float, float]:
     """
     Finds the closest avatar/person in Luna's VRChat camera view using YOLOv8-nano,

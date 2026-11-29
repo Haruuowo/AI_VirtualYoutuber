@@ -45,6 +45,7 @@ import luna  # noqa: E402,F401  (loads project .env)
 from luna.brain import AIHandler  # noqa: E402
 from luna.core.intent import is_luna_mentioned  # noqa: E402
 from platforms.vrchat.motion import FOLLOW_STOP_HR, MotionLearner, compute_approach  # noqa: E402
+from platforms.vrchat.person_tracker import PersonTracker, lock_on_enabled  # noqa: E402
 from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_request  # noqa: E402
 from platforms.vrchat.skills import SKILLS, run_skill  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
@@ -52,8 +53,10 @@ from platforms.vrchat.touch import TouchReactor, touch_enabled  # noqa: E402
 from platforms.vrchat.vision import (  # noqa: E402
     VRChatVision,
     bubble_over_avatar,
+    box_offsets,
     capture_luna_vrchat_frame,
     detect_avatars_yolo,
+    detect_nametag_2d,
     is_facing_blank_wall,
     is_visual_question,
     read_chatbox_bubbles,
@@ -484,6 +487,9 @@ class LunaInVRChat:
         self._lost_wake_sent = False
         # Her own avatar's parameters (127.0.0.1:9003): feel touch (touch.py), later body awareness
         self.avatar = AvatarSense(self_set_ts=self.osc.recent_self_sets)
+        # Eyes lock onto one person (track IDs across frames); VRCHAT_LOCK_ON=false -> biggest box
+        self.person_tracker = PersonTracker() if lock_on_enabled() else None
+        self._trk_last_yaw: float | None = None
         self.touch = TouchReactor(self)
         if getattr(args, "no_ptt", False):
             self.use_ptt = False
@@ -1153,18 +1159,21 @@ class LunaInVRChat:
                 # Where her head (= camera) points as this frame is taken
                 head_yaw, head_extra = (tracker.head_yaw(), tracker.head_extra()) if self.use_vr else (0.0, (0.0, 0.0))
                 frame = await asyncio.to_thread(capture_luna_vrchat_frame, 640, 360, False)
-                found = False
+                found, new_lock = False, False
                 if frame is not None:
-                    prefer = None
-                    if last_raw_ox is not None and time.time() - self._last_person_seen_ts < 1.0:
-                        prefer = last_raw_ox + (head_yaw - last_raw_yaw) / 34.0  # same person, after her head moved
-                    found, raw_ox, raw_oy, raw_hr = await asyncio.to_thread(track_target_person_2d, frame, prefer)
+                    if getattr(self, "person_tracker", None) is not None:
+                        found, raw_ox, raw_oy, raw_hr, new_lock = await self._locate_locked(frame, head_yaw)
+                    else:
+                        prefer = None
+                        if last_raw_ox is not None and time.time() - self._last_person_seen_ts < 1.0:
+                            prefer = last_raw_ox + (head_yaw - last_raw_yaw) / 34.0  # same person, head moved
+                        found, raw_ox, raw_oy, raw_hr = await asyncio.to_thread(track_target_person_2d, frame, prefer)
                 now = time.time()
                 if found:
                     last_raw_ox, last_raw_yaw = raw_ox, head_yaw
                     self._cap_head_yaw, self._cap_head_extra = head_yaw, head_extra
                     # Exponential moving average removes single-frame YOLO/nametag box jitter
-                    if self._ema_ox is None or now - self._last_person_seen_ts > 2.5:
+                    if new_lock or self._ema_ox is None or now - self._last_person_seen_ts > 2.5:
                         self._ema_ox, self._ema_oy, self._ema_hr = raw_ox, raw_oy, raw_hr
                         self._hr_rate = 0.0
                     else:
@@ -1183,6 +1192,32 @@ class LunaInVRChat:
                     self._on_target_lost(now)
             except Exception:
                 log.debug("perception_loop iteration failed", exc_info=True)
+
+    async def _locate_locked(self, frame, head_yaw: float) -> tuple[bool, float, float, float, bool]:
+        """(found, ox, oy, hr, new_lock) for the person she's locked onto. Others walking past or
+        stepping in front don't steal her focus; she re-picks only after losing them for a while."""
+        w, h = frame.size
+        try:
+            boxes = await asyncio.to_thread(detect_avatars_yolo, frame)
+        except Exception:
+            boxes = []
+        now = time.time()
+        shift = 0.0
+        if self.use_vr and self._trk_last_yaw is not None:
+            # Her head turned left (+yaw) -> everyone slid right in her camera
+            shift = (head_yaw - self._trk_last_yaw) / 34.0 * (w / 2.0)
+        self._trk_last_yaw = head_yaw
+        pt = self.person_tracker
+        pt.update(boxes, now, w, shift)
+        target = pt.target(now, w)
+        if target is not None:
+            if pt.lock_changed:
+                print(f"[eyes] locked on person #{target.id} ({sum(t.seen_now for t in pt.tracks)} in view)")
+            return (True, *box_offsets(target.box, w, h), pt.lock_changed)
+        if not pt.any_live(now):
+            found, ox, oy, hr = await asyncio.to_thread(detect_nametag_2d, frame)
+            return found, ox, oy, hr, False
+        return False, 0.0, 0.0, 0.0, False  # locked person briefly hidden: wait, don't switch
 
     def _on_target_seen(self, now: float):
         ox, oy, hr = self._ema_ox, self._ema_oy, self._ema_hr
