@@ -136,3 +136,18 @@ echo_filter()
 chatbox_parse()
 asyncio.run(fairness())
 print("\nALL FAIRNESS/ECHO/CHATBOX CHECKS PASSED")
+
+# ── Her own chatbox bubble read back by OCR (cut off, spaces lost, spanning sentences) ──
+import time as _time  # noqa: E402
+_l = object.__new__(vl.LunaInVRChat)
+_l._recent_self = []
+for _s in ("Because saying Kai feels like a secret cheat code!", "Ooh, a mystery word puzzle!", "Want me to finish it?"):
+    _l._remember_self_sentence(_s)
+for _ocr in ("aying Kai feels likea", "sterywordpuzzle!", "puzzle! Want me to", "Want me to (1/2)",
+             "secrel cheat code"):  # last one: OCR typo
+    assert _l._is_own_chatbox_echo(_ocr), _ocr
+for _friend in ("what are you doing later", "hi", "lol", "do you like cats?", "mystery"):
+    assert not _l._is_own_chatbox_echo(_friend), _friend
+_l._recent_self_ts = [(_time.time() - 120, n) for _, n in _l._recent_self_ts]
+assert not _l._is_own_chatbox_echo("sterywordpuzzle!"), "only her lines from the last 90 s count"
+print("own chatbox echo OK")

@@ -24,6 +24,7 @@ import asyncio
 import ctypes
 import itertools
 import json
+from difflib import SequenceMatcher
 import logging
 import os
 import random
@@ -617,6 +618,27 @@ class LunaInVRChat:
         if norm:
             self._recent_self.append((_word_set(text), norm))
             self._recent_self = self._recent_self[-12:]
+            stamped = getattr(self, "_recent_self_ts", [])
+            self._recent_self_ts = (stamped + [(time.time(), norm)])[-12:]
+
+    def _is_own_chatbox_echo(self, text: str, window_s: float = 90.0) -> bool:
+        """Her own chatbox bubble read back by OCR: often cut off mid-word, spaces lost, spanning two
+        sentences ("aying Kai feels likea", "sterywordpuzzle!"). Word matching misses those, so look
+        for the squashed text inside her recent lines joined together (tolerating OCR typos)."""
+        if self._is_own_echo(text):
+            return True
+        norm = _norm_text(text)
+        if len(norm) < 10:
+            return False  # a friend repeating one of her words ("mystery") is not an echo
+        now = time.time()
+        recent = [n for ts, n in getattr(self, "_recent_self_ts", []) if now - ts < window_s]
+        if not recent:
+            return False
+        joined = "".join(recent)
+        if norm in joined:
+            return True
+        m = SequenceMatcher(None, norm, joined, autojunk=False).find_longest_match(0, len(norm), 0, len(joined))
+        return m.size >= 0.75 * len(norm)
 
     def _is_own_echo(self, text: str) -> bool:
         """
@@ -1433,7 +1455,7 @@ class LunaInVRChat:
                     norm = _norm_text(b["text"])
                     if not norm or norm in players_norm or norm in self._seen_chatboxes:
                         continue
-                    if norm in self._scenery_texts or self._is_own_echo(b["text"]):
+                    if norm in self._scenery_texts or self._is_own_chatbox_echo(b["text"]):
                         continue
                     if self.world.is_self(b["text"]) or (b.get("author") and self.world.is_self(b["author"])):
                         continue  # her own name / her own chat bubble (mirror), not someone talking
