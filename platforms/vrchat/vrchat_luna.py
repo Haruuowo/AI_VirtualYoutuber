@@ -497,6 +497,10 @@ class LunaInVRChat:
         # Eyes lock onto one person (track IDs across frames); VRCHAT_LOCK_ON=false -> biggest box
         self.person_tracker = PersonTracker() if lock_on_enabled() else None
         self._trk_last_yaw: float | None = None
+        # Face whoever is talking: nametags seen by the chatbox OCR -> name: (body-relative bearing, ts)
+        self.face_speaker_enabled = os.getenv("VRCHAT_FACE_SPEAKER", "true").lower() not in ("false", "0", "no")
+        self._nametag_seen: dict[str, tuple[float, float]] = {}
+        self._facing: tuple[str, float] = ("", 0.0)
         self.touch = TouchReactor(self)
         if getattr(args, "no_ptt", False):
             self.use_ptt = False
@@ -681,7 +685,64 @@ class LunaInVRChat:
             ttl=CHAT_TTL_S,
             timing=dict(timing or {}),
         )
-        self.loop.call_soon_threadsafe(self.enqueue, ev)
+        self.loop.call_soon_threadsafe(self._on_heard, ev)
+
+    def _on_heard(self, ev: LunaEvent):
+        self.enqueue(ev)
+        if ev.heard and getattr(self, "face_speaker_enabled", False):
+            self._bg(self.face_speaker(ev.user))  # look at them right away, not only once she replies
+
+    # ── Face whoever is talking ────────────────────────────────────────────
+
+    def _nametag_for(self, user: str) -> str | None:
+        """The account name whose nametag belongs to a speaker label ("Kai" -> his main account)."""
+        if not user or user.startswith(self.UNKNOWN_SPEAKER) or self.world.is_self(user):
+            return None
+        return self.world.main_account if self.world.is_host_account(user) else user
+
+    def _head_yaw_now(self) -> float:
+        return self.osc.vr_tracker.head_yaw() if self.use_vr else 0.0
+
+    def note_nametags(self, tags, head_yaw: float, now: float | None = None):
+        """Remember where each player's nametag was (as a body-relative bearing, so head turns don't matter)."""
+        now = time.time() if now is None else now
+        for name, ox, _top in tags:
+            if not self.world.is_self(name):
+                self._nametag_seen[name.lower()] = (ox - head_yaw / 34.0, now)
+
+    async def face_speaker(self, user: str, offset_x: float | None = None) -> bool:
+        """Lock her eyes on the person who is talking to her. Uses where their nametag was last read
+        (or `offset_x`, e.g. their chat bubble). If they're out of view, turns toward the side they
+        were last seen on. Returns True if she locked onto someone."""
+        pt = getattr(self, "person_tracker", None)
+        if pt is None or not self.face_speaker_enabled or self.world.wrong_account():
+            return False
+        now = time.time()
+        name = self._nametag_for(user)
+        key = (name or user or "?").lower()
+        if self._facing[0] == key and now - self._facing[1] < 3.0:
+            return False
+        ox = offset_x
+        seen = self._nametag_seen.get(name.lower()) if name else None
+        if ox is None and seen is not None and now - seen[1] < 3.0:
+            ox = seen[0] + self._head_yaw_now() / 34.0  # where that nametag is in her view right now
+        if ox is not None and abs(ox) <= 1.05:
+            before = pt.locked_id
+            tid = pt.lock_nearest(max(-1.0, min(1.0, ox)), 640.0)
+            if tid is not None:
+                self._facing = (key, now)
+                if tid != before:
+                    self._ema_ox = None  # fresh target: don't blend with the previous person's position
+                    print(f"[eyes] facing {user or 'the speaker'} (person #{tid})")
+                return True
+        # Not in view: turn toward where they were last seen, the next nametag scan will pick them up
+        side = ox if ox is not None else (seen[0] if seen is not None and now - seen[1] < 20.0 else None)
+        if side is not None and abs(side) > 0.3 and not self.osc._move_lock.locked() \
+                and getattr(self, "_approach_goal", None) is None:
+            self._facing = (key, now)
+            print(f"[eyes] turning {'right' if side > 0 else 'left'} to find {user}")
+            await self.osc.turn(speed=0.5 if side > 0 else -0.5, duration=min(0.7, 0.3 + 0.3 * abs(side)))
+        return False
 
     async def console_loop(self):
         while True:
@@ -1443,7 +1504,10 @@ class LunaInVRChat:
                     continue
                 players = self.world.snapshot()["players"]
                 # Include her own names so her nametag / bubble (e.g. in a mirror) is recognized as HER
-                bubbles = await asyncio.to_thread(read_chatbox_bubbles, img, players + self.world.self_names)
+                cap_yaw, tags = self._head_yaw_now(), []
+                bubbles = await asyncio.to_thread(
+                    read_chatbox_bubbles, img, players + self.world.self_names, tags)
+                self.note_nametags(tags, cap_yaw)
                 avatar_boxes = None  # YOLO only runs if a bubble has no nametag under it
 
                 now = time.time()
@@ -1492,6 +1556,9 @@ class LunaInVRChat:
                             who = f"{self.UNKNOWN_SPEAKER} (chatbox)"
                     print(f"\n[chatbox-eye] {who}: {b['text']}")
                     self.osc.typing(True)
+                    if self.face_speaker_enabled:  # their bubble floats right over their head
+                        bub_ox = ((b["box"][0] + b["box"][2]) / 2.0 - img.size[0] / 2.0) / (img.size[0] / 2.0)
+                        self._bg(self.face_speaker(who, offset_x=bub_ox + (self._head_yaw_now() - cap_yaw) / 34.0))
                     t_now = time.time()
                     self.push(who, b["text"], True, timing={"heard": t_now, "stt": t_now})
                 # Forget half-confirmed bubbles that vanished
@@ -1928,6 +1995,8 @@ class LunaInVRChat:
             self.busy = True
             try:
                 if ev.kind == "chat":
+                    if ev.heard and getattr(self, "face_speaker_enabled", False):
+                        self._bg(self.face_speaker(ev.user))  # she looks at who she's answering
                     await self.respond(ev.user, ev.text, ev.timing)
                     self._log_latency(ev)
                 else:

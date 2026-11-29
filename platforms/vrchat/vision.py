@@ -722,11 +722,13 @@ def _match_player_name(text: str, known_names: dict[str, str]) -> str | None:
 
 
 def parse_chatbox_ocr(result, gray: np.ndarray, frame_h: int, frame_w: int,
-                      known_names: list[str] | None = None) -> list[dict]:
+                      known_names: list[str] | None = None, tags_out: list | None = None) -> list[dict]:
     """
     Turns raw RapidOCR results into chatbox bubbles:
       [{"text", "conf" (lowest line confidence), "box": (x1, y1, x2, y2), "author": name or None}, ...]
     Pixel thresholds are tuned at 480p and scaled with the frame height.
+    If `tags_out` is a list, every recognised player nametag is appended to it as
+    (name, offset_x [-1 left .. +1 right], top_y_px), so callers know where each player is.
     """
     scale = max(0.5, frame_h / 480.0)
     names = {_name_key(n): n for n in (known_names or []) if _name_key(n)}
@@ -765,6 +767,10 @@ def parse_chatbox_ocr(result, gray: np.ndarray, frame_h: int, frame_w: int,
         lines.append({"y": float(min(ys)), "x": float(min(xs)), "text": text, "conf": conf,
                       "box": [min(xs), min(ys), max(xs), max(ys)]})
 
+    if tags_out is not None:
+        half_w = max(1.0, frame_w / 2.0)
+        tags_out.extend((name, float(max(-1.0, min(1.0, (ncx - half_w) / half_w))), ny)
+                        for name, ncx, ny, _nw in name_tags)
     if not lines:
         return []
 
@@ -821,11 +827,12 @@ def bubble_over_avatar(box: tuple, avatar_boxes: list[tuple]) -> bool:
     return False
 
 
-def read_chatbox_bubbles(img: Image.Image, known_names: list[str] | None = None) -> list[dict]:
+def read_chatbox_bubbles(img: Image.Image, known_names: list[str] | None = None,
+                         tags_out: list | None = None) -> list[dict]:
     """
     Detects and reads VRChat floating chatbox bubbles (white text inside dark rounded rectangles)
     from a capture of Luna's VRChat window, and names the writer when their nametag is visible
-    under the bubble. See parse_chatbox_ocr() for the returned dicts.
+    under the bubble. See parse_chatbox_ocr() for the returned dicts (and `tags_out`).
     """
     if img is None:
         return []
@@ -838,7 +845,7 @@ def read_chatbox_bubbles(img: Image.Image, known_names: list[str] | None = None)
     except Exception:
         _ocr_log.debug("OCR failed", exc_info=True)
         return []
-    return parse_chatbox_ocr(result, gray, h, w, known_names)
+    return parse_chatbox_ocr(result, gray, h, w, known_names, tags_out)
 
 
 def is_visual_question(text: str) -> bool:
