@@ -2011,6 +2011,37 @@ class LunaInVRChat:
         await self.conductor_loop()
 
 
+LAST_LAUNCH_PATH = Path(__file__).resolve().parents[2] / "data" / "luna_last_launch.json"
+_DEFAULT_RESUME_FLAGS = ["--vr", "--listen"]  # what start_vrchat.bat uses
+
+
+def resolve_launch_flags(argv: list[str], path: Path = LAST_LAUNCH_PATH) -> list[str]:
+    """A normal launch remembers its flags; a --resume brain gets the same ones back (VR body, ears...)
+    even if it was started bare, so a restart never comes back as a deaf statue."""
+    if "--resume" not in argv:
+        if "--list-devices" not in argv:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(argv), encoding="utf-8")
+            except OSError:
+                pass
+        return argv
+    try:
+        saved = [a for a in json.loads(path.read_text(encoding="utf-8")) if isinstance(a, str)]
+    except (OSError, ValueError):
+        saved = list(_DEFAULT_RESUME_FLAGS)
+    merged, i = list(argv), 0
+    while i < len(saved):
+        flag = saved[i]
+        value = saved[i + 1] if i + 1 < len(saved) and not saved[i + 1].startswith("--") else None
+        i += 2 if value is not None else 1
+        if flag.startswith("--") and flag not in merged and flag != "--resume":
+            merged += [flag] + ([value] if value is not None else [])
+    if merged != argv:
+        print(f"[brain] resume: reusing launch flags {' '.join(merged[len(argv):])}")
+    return merged
+
+
 def main():
     # Player names can contain characters a non-UTF-8 console can't show (e.g. "kairuǃ");
     # never let a print() crash a loop over that.
@@ -2021,6 +2052,7 @@ def main():
         level=os.getenv("LUNA_LOG_LEVEL", "INFO").upper(),
         format="[%(levelname)s %(name)s] %(message)s",
     )
+    sys.argv[1:] = resolve_launch_flags(sys.argv[1:])
     args = parse_args()
     if args.list_devices:
         list_devices()
