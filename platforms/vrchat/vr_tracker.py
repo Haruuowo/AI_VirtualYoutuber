@@ -53,6 +53,11 @@ def _vrchat_player_height() -> float | None:
         return None
 
 
+def fbt_enabled() -> bool:
+    """VRCHAT_FBT=true: SteamVR spawns waist + feet trackers and Luna drives her own legs."""
+    return os.getenv("VRCHAT_FBT", "false").lower() in ("1", "true", "yes")
+
+
 def default_eye_height() -> float:
     """VRCHAT_EYE_HEIGHT, else VRChat PlayerHeight x 0.936, else 1.57m.
     Streaming the head higher than this makes VRChat's leg IK stretch her onto tiptoes."""
@@ -136,6 +141,8 @@ class VirtualVRPoseController:
         self.gaze_yaw_deg = 0.0    # Horizontal neck turn toward target (-36..+36 deg)
         self.gaze_pitch_deg = 0.0  # Vertical head tilt toward target's face (-18..+22 deg)
         self.eye_height = default_eye_height()
+        self.fbt = fbt_enabled()   # also switches the packet to 48 floats (adds both triggers)
+        self._trigger = 0.0        # both index triggers, pulled during FBT calibration
         # Walk cycle (shared by arms, head and FBT feet) and who her hands should reach toward
         self._walk_last_t: float | None = None
         self._stride_phase = 0.0
@@ -469,6 +476,21 @@ class VirtualVRPoseController:
             r_x, r_y, r_z, r_yaw = self._reach_point(0.35, 0.28 + reach, 1.58)
             r_pitch = 10.0
 
+        elif act == "calibrate":
+            # VRChat full-body calibration: stand straight in a T-pose, then pull both triggers
+            h_x, h_y, h_z = 0.0, 1.68, 0.0
+            h_pitch, h_yaw, h_roll = 0.0, 0.0, 0.0
+            l_x, l_y, l_z = -0.58, 1.42, 0.0
+            r_x, r_y, r_z =  0.58, 1.42, 0.0
+            l_pitch, l_yaw, l_roll = 0.0, 0.0, 0.0
+            r_pitch, r_yaw, r_roll = 0.0, 0.0, 0.0
+
+        elif act in ("kick", "stomp", "tap_foot"):
+            # Leg moves (the feet are in _compute_fbt_poses): arms out a little for balance
+            l_x, l_y, l_z = -0.34, 1.24, -0.10
+            r_x, r_y, r_z =  0.34, 1.24, -0.10
+            h_pitch = -6.0 if act != "kick" else 2.0
+
         elif act == "high_five":
             # Hand up, palm toward them, with one firm push forward
             push = max(0.0, math.sin(min(1.0, max(0.0, dt - 0.5) / 0.5) * math.pi)) * 0.08
@@ -617,6 +639,9 @@ class VirtualVRPoseController:
             l_pitch = 22.0 + energy * 18.0
             r_pitch = 24.0 + energy * 22.0
 
+        # Triggers: held for a second once she has settled into the calibration pose
+        self._trigger = 1.0 if (act == "calibrate" and 1.8 < dt < 2.8) else 0.0
+
         # ── Smooth Per-Channel Exponential Pose Blending (Zero 1-Frame Snapping) ──
         dy = self.eye_height - AUTHORED_EYE_HEIGHT  # whole upper body moves with her real eye height
         target = [
@@ -700,6 +725,22 @@ class VirtualVRPoseController:
             lf_z = -math.cos(stride) * 0.14 * self._fwd_smooth
             rf_z =  math.cos(stride) * 0.14 * self._fwd_smooth
 
+        if act == "calibrate":
+            # Dead still and symmetric so VRChat binds each tracker to the right bone
+            w_x, w_y, w_yaw, w_roll = 0.0, 0.96, 0.0, 0.0
+            lf_x, lf_y, lf_z, rf_x, rf_y, rf_z = -0.10, 0.06, 0.0, 0.10, 0.06, 0.0
+        elif act == "kick":
+            s = math.sin(min(1.0, dt / 0.8) * math.pi)          # out and back
+            rf_y, rf_z, rf_pitch = 0.06 + 0.32 * s, -0.38 * s, -45.0 * s
+            w_x, w_z, w_pitch = -0.03 * s, 0.03 * s, -6.0 * s   # weight onto the other leg, lean back
+        elif act == "stomp":
+            lift = max(0.0, math.sin(dt * 9.0))
+            rf_y, rf_z = 0.06 + 0.17 * lift, -0.05
+            w_y -= 0.02 * (1.0 - lift)
+        elif act == "tap_foot":
+            tap = max(0.0, math.sin(dt * 8.0))
+            rf_z, rf_y, rf_pitch = -0.06, 0.06 + 0.035 * tap, -22.0 * tap
+
         w_y *= self.eye_height / AUTHORED_EYE_HEIGHT  # hips scale with her height; feet stay on the floor
         if self._loco_jump > 0.5:
             w_y += 0.14
@@ -734,8 +775,10 @@ class VirtualVRPoseController:
                 self._loco_jump,
             ])
             floats.extend(self._compute_fbt_poses(t))
+            if self.fbt:
+                floats.extend([self._trigger, self._trigger])  # 48 floats: needs the rebuilt driver_luna
             try:
-                pkt = struct.pack("<46f", *floats)
+                pkt = struct.pack(f"<{len(floats)}f", *floats)
                 self.sock.sendto(pkt, self.addr)
             except Exception:
                 pass

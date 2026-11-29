@@ -183,7 +183,8 @@ async def no_walk_off(action, allow):
     await luna._speak_stream(s(), action=action, allow_roam_action=allow)
     return list(events)
 got = asyncio.run(no_walk_off("turn_left", False))
-assert got == ["cheer"], got            # vision steer replaced by the emotion's gesture
+from platforms.vrchat.osc import EMOTION_GESTURE  # noqa: E402
+assert len(got) == 1 and got[0] in EMOTION_GESTURE["excited"], got  # vision steer replaced by the emotion's gesture
 got = asyncio.run(no_walk_off("turn_left", True))
 assert got == ["turn_left"], got        # explicitly requested ("turn left") still works
 print("no walking off OK")

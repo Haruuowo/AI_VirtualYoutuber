@@ -47,11 +47,15 @@ struct LocomotionInput {
     float left_joy_y = 0.0f;
     float right_joy_x = 0.0f;
     float right_a_click = 0.0f;
+    float left_trigger = 0.0f;   // 48-float packets only (FBT calibration pulls both triggers)
+    float right_trigger = 0.0f;
 };
 
 static std::mutex g_pose_mutex;
-// 1.68m eye height matches VRChat's 1.675m PlayerHeight calibration so her legs stand 100% straight!
-static Pose7 g_hmd_pose   = {  0.00f, 1.68f,  0.00f, 1.0f, 0.0f, 0.0f, 0.0f };
+// Idle eye height while Python isn't streaming (driver_luna.eyeHeight in SteamVR settings).
+// VRChat's PlayerHeight is a BODY height: eyes sit ~6% lower, or the leg IK stretches her onto tiptoes.
+static float g_eye_height = 1.57f;
+static Pose7 g_hmd_pose   = {  0.00f, 1.57f,  0.00f, 1.0f, 0.0f, 0.0f, 0.0f };
 static Pose7 g_left_pose  = { -0.22f, 1.18f, -0.16f, 1.0f, 0.0f, 0.0f, 0.0f };
 static Pose7 g_right_pose = {  0.22f, 1.18f, -0.16f, 1.0f, 0.0f, 0.0f, 0.0f };
 static Pose7 g_waist_pose = {  0.00f, 0.96f,  0.00f, 1.0f, 0.0f, 0.0f, 0.0f };
@@ -274,10 +278,17 @@ public:
             vr::VRServerDriverHost()->TrackedDevicePoseUpdated(device_index_, GetPose(), sizeof(vr::DriverPose_t));
         }
     }
-    void PublishInputs(float jx, float jy, bool primary_btn) {
+    void PublishInputs(float jx, float jy, bool primary_btn, float trigger) {
         if (device_index_ == vr::k_unTrackedDeviceIndexInvalid) return;
         if (joy_x_ == vr::k_ulInvalidInputComponentHandle || joy_y_ == vr::k_ulInvalidInputComponentHandle) return;
         vr::IVRDriverInput* inp = vr::VRDriverInput();
+        if (trig_val_ != vr::k_ulInvalidInputComponentHandle) {
+            float tv = std::max(0.0f, std::min(1.0f, trigger));
+            inp->UpdateScalarComponent(trig_val_, tv, 0.0);
+            if (trig_touch_ != vr::k_ulInvalidInputComponentHandle) {
+                inp->UpdateBooleanComponent(trig_touch_, tv > 0.05f, 0.0);
+            }
+        }
         bool stick_active = (std::fabs(jx) > 0.02f || std::fabs(jy) > 0.02f);
         inp->UpdateScalarComponent(joy_x_, jx, 0.0);
         inp->UpdateScalarComponent(joy_y_, jy, 0.0);
@@ -327,6 +338,7 @@ public:
 
     vr::EVRInitError Activate(uint32_t unObjectId) override {
         vr::PropertyContainerHandle_t c = vr::VRProperties()->TrackedDeviceToPropertyContainer(unObjectId);
+        vr::VRProperties()->SetStringProperty(c, vr::Prop_TrackingSystemName_String, "oculus");
         vr::VRProperties()->SetStringProperty(c, vr::Prop_ModelNumber_String, model_.c_str());
         vr::VRProperties()->SetStringProperty(c, vr::Prop_ManufacturerName_String, "LunaAI");
         vr::VRProperties()->SetInt32Property(c, vr::Prop_ControllerRoleHint_Int32, vr::TrackedControllerRole_OptOut);
@@ -378,9 +390,18 @@ public:
         vr::VRServerDriverHost()->TrackedDeviceAdded("LUNA-CTRL-L", vr::TrackedDeviceClass_Controller, left_.get());
         vr::VRServerDriverHost()->TrackedDeviceAdded("LUNA-CTRL-R", vr::TrackedDeviceClass_Controller, right_.get());
 
-        // Only spawn FBT trackers when LUNA_ENABLE_FBT=1 (otherwise VRChat stays in uncalibrated SixPoint FBT wait)
+        // Settings written by install_driver.py into SteamVR's "driver_luna" section
+        vr::EVRSettingsError serr = vr::VRSettingsError_None;
+        float eye = vr::VRSettings()->GetFloat("driver_luna", "eyeHeight", &serr);
+        if (serr == vr::VRSettingsError_None && eye > 0.8f && eye < 2.2f) g_eye_height = eye;
+        serr = vr::VRSettingsError_None;
+        bool fbt_setting = vr::VRSettings()->GetBool("driver_luna", "enableFBT", &serr);
+        if (serr != vr::VRSettingsError_None) fbt_setting = false;
+
+        // Only spawn FBT trackers when asked (otherwise VRChat waits in its FBT calibration pose forever):
+        // driver_luna.enableFBT = true in SteamVR settings, or LUNA_ENABLE_FBT=1 in SteamVR's environment
         const char* fbt_env = std::getenv("LUNA_ENABLE_FBT");
-        if (fbt_env && std::strcmp(fbt_env, "1") == 0) {
+        if (fbt_setting || (fbt_env && std::strcmp(fbt_env, "1") == 0)) {
             waist_ = std::make_unique<LunaTrackerDriver>(
                 "Luna Waist Tracker", "{htc}/input/tracker/vive_tracker_waist_profile.json", "vive_tracker_waist", &g_waist_pose);
             lfoot_ = std::make_unique<LunaTrackerDriver>(
@@ -442,9 +463,20 @@ private:
             return;
         }
 
-        float buf[46];
+        float buf[48];
+        const int F = static_cast<int>(sizeof(float));
         while (running_) {
             int n = recv(sock_, reinterpret_cast<char*>(buf), sizeof(buf), 0);
+            if (n == 48 * F) {
+                // 46-float pose packet + [46] left trigger, [47] right trigger
+                std::lock_guard<std::mutex> lock(g_pose_mutex);
+                g_loco.left_trigger  = buf[46];
+                g_loco.right_trigger = buf[47];
+                n = 46 * F;
+            } else if (n == 46 * F || n == 25 * F || n == 21 * F) {
+                std::lock_guard<std::mutex> lock(g_pose_mutex);
+                g_loco.left_trigger = g_loco.right_trigger = 0.0f;
+            }
             if (n == 46 * static_cast<int>(sizeof(float)) || n == 25 * static_cast<int>(sizeof(float)) || n == 21 * static_cast<int>(sizeof(float))) {
                 std::lock_guard<std::mutex> lock(g_pose_mutex);
                 g_hmd_pose   = { buf[0],  buf[1],  buf[2],  buf[3],  buf[4],  buf[5],  buf[6]  };
@@ -480,10 +512,12 @@ private:
                     float breath = static_cast<float>(std::sin(t * 1.8) * 0.012);
                     float tilt_z = static_cast<float>(std::sin(t * 0.7) * 0.045);
                     float qw = std::sqrt(std::max(0.0f, 1.0f - tilt_z * tilt_z));
-                    g_hmd_pose   = {  0.00f, 1.68f + breath,  0.00f, qw, 0.0f, 0.0f, tilt_z };
-                    g_left_pose  = { -0.22f, 1.18f + breath * 0.8f, -0.16f, 0.98f, 0.15f, 0.0f, 0.10f };
-                    g_right_pose = {  0.22f, 1.18f + breath * 0.8f, -0.16f, 0.98f, 0.15f, 0.0f, -0.10f };
-                    g_waist_pose = {  0.00f, 0.96f + breath * 0.3f,  0.00f, 1.0f, 0.0f, 0.0f, 0.0f };
+                    const float e = g_eye_height;          // hands and hips keep their place relative to her eyes
+                    const float hands = e - 0.50f, hips = e * (0.96f / 1.68f);
+                    g_hmd_pose   = {  0.00f, e + breath,  0.00f, qw, 0.0f, 0.0f, tilt_z };
+                    g_left_pose  = { -0.22f, hands + breath * 0.8f, -0.16f, 0.98f, 0.15f, 0.0f, 0.10f };
+                    g_right_pose = {  0.22f, hands + breath * 0.8f, -0.16f, 0.98f, 0.15f, 0.0f, -0.10f };
+                    g_waist_pose = {  0.00f, hips + breath * 0.3f,  0.00f, 1.0f, 0.0f, 0.0f, 0.0f };
                     g_lfoot_pose = { -0.10f, 0.06f, 0.00f, 1.0f, 0.0f, 0.0f, 0.0f };
                     g_rfoot_pose = {  0.10f, 0.06f, 0.00f, 1.0f, 0.0f, 0.0f, 0.0f };
                     g_loco = LocomotionInput{};
@@ -496,11 +530,11 @@ private:
             }
             if (left_) {
                 left_->PublishPose();
-                left_->PublishInputs(loco_copy.left_joy_x, loco_copy.left_joy_y, false);
+                left_->PublishInputs(loco_copy.left_joy_x, loco_copy.left_joy_y, false, loco_copy.left_trigger);
             }
             if (right_) {
                 right_->PublishPose();
-                right_->PublishInputs(loco_copy.right_joy_x, 0.0f, loco_copy.right_a_click > 0.5f);
+                right_->PublishInputs(loco_copy.right_joy_x, 0.0f, loco_copy.right_a_click > 0.5f, loco_copy.right_trigger);
             }
             if (waist_) waist_->PublishPose();
             if (lfoot_) lfoot_->PublishPose();

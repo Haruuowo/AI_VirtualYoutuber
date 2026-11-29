@@ -15,6 +15,16 @@ HERE = Path(__file__).resolve().parent
 DLL_SRC = HERE / "driver_luna.dll"
 
 
+def luna_driver_settings() -> dict:
+    """What driver_luna reads at SteamVR start: her idle eye height and whether to spawn FBT trackers."""
+    try:
+        from platforms.vrchat.vr_tracker import default_eye_height, fbt_enabled
+        return {"eyeHeight": float(default_eye_height()), "enableFBT": bool(fbt_enabled())}
+    except Exception:
+        return {"eyeHeight": 1.57,
+                "enableFBT": os.getenv("VRCHAT_FBT", "false").lower() in ("1", "true", "yes")}
+
+
 def ensure_steamvr_chaperone():
     """
     Ensures Steam/config/chaperone_info.vrchap exists with calibrated Standing + Seated
@@ -78,6 +88,11 @@ def ensure_steamvr_chaperone():
                 luna_sec["enable"] = True
                 changed = True
                 print("[install] Cleared SteamVR Safe Mode block on driver_luna")
+            for key, want in luna_driver_settings().items():  # takes effect the next time SteamVR starts
+                if luna_sec.get(key) != want:
+                    luna_sec[key] = want
+                    changed = True
+                    print(f"[install] driver_luna.{key} = {want}")
             keep_dashboard = os.getenv("LUNA_STEAMVR_DASHBOARD", "").lower() in ("1", "true", "yes")
             dash_sec = cfg.setdefault("dashboard", {})
             want_enabled = bool(keep_dashboard)
@@ -119,6 +134,8 @@ def install():
         "driver_luna": {
             "enable": True,
             "loadPriority": 999,
+            "eyeHeight": 1.57,
+            "enableFBT": False,
         }
     }
     (settings_dir / "default.vrsettings").write_text(

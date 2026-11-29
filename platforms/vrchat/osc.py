@@ -47,7 +47,7 @@ EMOTION_FACE = {
 }
 
 # How long each 6-DOF pose is held (default 2.6 s)
-POSE_SECONDS = {"dance": 5.5, "hug": 3.8, "high_five": 2.4, "flex": 2.8, "air_punch": 2.2,
+POSE_SECONDS = {"dance": 5.5, "hug": 3.8, "calibrate": 4.0, "kick": 1.2, "stomp": 1.8, "tap_foot": 2.4, "high_five": 2.4, "flex": 2.8, "air_punch": 2.2,
                 "squat_bounce": 2.4, "shrug_big": 2.2, "crouch": 3.4, "sit_floor": 6.0}
 # Newer whole-body moves -> the face she makes while doing them
 NEW_BODY_MOVES = {
@@ -511,6 +511,11 @@ class VRChatOSC:
 
         elif action == "backflip":
             await self.emote(6, duration=2.8, happy=True)
+
+        elif action in ("kick", "stomp", "tap_foot"):
+            # Leg moves need her own foot trackers (VRCHAT_FBT=true); without them the pose is a no-op
+            if self.use_vr and self.vr_tracker.fbt:
+                await asyncio.sleep(pose_dur)
 
         elif action in NEW_BODY_MOVES:
             # 6-DOF body moves (vr_tracker poses). Desktop mode has no arms/head to pose: closest emote or nothing.

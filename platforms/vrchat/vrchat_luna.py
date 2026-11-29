@@ -764,6 +764,16 @@ class LunaInVRChat:
                 self.osc.stop_all()
                 self.osc.clear()
                 os._exit(0)
+            if text.lower() in ("calibrate", "calibrate fbt", "fbt"):
+                if not (self.use_vr and self.osc.vr_tracker.fbt):
+                    print("[fbt] Full-body tracking is off. Put VRCHAT_FBT=true in .env, close SteamVR and "
+                          "Luna's VRChat, then start her again.")
+                else:
+                    print("[fbt] Calibrating: T-pose for 4 s, both triggers pulled at ~2 s. Watch her in a mirror.")
+                    self.osc.stop_all()
+                    self.osc.vr_tracker.gaze_yaw_deg = self.osc.vr_tracker.gaze_pitch_deg = 0.0
+                    self.osc.vr_tracker.trigger_pose("calibrate", 4.0)
+                continue
             if text.lower() in ("restart", "reload", "rs"):
                 # Body stays in VRChat (the VR driver idles her until the new brain connects)
                 print("[brain] restarting... (VRChat stays open)")
