@@ -3,8 +3,8 @@
 
 Streams 25 little-endian floats (100 bytes) over UDP to `127.0.0.1:27015`:
   - HMD (Head): 3D position (x, y, z) + quaternion (qw, qx, qy, qz)
-    -> Calibrated at `h_y = 1.68m` (matching VRChat's `PlayerHeight = 1.675m` so her
-       legs stand 100% straight without knee-bending!).
+    -> Standing eye height = VRChat's PlayerHeight (a BODY height) x 0.936, so her legs are
+       straight but not stretched onto tiptoes (1.675m -> 1.57m). Override: VRCHAT_EYE_HEIGHT.
     -> Allows real 3D head tilting (cutesy-smug head cock), nodding, shaking head,
        leaning forward to inspect you, and turning her neck independently of her feet!
   - Left & Right Hand Controllers: 3D position + quaternion
@@ -16,10 +16,56 @@ Streams 25 little-endian floats (100 bytes) over UDP to `127.0.0.1:27015`:
     -> Drives native Oculus Touch thumbsticks + A-button jump directly in SteamVR!
 """
 import math
+import os
 import socket
 import struct
+import sys
 import threading
 import time
+
+# Poses below are authored for a 1.68m eye height; everything above the floor is shifted to her real one
+AUTHORED_EYE_HEIGHT = 1.68
+EYE_TO_BODY_HEIGHT = 0.936  # eyes sit ~6.4% below the top of the head
+
+
+def _vrchat_player_height() -> float | None:
+    """VRChat's 'real height' setting (shared by both profiles), in metres."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\VRChat\VRChat") as k:
+            i = 0
+            while True:
+                name = winreg.EnumValue(k, i)[0]
+                i += 1
+                if not name.startswith("PlayerHeight_h"):
+                    continue
+                # Unity stores the double as 8 raw bytes under a REG_DWORD type; winreg would truncate it
+                buf, size = ctypes.create_string_buffer(8), ctypes.c_ulong(8)
+                rc = ctypes.windll.advapi32.RegQueryValueExW(
+                    k.handle, name, None, None, buf, ctypes.byref(size))
+                if rc != 0 or size.value != 8:
+                    return None
+                return struct.unpack("<d", buf.raw)[0]
+    except OSError:
+        return None
+
+
+def default_eye_height() -> float:
+    """VRCHAT_EYE_HEIGHT, else VRChat PlayerHeight x 0.936, else 1.57m.
+    Streaming the head higher than this makes VRChat's leg IK stretch her onto tiptoes."""
+    env = os.getenv("VRCHAT_EYE_HEIGHT", "").strip()
+    if env:
+        try:
+            return max(0.8, min(2.2, float(env)))
+        except ValueError:
+            pass
+    height = _vrchat_player_height()
+    if height and 0.9 < height < 2.5:
+        return round(height * EYE_TO_BODY_HEIGHT, 3)
+    return 1.57
 
 
 # Luna's [emo:x] -> (head pitch offset deg [- = down], head roll offset deg, gesture size, gesture tempo)
@@ -89,6 +135,7 @@ class VirtualVRPoseController:
         self.action_started = 0.0
         self.gaze_yaw_deg = 0.0    # Horizontal neck turn toward target (-36..+36 deg)
         self.gaze_pitch_deg = 0.0  # Vertical head tilt toward target's face (-18..+22 deg)
+        self.eye_height = default_eye_height()
         self._smooth_state: list[float] | None = None
         self._last_pose_t: float | None = None
         self._loco_strafe = 0.0
@@ -447,10 +494,11 @@ class VirtualVRPoseController:
             r_pitch = 24.0 + energy * 22.0
 
         # ── Smooth Per-Channel Exponential Pose Blending (Zero 1-Frame Snapping) ──
+        dy = self.eye_height - AUTHORED_EYE_HEIGHT  # whole upper body moves with her real eye height
         target = [
-            h_x, h_y, h_z, h_pitch, h_yaw, h_roll,
-            l_x, l_y, l_z, l_pitch, l_yaw, l_roll,
-            r_x, r_y, r_z, r_pitch, r_yaw, r_roll,
+            h_x, h_y + dy, h_z, h_pitch, h_yaw, h_roll,
+            l_x, l_y + dy, l_z, l_pitch, l_yaw, l_roll,
+            r_x, r_y + dy, r_z, r_pitch, r_yaw, r_roll,
         ]
         if self._smooth_state is None or self._last_pose_t is None:
             self._smooth_state = list(target)
@@ -528,6 +576,7 @@ class VirtualVRPoseController:
             lf_z = -math.cos(stride) * 0.14 * self._loco_forward
             rf_z =  math.cos(stride) * 0.14 * self._loco_forward
 
+        w_y *= self.eye_height / AUTHORED_EYE_HEIGHT  # hips scale with her height; feet stay on the floor
         if self._loco_jump > 0.5:
             w_y += 0.14
             lf_y += 0.18
