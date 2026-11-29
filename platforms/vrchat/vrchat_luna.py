@@ -1329,6 +1329,8 @@ class LunaInVRChat:
             # head-relative, minus any deliberate head turn (gesture / thinking glance) at capture time
             self.osc.vr_tracker.nudge_gaze(gx, gy, head_extra=self._cap_head_extra)
         bearing = self._target_bearing()
+        if self.use_vr:
+            self.osc.vr_tracker.set_reach_target(bearing, hr)  # hands aim at the real person
         self._learn_from_settle(hr, bearing, now)
         mode = self.world.snapshot()["mode"]
         goal = self._approach_goal

@@ -72,6 +72,7 @@ VALID_ACTIONS = {
     "curious_approach", "walk_forward", "walk_back", "look_around",
     "wander_step", "turn_left", "turn_right", "spin", "happy_hop", "stop",
     "headpat", "boop", "sassy_react", "stick", "hug",
+    "high_five", "flex", "air_punch", "squat_bounce", "shrug_big", "crouch", "sit_floor",
 }
 
 

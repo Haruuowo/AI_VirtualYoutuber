@@ -19,8 +19,11 @@ import platforms.vrchat.vrchat_luna as vl  # noqa: E402
 for name, table in [("voice", EMOTION_STYLES), ("face", EMOTION_FACE), ("pose", EMOTION_POSE)]:
     missing = VALID_EMOTIONS - set(table)
     assert not missing, f"{name} table missing {missing}"
-assert all(g in {"clap", "cutesy_idle", "cheer", "stare_smug", "point", "sassy_react", "blush"}
-           for opts in EMOTION_GESTURE.values() for g in opts)
+from luna.brain import VALID_ACTIONS  # noqa: E402
+_MOVING = {"walk_forward", "walk_back", "wander_step", "curious_approach", "step_back", "turn_left",
+           "turn_right", "spin", "look_around", "hug", "backflip", "dance", "sit_floor", "crouch"}
+assert all(g in VALID_ACTIONS and g not in _MOVING
+           for opts in EMOTION_GESTURE.values() for g in opts), "emotion gestures: valid and safe mid-sentence"
 print("coverage OK")
 
 # 2. Body language: sad droops + small gestures, excited lifts + big gestures

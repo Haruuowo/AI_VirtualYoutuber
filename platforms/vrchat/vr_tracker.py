@@ -136,6 +136,13 @@ class VirtualVRPoseController:
         self.gaze_yaw_deg = 0.0    # Horizontal neck turn toward target (-36..+36 deg)
         self.gaze_pitch_deg = 0.0  # Vertical head tilt toward target's face (-18..+22 deg)
         self.eye_height = default_eye_height()
+        # Walk cycle (shared by arms, head and FBT feet) and who her hands should reach toward
+        self._walk_last_t: float | None = None
+        self._stride_phase = 0.0
+        self._walk_amp = 0.0
+        self._fwd_smooth = 0.0
+        self._turn_smooth = 0.0
+        self._reach: tuple[float, float, float] | None = None  # (yaw deg, + = right; distance m; monotonic ts)
         self._smooth_state: list[float] | None = None
         self._last_pose_t: float | None = None
         self._loco_strafe = 0.0
@@ -240,6 +247,29 @@ class VirtualVRPoseController:
                                   self.gaze_yaw_deg + gain * (extra_yaw - offset_x * 34.0))))
         self.gaze_pitch_deg = float(max(-18.0, min(22.0,
                                     self.gaze_pitch_deg + gain * (extra_pitch - offset_y * 24.0))))
+
+    def set_reach_target(self, bearing: float | None, height_ratio: float = 0.5):
+        """Where the person she's interacting with is, so point / boop / high-five / hug aim at THEM.
+        bearing: screen-offset units relative to her body (+ = right); height_ratio: share of her view
+        they fill (bigger = closer). None = nobody (reach straight ahead)."""
+        if bearing is None:
+            self._reach = None
+            return
+        self._reach = (max(-50.0, min(50.0, bearing * 34.0)), 0.75 / max(0.15, height_ratio), time.monotonic())
+
+    def _reach_dir(self) -> tuple[float, float]:
+        r = self._reach
+        if r is None or time.monotonic() - r[2] > 1.5:
+            return 0.0, 1.2
+        return r[0], r[1]
+
+    def _reach_point(self, side: float, length: float, y: float) -> tuple[float, float, float, float]:
+        """Hand position reaching `length` metres toward the person (shorter if they're very close,
+        so she doesn't punch through them). Returns (x, y, z, hand yaw)."""
+        yaw, dist = self._reach_dir()
+        reach = min(length, max(0.22, dist * 0.42))
+        th = math.radians(yaw)
+        return side * 0.12 + math.sin(th) * reach, y, -0.08 - math.cos(th) * reach, -yaw
 
     def head_extra(self) -> tuple[float, float]:
         """(yaw, pitch) degrees her real (smoothed) head is turned away from the gaze target right now."""
@@ -360,7 +390,7 @@ class VirtualVRPoseController:
             h_roll = 12.0
             h_pitch = 4.0
             wave_x = math.sin(dt * 9.5) * 0.13
-            r_x, r_y, r_z = 0.26 + wave_x, 1.68, -0.30
+            r_x, r_y, r_z = 0.26 + wave_x + math.sin(math.radians(self._reach_dir()[0])) * 0.12, 1.68, -0.30
             r_pitch, r_yaw, r_roll = 65.0, 0.0, -wave_x * 160.0
             l_x, l_y, l_z = -0.23, 1.16, -0.07
 
@@ -369,8 +399,8 @@ class VirtualVRPoseController:
             h_roll = -10.0
             h_z = -0.04
             bob = math.sin(dt * 8.0) * 0.05 if act == "stick" else math.sin(dt * 4.0) * 0.02
-            r_x, r_y, r_z = 0.10, 1.54 + bob, -0.48
-            r_pitch, r_yaw, r_roll = 5.0 + bob * 180.0, 8.0, 0.0
+            r_x, r_y, r_z, aim = self._reach_point(1.0, 0.44, 1.54 + bob)
+            r_pitch, r_yaw, r_roll = 5.0 + bob * 180.0, 8.0 + aim, 0.0
             l_x, l_y, l_z = -0.24, 1.16, -0.06
 
         elif act == "clap":
@@ -429,13 +459,73 @@ class VirtualVRPoseController:
                 l_yaw = _lerp(20.0, -45.0, wrap_p)
                 r_yaw = _lerp(-20.0, 45.0, wrap_p)
                 l_roll, r_roll = -15.0, 15.0
+            aim_x = math.sin(math.radians(self._reach_dir()[0])) * 0.16  # arms open toward where they stand
+            l_x, r_x, h_x = l_x + aim_x, r_x + aim_x, h_x + aim_x * 0.25
 
         elif act == "boop":
             # Reach right hand out to boop your nose
             reach = math.sin(min(1.0, dt / 1.5) * math.pi) * 0.18
             h_roll = 10.0
-            r_x, r_y, r_z = 0.04, 1.58, -0.34 - reach
+            r_x, r_y, r_z, r_yaw = self._reach_point(0.35, 0.28 + reach, 1.58)
             r_pitch = 10.0
+
+        elif act == "high_five":
+            # Hand up, palm toward them, with one firm push forward
+            push = max(0.0, math.sin(min(1.0, max(0.0, dt - 0.5) / 0.5) * math.pi)) * 0.08
+            h_roll, h_pitch = 7.0, 3.0
+            r_x, r_y, r_z, r_yaw = self._reach_point(1.0, 0.36 + push, 1.66)
+            r_pitch, r_roll = 82.0, 0.0
+            l_x, l_y, l_z = -0.24, 1.16, -0.06
+
+        elif act == "flex":
+            # Both arms up and bent, showing off
+            pump = math.sin(dt * 6.0) * 0.025
+            h_pitch, h_roll = 6.0, math.sin(dt * 3.0) * 7.0
+            l_x, l_y, l_z = -0.36, 1.72 + pump, -0.08
+            r_x, r_y, r_z =  0.36, 1.72 - pump, -0.08
+            l_pitch, r_pitch = 95.0, 95.0
+            l_roll, r_roll = -35.0, 35.0
+
+        elif act == "air_punch":
+            # Victory fist straight up with a little hop
+            punch = math.sin(min(1.0, dt / 0.45) * math.pi * 0.5)
+            pulse = abs(math.sin(dt * 7.0)) * 0.05
+            h_pitch = 9.0
+            h_y += pulse * 0.4  # ~2 cm hop with each pump
+            r_x, r_y, r_z = 0.22, 1.50 + 0.40 * punch + pulse, -0.18
+            r_pitch = 88.0
+            l_x, l_y, l_z = -0.22, 1.28, -0.20
+            l_pitch = 40.0
+
+        elif act == "squat_bounce":
+            # Excited little knee bounces, hands pumping in front of her
+            bounce = abs(math.sin(dt * 6.5))
+            h_y = 1.68 - 0.07 - 0.10 * bounce
+            h_pitch = 6.0
+            l_x, l_y, l_z = -0.18, 1.34 + 0.10 * bounce, -0.28
+            r_x, r_y, r_z =  0.18, 1.34 + 0.10 * bounce, -0.28
+            l_pitch, r_pitch = 50.0, 50.0
+
+        elif act == "shrug_big":
+            # Palms out to the sides: "what do you want from me?"
+            lift = math.sin(min(1.0, dt / 0.4) * math.pi * 0.5) * 0.10
+            h_roll, h_pitch = 11.0, -2.0
+            l_x, l_y, l_z = -0.44, 1.30 + lift, -0.16
+            r_x, r_y, r_z =  0.44, 1.30 + lift, -0.16
+            l_pitch, r_pitch = -20.0, -20.0
+            l_roll, r_roll = 55.0, -55.0
+
+        elif act in ("crouch", "sit_floor"):
+            # Lower her head: VRChat's leg IK bends her knees (crouch) or drops her to the floor (sit)
+            depth = 0.42 if act == "crouch" else 0.72
+            ease = min(1.0, dt / 0.5) * min(1.0, max(0.0, (self.action_until - t) / 0.5))
+            ease = ease * ease * (3.0 - 2.0 * ease)
+            h_y = 1.68 - depth * ease
+            h_z = -0.05 * ease
+            h_pitch = 7.0 * ease  # looks up at whoever she's with
+            l_x, l_y, l_z = -0.17, h_y - 0.44, -0.24
+            r_x, r_y, r_z =  0.17, h_y - 0.44, -0.24
+            l_pitch, r_pitch = 30.0, 30.0
 
         elif act == "dance":
             # Full 3D upper-body idol dance: head & arms swaying and pumping to the beat
@@ -457,6 +547,40 @@ class VirtualVRPoseController:
             h_roll = scan * 0.25
             r_x, r_y, r_z = 0.14, 1.70, -0.20
             r_pitch, r_yaw = 70.0, scan * 0.5
+
+        # ── Walking: arms swing against the legs, head bobs, body leans into speed and turns ──
+        dtw = 0.0 if self._walk_last_t is None else max(0.0, min(0.1, t - self._walk_last_t))
+        self._walk_last_t = t
+        walk_mag = min(1.0, max(abs(self._loco_forward), abs(self._loco_strafe)))
+        k = 1.0 - math.exp(-dtw * 6.0)
+        prev_fwd = self._fwd_smooth
+        self._fwd_smooth += (self._loco_forward - self._fwd_smooth) * k
+        self._walk_amp += (walk_mag - self._walk_amp) * k
+        self._turn_smooth += (self._loco_turn - self._turn_smooth) * k
+        accel = (self._fwd_smooth - prev_fwd) / dtw if dtw > 0.0 else 0.0  # stick units per second
+        if walk_mag > 0.05:
+            self._stride_phase += dtw * (4.0 + 4.0 * walk_mag)  # steps slow down with her speed
+        amp = self._walk_amp
+        if amp > 0.03 and act in ("idle", "cutesy_idle", "stare_smug"):
+            ph = self._stride_phase
+            direction = 1.0 if self._fwd_smooth >= 0.0 else -1.0
+            # 0.20 here ends up ~18 cm of total swing at a brisk walk once the arm smoothing has rounded it off
+            swing = math.cos(ph) * 0.20 * amp * direction   # left hand back while the left foot is forward
+            h_y += (abs(math.sin(ph)) - 0.5) * 0.065 * amp  # two bobs per stride (~1.2 cm after smoothing)
+            h_x += math.sin(ph) * 0.012 * amp
+            lean = self._fwd_smooth * 2.5 + max(-4.0, min(4.0, accel * 3.0))  # into speed-ups, back when braking
+            h_pitch -= lean
+            h_z -= 0.012 * lean
+            h_roll += self._turn_smooth * 4.0 + math.sin(ph) * 1.2 * amp     # bank into turns
+            h_yaw -= self._turn_smooth * 7.0                                 # eyes lead the turn
+            l_z += swing
+            r_z -= swing
+            l_y += (abs(math.cos(ph)) * 0.02 - 0.03) * amp
+            r_y += (abs(math.cos(ph)) * 0.02 - 0.03) * amp
+            l_x -= 0.02 * amp
+            r_x += 0.02 * amp
+            l_pitch += swing * 60.0
+            r_pitch -= swing * 60.0
 
         # ── Emotion body language (head posture) while not mid-gesture ──────
         emo_pitch, emo_roll, emo_gain, emo_tempo = EMOTION_POSE.get(self.emotion, EMOTION_POSE["neutral"])
@@ -568,13 +692,13 @@ class VirtualVRPoseController:
             w_roll += math.sin(t * 3.1) * 3.5 * (0.4 + energy)
 
         # Walking foot-stepping cycle when moving via joystick
-        walk_mag = max(abs(self._loco_forward), abs(self._loco_strafe))
-        if walk_mag > 0.05:
-            stride = t * 8.5
+        walk_mag = self._walk_amp
+        if walk_mag > 0.03:
+            stride = self._stride_phase  # same phase as the arm swing in _compute_poses
             lf_y = 0.06 + max(0.0, math.sin(stride)) * 0.07 * walk_mag
             rf_y = 0.06 + max(0.0, -math.sin(stride)) * 0.07 * walk_mag
-            lf_z = -math.cos(stride) * 0.14 * self._loco_forward
-            rf_z =  math.cos(stride) * 0.14 * self._loco_forward
+            lf_z = -math.cos(stride) * 0.14 * self._fwd_smooth
+            rf_z =  math.cos(stride) * 0.14 * self._fwd_smooth
 
         w_y *= self.eye_height / AUTHORED_EYE_HEIGHT  # hips scale with her height; feet stay on the floor
         if self._loco_jump > 0.5:

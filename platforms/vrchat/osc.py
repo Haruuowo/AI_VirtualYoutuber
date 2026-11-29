@@ -46,12 +46,26 @@ EMOTION_FACE = {
     "curious":   dict(blush=0.35, happy=True,  sleepy_smug=False, emotion_idx=1, exp_mod_r=True),
 }
 
+# How long each 6-DOF pose is held (default 2.6 s)
+POSE_SECONDS = {"dance": 5.5, "hug": 3.8, "high_five": 2.4, "flex": 2.8, "air_punch": 2.2,
+                "squat_bounce": 2.4, "shrug_big": 2.2, "crouch": 3.4, "sit_floor": 6.0}
+# Newer whole-body moves -> the face she makes while doing them
+NEW_BODY_MOVES = {
+    "high_five":    dict(blush=0.50, happy=True, emotion_idx=2),
+    "flex":         dict(blush=0.45, happy=True, sleepy_smug=True, emotion_idx=1),
+    "air_punch":    dict(blush=0.55, happy=True, emotion_idx=2, exp_mod_r=True),
+    "squat_bounce": dict(blush=0.55, happy=True, emotion_idx=2),
+    "shrug_big":    dict(blush=0.35, happy=True, sleepy_smug=True, emotion_idx=4),
+    "crouch":       dict(blush=0.40, happy=True, emotion_idx=1),
+    "sit_floor":    dict(blush=0.40, happy=True, sleepy_smug=True, emotion_idx=1),
+}
+
 # Default gesture for an emotion when the LLM didn't pick an [action:x] (stationary, safe mid-sentence)
 EMOTION_GESTURE = {
     "happy": ("clap", "cutesy_idle"),
-    "excited": ("cheer",),
+    "excited": ("cheer", "air_punch", "squat_bounce"),
     "smug": ("stare_smug",),
-    "teasing": ("point", "stare_smug"),
+    "teasing": ("point", "stare_smug", "shrug_big"),
     "annoyed": ("sassy_react",),
     "surprised": ("sassy_react",),
     "sad": ("cutesy_idle",),
@@ -448,7 +462,7 @@ class VRChatOSC:
     async def perform(self, action: str):
         """Executes a named physical behavior, locomotion step, 6-DOF VR arm/head pose, or hand emote."""
         # Trigger matching 6-DOF VR Head & Hand pose in driver_luna.dll (if running in VR mode)
-        pose_dur = 5.5 if action == "dance" else (3.8 if action == "hug" else 2.6)
+        pose_dur = POSE_SECONDS.get(action, 2.6)
         if self.vr_tracker.speaking and action in self.vr_tracker.HOLD_POSES:
             # Hands-on-hips / cheek-cover poses last as long as she talks (ended by end_hold_pose)
             pose_dur = 60.0
@@ -497,6 +511,19 @@ class VRChatOSC:
 
         elif action == "backflip":
             await self.emote(6, duration=2.8, happy=True)
+
+        elif action in NEW_BODY_MOVES:
+            # 6-DOF body moves (vr_tracker poses). Desktop mode has no arms/head to pose: closest emote or nothing.
+            if self.use_vr:
+                self.apply_cutesy_smug_face(**NEW_BODY_MOVES[action])
+                await asyncio.sleep(pose_dur - 0.2)
+                self.restore_face()
+            elif action == "high_five":
+                await self.emote(1, duration=2.4, happy=True)
+            elif action in ("flex", "air_punch"):
+                await self.emote(4, duration=2.6, happy=True)
+            elif action == "squat_bounce":
+                await self.jump()
 
         elif action == "sad_kick":
             await self.emote(7, duration=2.6)
