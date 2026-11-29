@@ -91,6 +91,10 @@ async def _show_off(luna):
     await luna.osc.perform(random.choice(options))
 
 
+async def _offer_game(luna):
+    luna.offer_game()
+
+
 async def _greet_newcomer(luna):
     await _look_for_people(luna)
     if _sees_someone(luna):
@@ -106,6 +110,8 @@ SKILLS: dict[str, Skill] = {s.name: s for s in (
     Skill("explore", "wander a few steps around the world, avoiding walls", _explore, 12.0),
     Skill("chill", "stay where you are, relaxed, keeping eye contact", _chill, 4.0, moves=False),
     Skill("show_off", "do a little dance, cheer or emote that fits your mood", _show_off, 7.0, moves=False),
+    Skill("offer_game", "ask whoever is here if they want to play a quick game with you", _offer_game, 3.0,
+          moves=False),
     Skill("greet_newcomer", "find the player who just joined, walk over and wave", _greet_newcomer, 16.0),
 )}
 

@@ -50,6 +50,7 @@ from platforms.vrchat.person_tracker import PersonTracker, lock_on_enabled  # no
 from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_request  # noqa: E402
 from platforms.vrchat.skills import SKILLS, run_skill  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
+from platforms.vrchat.games import GameManager, games_enabled  # noqa: E402
 from platforms.vrchat.touch import TouchReactor, touch_enabled  # noqa: E402
 from platforms.vrchat.vision import (  # noqa: E402
     VRChatVision,
@@ -499,6 +500,15 @@ class LunaInVRChat:
         self._trk_last_yaw: float | None = None
         # Face whoever is talking: nametags seen by the chatbox OCR -> name: (body-relative bearing, ts)
         self.face_speaker_enabled = os.getenv("VRCHAT_FACE_SPEAKER", "true").lower() not in ("false", "0", "no")
+        # Mini-games (games.py) and body awareness from her avatar's own parameters (stuck / seated / falling)
+        self.games = GameManager() if games_enabled() else None
+        self.body_sense_enabled = os.getenv("VRCHAT_BODY_SENSE", "true").lower() not in ("false", "0", "no")
+        self.is_seated = False
+        self._stuck_until = 0.0
+        self._push_since: float | None = None
+        self._air_since: float | None = None
+        self._last_unstick_ts = 0.0
+        self._last_fall_ts = 0.0
         self._nametag_seen: dict[str, tuple[float, float]] = {}
         self._facing: tuple[str, float] = ("", 0.0)
         self.touch = TouchReactor(self)
@@ -1229,7 +1239,69 @@ class LunaInVRChat:
     def _should_follow(self, now: float) -> bool:
         mode = self.world.snapshot()["mode"]
         recent_chat = (now - self.last_user_activity) < 90.0
+        if getattr(self, "is_seated", False) or now < getattr(self, "_stuck_until", 0.0):
+            return False  # in a seat, or just bumped into something: don't push forward
         return mode == "follow" or (mode == "roam" and recent_chat)
+
+    # ── Body awareness: her avatar's own parameters (AvatarSense) ──────────
+
+    def _body_sense_tick(self, now: float) -> str | None:
+        """Updates is_seated and returns 'stuck' / 'fall' when she should react, else None."""
+        av = self.avatar
+        if not av.alive():
+            self._push_since = self._air_since = None
+            return None
+        self.is_seated = av.seated()
+        # Falling / launched: off the ground for a while (her own hops are far shorter)
+        if "Grounded" in av.params and not av.grounded() and not self.is_seated:
+            self._air_since = self._air_since or now
+            if now - self._air_since > 1.2 and now - self._last_fall_ts > 30.0:
+                self._last_fall_ts = now
+                return "fall"
+        else:
+            self._air_since = None
+        # Stuck: stick pushed forward but her body isn't moving (wall, furniture, a person)
+        forward = self.osc.vr_tracker._loco_forward if self.use_vr else self.osc.drive_state[0]
+        if forward > 0.3 and "VelocityMagnitude" in av.params and av.speed() < 0.15 and not self.is_seated:
+            self._push_since = self._push_since or now
+            if now - self._push_since > 0.8 and now - self._last_unstick_ts > 4.0:
+                self._last_unstick_ts, self._push_since = now, None
+                return "stuck"
+        else:
+            self._push_since = None
+        return None
+
+    async def _unstick(self):
+        """Back off and turn away from whatever she walked into."""
+        seen_recently = time.time() - getattr(self, "_last_person_seen_ts", 0.0) < 3.0
+        side = (1.0 if self._last_seen_offset_x >= 0 else -1.0) if seen_recently else random.choice((-1.0, 1.0))
+        await self.osc.move(vertical=-0.6, duration=0.5)
+        await self.osc.turn(speed=0.6 * side, duration=0.7)
+
+    async def body_sense_loop(self):
+        while True:
+            await asyncio.sleep(0.2)
+            try:
+                if self.world.wrong_account():
+                    continue
+                now = time.time()
+                what = self._body_sense_tick(now)
+                if what == "stuck":
+                    print("[body] stuck against something -> backing off and turning")
+                    self.motion.cancel()            # never learn a stopping distance from a wall
+                    self._approach_goal, self._approaching = None, False
+                    self._stuck_until = now + 2.5
+                    self.osc.stop_drive()
+                    self._bg(self._unstick())
+                elif what == "fall":
+                    print("[body] off the ground for a while -> falling reaction")
+                    self.osc.stop_drive()
+                    self.enqueue_prompt(
+                        "[System: You're suddenly falling or flying through the air in VRChat (you fell off "
+                        "something or got launched). React in one short startled line.]",
+                        ttl=6.0, tag="luna (falling)")
+            except Exception:
+                log.debug("body_sense_loop iteration failed", exc_info=True)
 
     def _target_bearing(self) -> float:
         """Where the person is relative to Luna's BODY, in screen-offset units (+ = right).
@@ -1335,6 +1407,8 @@ class LunaInVRChat:
         mode = self.world.snapshot()["mode"]
         goal = self._approach_goal
         following = goal is not None or (self._should_follow(now) and not (self.speaking and mode != "follow"))
+        if getattr(self, "is_seated", False) or now < getattr(self, "_stuck_until", 0.0):
+            following = False
         if following:
             stop_hr = goal[0] if goal is not None else FOLLOW_STOP_HR
             was = self._approaching
@@ -1358,6 +1432,9 @@ class LunaInVRChat:
                 self._bg(self.osc.turn(speed=0.42 if bearing > 0 else -0.42, duration=dur))
 
     def _learn_from_settle(self, hr: float | None, bearing: float, now: float):
+        av = getattr(self, "avatar", None)
+        if hr is not None and av is not None and "VelocityMagnitude" in av.params and av.speed() > 0.1:
+            return  # still sliding to a stop: measure the stopping distance once she's actually still
         err = self.motion.observe(hr, bearing, now)
         if err is not None:
             print(f"[motion] {'overshoot' if err >= 0 else 'stopped short'} {err:+.2f} "
@@ -1453,8 +1530,14 @@ class LunaInVRChat:
             vision_steer = obs["steer"]
         t["vision"] = time.time()
 
+        # A running (or just requested) mini-game adds a short note so she keeps score and her secret straight
+        games = getattr(self, "games", None)
+        note = games.note_for(text) if games is not None else None
+        if note:
+            print(f"[game] {note}")
+
         await self._generate_and_speak(
-            text,
+            f"{text}\n{note}" if note else text,
             user,
             action=requested_action or vision_steer,
             tag="luna",
@@ -1639,7 +1722,21 @@ class LunaInVRChat:
         names = [n for n, sk in SKILLS.items() if mode != "chill" or not sk.moves]
         if not (self._last_join[0] and now - self._last_join[1] < 60.0):
             names = [n for n in names if n != "greet_newcomer"]
+        games = getattr(self, "games", None)
+        if not (games is not None and games.may_offer(now) and now - getattr(self, "_last_person_seen_ts", 0.0) < 5.0):
+            names = [n for n in names if n != "offer_game"]
+        if getattr(self, "is_seated", False):
+            names = [n for n in names if not SKILLS[n].moves]  # she's in a seat: nothing that walks
         return names
+
+    def offer_game(self):
+        """Her will decided to suggest a game (at most every 10 minutes, see GameManager.may_offer)."""
+        self.games.last_offer_ts = time.time()
+        self._will_spoke_ts = time.time()
+        self.enqueue_prompt(
+            "[System: It's been quiet. Ask whoever is here if they want to play a quick game with you: "
+            "20 Questions, Would You Rather, or trivia. One short, playful line.]",
+            ttl=8.0, tag="luna (game offer)", priority=P_IDLE)
 
     def _will_context(self, mode: str, now: float) -> str:
         seen_ago = now - getattr(self, "_last_person_seen_ts", 0.0)
@@ -1663,6 +1760,8 @@ class LunaInVRChat:
             lines.append(f"What she sees: {scene[0]}")
         if self._last_join[0] and now - self._last_join[1] < 60.0:
             lines.append(f"{self._last_join[0]} just joined.")
+        if getattr(self, "is_seated", False):
+            lines.append("You're sitting down, so you can't walk anywhere right now.")
         return " ".join(lines)
 
     @staticmethod
@@ -2074,7 +2173,10 @@ class LunaInVRChat:
             if touch:
                 self.touch.attach(self.avatar)
             print(f"[avatar] listening on 127.0.0.1:{self.avatar.port} (touch {'ON' if touch else 'OFF'}"
+                  f", body sense {'ON' if self.body_sense_enabled else 'OFF'}"
                   f"{', debug' if self.avatar.debug else ''})")
+            if self.body_sense_enabled:
+                asyncio.create_task(self.body_sense_loop())
         asyncio.create_task(self.console_loop())
         self.osc.start_drive()
         asyncio.create_task(self.account_guard_loop())

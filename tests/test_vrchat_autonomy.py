@@ -106,7 +106,7 @@ async def main():
     luna = make_luna("chill", mode="chill")
     await luna._will_step()
     offered = set(luna.picker_calls[0][1])
-    assert offered == {n for n, s in sk.SKILLS.items() if not s.moves} - {"greet_newcomer"}, offered
+    assert offered == {n for n, s in sk.SKILLS.items() if not s.moves} - {"greet_newcomer", "offer_game"}, offered
     print("chill limits goals OK")
 
     # 6. Someone talking mid-skill cancels it fast and stops the sticks
