@@ -88,7 +88,16 @@ class RVCv2Converter:
         self.sr_in = 16000
         self.window = 160
 
-        # 1. Load ContentVec 768-D ONNX with multi-threaded CPU execution
+        # 1. Load ContentVec 768-D ONNX on RTX CUDA GPU (reusing PyTorch's bundled CUDA 12 / cuDNN 9 DLLs)
+        if torch.cuda.is_available():
+            torch_lib = os.path.join(os.path.dirname(torch.__file__), "lib")
+            if os.path.isdir(torch_lib):
+                try:
+                    os.add_dll_directory(torch_lib)
+                except Exception:
+                    pass
+                if torch_lib not in os.environ.get("PATH", ""):
+                    os.environ["PATH"] = torch_lib + os.pathsep + os.environ.get("PATH", "")
         sess_opts = ort.SessionOptions()
         sess_opts.intra_op_num_threads = max(4, (os.cpu_count() or 8) // 2)
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -113,9 +122,11 @@ class RVCv2Converter:
 
         self.bh, self.ah = scipy.signal.butter(N=5, Wn=48, btype="high", fs=16000)
 
-        # Warm up CUDA kernels at startup so the very first spoken reply is instant
+        # Warm up both ContentVec ONNX (CUDA) and RVC Generator kernels at startup so first reply is instant
         if self.device.type == "cuda":
             try:
+                in_name = self.hubert_sess.get_inputs()[0].name
+                self.hubert_sess.run(None, {in_name: np.zeros((1, 1, 16000), dtype=np.float32)})
                 with torch.no_grad():
                     dummy_f = torch.zeros((1, 20, 768), device=self.device, dtype=torch.float32)
                     dummy_l = torch.tensor([20], device=self.device, dtype=torch.long)
