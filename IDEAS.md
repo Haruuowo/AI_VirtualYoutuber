@@ -1,0 +1,59 @@
+# Ideas
+
+A parking lot for ideas about Luna. Drop anything here, even half-baked. Move an idea between sections as it matures, and record what happened to it so we don't re-debate it later.
+
+**How to add one:** copy the template below into the right section. Keep it short. The *why* matters more than the *how*.
+
+```markdown
+### <Short title>
+- **Added:** YYYY-MM-DD
+- **Area:** brain / memory / voice / vision / VRChat / studio / stream / tooling
+- **Why:** what problem it solves or what it would make better
+- **Notes:** rough approach, links, open questions
+```
+
+---
+
+## 🔥 Next up
+Ideas we actually want to do soon.
+
+_(empty)_
+
+---
+
+## 💡 Inbox
+New ideas that haven't been sorted yet. Dump them here first.
+
+_(empty)_
+
+---
+
+## 🧊 Someday / maybe
+Good ideas that aren't a priority right now. Saved for the future.
+
+### Custom idle pose and extra emotes in Unity
+- **Added:** 2026-12-03
+- **Area:** VRChat
+- **Why:** a custom resting pose and more emote clips than VRChat's built-in 8, which matters most in Desktop mode
+- **Notes:** needs the avatar's source files (.unitypackage). Use VRChat Creator Companion to set up Unity and the SDK, add clips to the Action/FX layer, then re-upload. Canned clips play the same every time, so VR-mode hugs and gestures stay better. New emotes can be hooked up through `data/avatars/<avatar_id>.json`. From the "AI VTuber Setup Guide" artifact.
+
+---
+
+## ✅ Done
+Ideas that shipped. Add the commit or PR.
+
+- **Avatar auto-discovery** from VRChat's OSC avatar .json: only sends parameters she has, reloads on avatar swap
+- **Desktop "light mode"**: `start_vrchat_desktop.bat`, built-in emotes for every action, automatic fallback when SteamVR can't start
+- **Cheaper vision**: background looks skip the cloud when the view hasn't changed
+
+- **Full-body tracking support** (off by default), calibrate command, leg moves — `8ed5866`
+- **Body awareness** (stuck / seated / falling) and voice mini-games — `623e6be`
+- **Fluid walk, reaching hands, seven new body moves** — `a4bb4a7`
+- **Turns to and locks onto whoever is talking** — `f4737a2`
+
+---
+
+## 🗑️ Dropped
+Ideas we decided against. Say why so we don't revisit them by accident.
+
+_(empty)_

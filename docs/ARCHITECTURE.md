@@ -1,0 +1,124 @@
+# Luna architecture
+
+How the pieces fit together. For setup and launch steps see the [README](../README.md); for VRChat do's and don'ts see `.agents/skills/luna-vrchat/SKILL.md`.
+
+## The big idea: one brain, many bodies
+
+```
+                ┌──────────────────────── luna/ (the brain) ────────────────────────┐
+  events in ──► │ core/intent ─► core/director ─► brain.py ─► filter.py ─► voice.py  │ ──► speech + actions out
+  (heard text,  │                    │              │  persona.json                  │
+   chat, vision,│                    │              │  dataset_retriever (BM25 +     │
+   world log)   │             core/speech_queue     │   long-term memory)            │
+                │              (P0–P4 + TTL)        │                                │
+                └───────────────────────────────────────────────────────────────────┘
+                        ▲                                       │
+                        │                                       ▼
+       platforms/vrchat · web_stage · live_stream · minecraft · desktop_studio · vercel_chat
+```
+
+Every platform imports the same `luna` package (`from luna import AIHandler, VoiceHandler`). Importing it loads the root `.env`, so a body works no matter where it's launched from. A body's job is only to:
+
+1. **Sense:** turn what's happening (someone speaks, chat arrives, a player joins) into text for the brain.
+2. **Act:** carry out what comes back: speak the line, and play the `[emo:]` face and `[action:]` move.
+
+## The brain (`luna/`)
+
+| File | What it does |
+| --- | --- |
+| `brain.py` | `AIHandler`. Builds the prompt (persona + recent memory + retrieved examples + facts about the speaker), calls Groq (model pool failover) or local Ollama, and streams the reply sentence by sentence. Parses `[emo:X]` and `[action:Y]` tags out of the text. |
+| `persona.json` | Luna's character, rules and allowed body tags. |
+| `dataset_retriever.py` | Zero-VRAM BM25 search over `datasets/sassy_neuro_dataset.jsonl` for example replies in her style, plus `PersistentMemory` (facts about people that survive restarts). |
+| `filter.py` | Cleans replies before TTS: speaker labels, stage directions, banned words. |
+| `voice.py` | `VoiceHandler`. TTS (Edge, Azure, ElevenLabs) optionally run through RVC voice conversion (`rvc_infer/`), with emotion-based prosody. Resamples to 48 kHz stereo and plays to a chosen device (VB-Cable for VRChat). |
+| `core/speech_queue.py` | Priority queue with time-to-live: P0 critical → P4 idle banter. Stale lines are dropped instead of talking over someone. |
+| `core/director.py` | `StreamDirector`. Decides what to respond to when many things happen at once (stream mode). |
+| `core/intent.py` | Fast regex intent detection (is Luna mentioned, Minecraft commands). |
+| `core/world_state.py` | Thread-safe snapshot of game state that gets injected into the prompt (Minecraft). |
+
+### Reply contract
+
+Every reply starts with `[emo:X]` and may contain one `[action:Y]`. The brain removes the tags before the text reaches TTS or the chatbox. Each body maps them to what it can do. Tags a body doesn't know are ignored.
+
+## The VRChat body (`platforms/vrchat/`)
+
+The main body. Luna runs as her own VRChat player on the same PC as the user:
+
+```
+ User's VRChat  --profile=0  OSC 9000→9001   (never touched)
+ Luna's VRChat  --profile=1  OSC 9002→9003   ◄── osc.py sends, avatar_sense.py listens
+                    ▲
+           SteamVR + driver_luna.dll (virtual headset, 2 hands, optional waist + feet)
+                    ▲  UDP 127.0.0.1:27015 (25 floats, 48 with full-body tracking)
+               vr_tracker.py (60 Hz poses)
+```
+
+`vrchat_luna.py` (`LunaInVRChat`) runs a set of asyncio loops at the same time:
+
+| Loop | Role |
+| --- | --- |
+| Ears: `start_all_ears`, `_start_stt_listener`, WASAPI loopback | Mic + other players' audio → Groq Whisper (Google STT fallback). Filters out her own voice coming back. |
+| `chatbox_watch_loop` | Reads other players' chatbox bubbles with OCR, ignoring her own. |
+| `perception_loop` / `vision_refresh_loop` | Screenshots her window: YOLO for people (fast, local), cloud VLM (Gemini / Qwen) for "what do you see?". |
+| `mind_loop` | Takes heard/seen events, asks the brain, sends speech to the queue and actions to the body. |
+| `body_loop` / `life_loop` | Idle motion, gestures while talking, playing actions. |
+| `autonomy_loop` | Her "will": picks skills (roam, approach, follow, chill) when nobody is talking to her. |
+| `body_sense_loop` | Notices being stuck, seated or falling from her own avatar parameters. |
+| `conductor_loop`, `account_guard_loop`, `_auto_mute_luna_tab_loop` | Housekeeping: keep the right windows and accounts, mute her own VRChat tab. |
+
+Supporting modules:
+
+| Module | What it does |
+| --- | --- |
+| `osc.py` | OSC out: walking/turning sticks with eased movement, chatbox, push-to-talk, avatar parameters (faces). |
+| `vr_tracker.py` | Procedural head + hand poses (and legs with `VRCHAT_FBT=true`) for every action: hug, wave, clap, dance, calibrate, ... |
+| `vision.py` | Window capture (Win32 `PrintWindow`), YOLOv8n detection, wall avoidance, cloud vision. |
+| `person_tracker.py` | Gives YOLO boxes IDs across frames so she stays locked on one person. |
+| `motion.py` | Walking controller that learns its own stopping distance (saved to `data/luna_motion.json`). |
+| `skills.py` | Small async routines her autonomy can choose; cancelled when someone talks to her. |
+| `avatar_sense.py` | Listens on OSC 9003 for her avatar's parameters (contacts, Seated, Grounded, ...) and `/avatar/change`. |
+| `avatar_profile.py` | Reads VRChat's OSC config for her current avatar (`LocalLow/VRChat/VRChat/OSC/usr_*/Avatars/<id>.json`) so `osc.py` only sends parameters the avatar has, as the right type. Optional per-avatar faces/emotes in `data/avatars/<id>.json`. Reloads on avatar change. |
+| `touch.py` | Reacts to headpats, boops and slaps instantly (no LLM), then says one short line. |
+| `games.py` | Voice mini-games. The game state lives in Python, and the brain only gets a short `[Game: ...]` note. |
+| `world_watcher.py` | Reads VRChat's `output_log` (read-only) to know the world and who joins or leaves. |
+| `openvr_driver/` | C++ SteamVR driver (`driver_luna.cpp` → `driver_luna.dll`) and its installer. |
+
+Most features are switched with `VRCHAT_*` env flags (see each module's docstring). New ones follow the same pattern.
+
+### VR mode vs Desktop mode
+
+| | VR mode (`start_vrchat.bat`, `--vr`) | Desktop mode (`start_vrchat_desktop.bat`) |
+| --- | --- | --- |
+| Arms and head | Live, from code (`vr_tracker.py` → driver): hugs that reach toward you, hand gestures while talking, head tilts toward the speaker | None. Actions play the avatar's built-in `VRCEmote` clips (`DESKTOP_EMOTE` in `osc.py`) |
+| Faces, eyes, walking, chatbox, voice | Yes | Yes (same OSC) |
+| Cost | SteamVR + a tiny 854x480 virtual headset | Lighter: no SteamVR |
+
+If `--vr` is asked for but SteamVR is missing or doesn't start, Luna falls back to Desktop mode (`VRCHAT_VR_FALLBACK=true`), and a `restart` keeps her there.
+
+### Vision cost
+
+Background looks (idle refresh, autonomous thoughts) compare a 32x18 thumbnail with the last view the cloud described (`SceneChangeGate` in `vision.py`). If nothing changed, she reuses that description instead of making another cloud call, and she always looks again after `VRCHAT_VISION_MAX_SKIP_S`. Questions like "what do you see?", a new world and logging in always get a real look.
+
+## Other bodies
+
+| Platform | Entry point | Notes |
+| --- | --- | --- |
+| `web_stage/` | `server.py` | Browser Live2D avatar with lip-sync and chat. `start_demo.bat`. |
+| `desktop_studio/` | `app.py` | CustomTkinter control panel: persona, voice, keys, launch buttons. PyInstaller build. |
+| `live_stream/` | `main.py` | Twitch + TikTok + mic through `StreamDirector`. |
+| `minecraft/` | `play_minecraft.py` | Node.js Mineflayer bot driven over HTTP; uses `world_state` + `intent`. |
+| `vercel_chat/` | `api/chat.py` | Standalone serverless chatbot export. |
+
+## Data and state
+
+- `.env`: keys and settings (template: `.env.example`).
+- `data/`: runtime state that persists across runs (`luna_memory.json`, `luna_longterm.json`, `luna_motion.json`).
+- `luna/datasets/`: style dataset and long-term memory file.
+
+## Adding a new body
+
+1. Create `platforms/<name>/` and import `AIHandler` / `VoiceHandler` from `luna`.
+2. Turn its inputs into text plus a speaker name, and call the brain.
+3. Map the `[emo:]` and `[action:]` tags to what the body can do. Ignore the rest.
+4. Send speech through `SpeechQueue` if more than one thing can talk at once.
+5. Keep logic you can test without the platform in its own module, with tests in `tests/`.

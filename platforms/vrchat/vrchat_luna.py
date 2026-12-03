@@ -50,6 +50,9 @@ from platforms.vrchat.person_tracker import PersonTracker, lock_on_enabled  # no
 from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_request  # noqa: E402
 from platforms.vrchat.skills import SKILLS, run_skill  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
+from platforms.vrchat.avatar_profile import (  # noqa: E402
+    avatar_profile_enabled, load_avatar, load_mapping, startup_avatar_id,
+)
 from platforms.vrchat.games import GameManager, games_enabled  # noqa: E402
 from platforms.vrchat.touch import TouchReactor, touch_enabled  # noqa: E402
 from platforms.vrchat.vision import (  # noqa: E402
@@ -194,24 +197,55 @@ def _newest_log_is_profile1() -> bool:
         return False
 
 
-def _ensure_steamvr_running():
-    """Starts SteamVR (vrstartup.exe) with driver_luna Virtual HMD + Hands if not already running."""
+def _find_vrstartup() -> Path | None:
+    """SteamVR's vrstartup.exe in the usual Steam libraries (or next to VRC_INSTALL_PATH's library)."""
+    roots = [Path(r"C:\Program Files (x86)\Steam"), Path(r"D:\SteamLibrary"), Path(r"E:\SteamLibrary")]
+    env_dir = os.getenv("VRC_INSTALL_PATH", "").strip()
+    if env_dir:
+        roots.insert(0, Path(env_dir).parent.parent.parent)  # <library>/steamapps/common/VRChat -> <library>
+    for root in roots:
+        exe = root / "steamapps" / "common" / "SteamVR" / "bin" / "win64" / "vrstartup.exe"
+        if exe.exists():
+            return exe
+    return None
+
+
+def _steamvr_running() -> bool:
+    res = subprocess.run(["tasklist", "/FI", "IMAGENAME eq vrserver.exe", "/NH"], capture_output=True, text=True)
+    return "vrserver.exe" in res.stdout.lower()
+
+
+def vr_fallback_enabled() -> bool:
+    """VRCHAT_VR_FALLBACK=true (default): if SteamVR can't start, run Luna in Desktop mode instead."""
+    return os.getenv("VRCHAT_VR_FALLBACK", "true").lower() not in ("false", "0", "no")
+
+
+def _ensure_steamvr_running(wait_s: float = 25.0) -> bool:
+    """Starts SteamVR (vrstartup.exe) with driver_luna Virtual HMD + Hands. True once vrserver is up."""
     if sys.platform != "win32":
-        return
+        return False
     try:
         from platforms.vrchat.openvr_driver.install_driver import ensure_steamvr_chaperone
         ensure_steamvr_chaperone()
     except Exception as e:
         print(f"[steamvr] Chaperone note: {e}")
-    res = subprocess.run(["tasklist", "/FI", "IMAGENAME eq vrserver.exe", "/NH"], capture_output=True, text=True)
-    if "vrserver.exe" in res.stdout.lower():
+    if _steamvr_running():
         print("[steamvr] SteamVR (vrserver.exe) is already running with driver_luna!")
-        return
-    vrstartup = Path(r"C:\Program Files (x86)\Steam\steamapps\common\SteamVR\bin\win64\vrstartup.exe")
-    if vrstartup.exists():
-        print("[steamvr] Starting SteamVR with Luna's Virtual 6-DOF HMD + Hand Controllers...")
-        subprocess.Popen([str(vrstartup)], cwd=str(vrstartup.parent))
-        time.sleep(4.5)
+        return True
+    vrstartup = _find_vrstartup()
+    if vrstartup is None:
+        print("[steamvr] SteamVR is not installed (vrstartup.exe not found).")
+        return False
+    print("[steamvr] Starting SteamVR with Luna's Virtual 6-DOF HMD + Hand Controllers...")
+    subprocess.Popen([str(vrstartup)], cwd=str(vrstartup.parent))
+    time.sleep(4.5)
+    deadline = time.time() + max(0.0, wait_s - 4.5)
+    while not _steamvr_running():
+        if time.time() > deadline:
+            print("[steamvr] SteamVR did not start in time.")
+            return False
+        time.sleep(1.0)
+    return True
 
 
 def _configure_vrchat_registry_for_luna():
@@ -383,18 +417,23 @@ def _is_luna_profile1_running() -> bool:
     return False
 
 
-def ensure_luna_vrchat_window(use_vr: bool = True):
+def ensure_luna_vrchat_window(use_vr: bool = True) -> bool:
     """
     Launches ONLY Luna's VRChat window (Profile 1, OSC port 9002) ONCE if it isn't
     already open. If your main account (DumAlcoholicPa3) is already in a room,
     she spawns straight into your room on startup!
+
+    Returns the mode actually used: False if VR was asked for but SteamVR couldn't start
+    and VRCHAT_VR_FALLBACK let her drop to Desktop mode.
     """
     _configure_vrchat_registry_for_luna()
-    if use_vr:
-        _ensure_steamvr_running()
+    if use_vr and not _ensure_steamvr_running() and vr_fallback_enabled():
+        print("[steamvr] Falling back to DESKTOP MODE: no hugs or live hand/head moves, "
+              "built-in emotes instead. (VRCHAT_VR_FALLBACK=false to disable)")
+        use_vr = False
     vrc_dir = _find_vrc_dir()
     if not vrc_dir:
-        return
+        return use_vr
     launch_exe = str(vrc_dir / "launch.exe")
     luna_args = [launch_exe, "--profile=1"]
     if not use_vr:
@@ -413,6 +452,7 @@ def ensure_luna_vrchat_window(use_vr: bool = True):
         subprocess.Popen(luna_args, cwd=str(vrc_dir))
     else:
         print("[launcher] Luna's VRChat window (Profile 1) is already open!")
+    return use_vr
 
 # Idle thoughts that never require knowing what she sees (no forced visual details = no invented ones)
 AUTONOMOUS_THOUGHT_PROMPTS = [
@@ -1253,6 +1293,23 @@ class LunaInVRChat:
             return False  # in a seat, or just bumped into something: don't push forward
         return mode == "follow" or (mode == "roam" and recent_chat)
 
+    # ── Her avatar's parameter list (avatar_profile.py) ────────────────────
+
+    def load_avatar_profile(self, avatar_id: str, retry: bool = True) -> bool:
+        """Reads VRChat's OSC config for this avatar so osc.py only sends parameters it really has."""
+        profile = load_avatar(avatar_id)
+        if profile is None:
+            self.osc.set_avatar(None)  # unknown avatar: send everything, as before profiles existed
+            # VRChat writes a brand-new avatar's config a moment after switching: look again once
+            if retry and self.loop is not None:
+                self.loop.call_later(4.0, self.load_avatar_profile, avatar_id, False)
+            else:
+                print(f"[avatar] no OSC config for {avatar_id}; sending all parameters as before")
+            return False
+        self.osc.set_avatar(profile, load_mapping(profile.avatar_id or avatar_id))
+        print(f"[avatar] {profile.summary()}")
+        return True
+
     # ── Body awareness: her avatar's own parameters (AvatarSense) ──────────
 
     def _body_sense_tick(self, now: float) -> str | None:
@@ -1866,14 +1923,16 @@ class LunaInVRChat:
                 tag="luna (autonomous)", make=self._make_autonomous_prompt,
             ))
 
-    async def _look_and_store(self) -> str | None:
-        """Takes a fresh look through her eyes; returns the vision steer (or None if vision is off)."""
+    async def _look_and_store(self, background: bool = True) -> str | None:
+        """Takes a fresh look through her eyes; returns the vision steer (or None if vision is off).
+        background=False forces a real look (new world, just logged in) even if the view seems unchanged."""
         if not self.vision:
             return None
-        obs = await self.vision.look()
+        obs = await self.vision.look(background=background)  # idle look: may reuse the last view if unchanged
         if obs["scene"]:
             self.world.set_visual_scene(obs["scene"], obs.get("source", "local"))
-            print(f"[eyes] {obs['scene']} (steer -> {obs['steer']})")
+            if not obs.get("cached"):
+                print(f"[eyes] {obs['scene']} (steer -> {obs['steer']})")
         return obs["steer"]
 
     async def _make_autonomous_prompt(self) -> tuple[str | None, str | None]:
@@ -1901,7 +1960,7 @@ class LunaInVRChat:
         return " You haven't had a proper look yet, so don't describe the room."
 
     async def _make_world_prompt(self, world_name: str) -> tuple[str | None, str | None]:
-        await self._look_and_store()
+        await self._look_and_store(background=False)
         return (
             f"[System: You just spawned into the VRChat world '{world_name}'. Give a short first impression "
             f"(1-2 sentences).{self._sight_clause()}]",
@@ -1909,7 +1968,7 @@ class LunaInVRChat:
         )
 
     async def _make_wake_prompt(self) -> tuple[str | None, str | None]:
-        await self._look_and_store()
+        await self._look_and_store(background=False)
         snap = self.world.snapshot()
         return (
             f"[System: You just logged into VRChat in the world '{snap['world']}'. Say a quick hello to Kai."
@@ -2178,6 +2237,9 @@ class LunaInVRChat:
         self.osc.stop_all()
         if self.use_ptt:
             self.osc.client.send_message("/input/Voice", 0)
+        if avatar_profile_enabled():
+            self.load_avatar_profile(startup_avatar_id())
+            self.avatar.on_avatar_change(self.load_avatar_profile)
         if self.avatar.start(self.loop):
             touch = touch_enabled()
             if touch:
@@ -2218,6 +2280,15 @@ class LunaInVRChat:
 
 LAST_LAUNCH_PATH = Path(__file__).resolve().parents[2] / "data" / "luna_last_launch.json"
 _DEFAULT_RESUME_FLAGS = ["--vr", "--listen"]  # what start_vrchat.bat uses
+
+
+def forget_launch_flag(flag: str, path: Path = LAST_LAUNCH_PATH):
+    """Drops one flag from the remembered launch flags (e.g. --vr after falling back to Desktop)."""
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps([a for a in saved if a != flag]), encoding="utf-8")
+    except (OSError, ValueError, TypeError):
+        pass
 
 
 def resolve_launch_flags(argv: list[str], path: Path = LAST_LAUNCH_PATH) -> list[str]:
@@ -2267,7 +2338,12 @@ def main():
     if getattr(args, "resume", False):
         print("[brain] resuming: SteamVR and Luna's VRChat are left as they are")
     elif not getattr(args, "no_launch", False):
-        ensure_luna_vrchat_window(use_vr=use_vr)
+        if use_vr and not ensure_luna_vrchat_window(use_vr=True):
+            args.vr = False  # SteamVR fallback: the agent must run its Desktop-mode body
+            os.environ["VRCHAT_VR_MODE"] = "false"
+            forget_launch_flag("--vr")  # so a 'restart' (--resume) brain stays in Desktop mode too
+        elif not use_vr:
+            ensure_luna_vrchat_window(use_vr=False)
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     try:

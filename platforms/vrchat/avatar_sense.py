@@ -7,6 +7,7 @@ Kai's main VRChat (9000 -> 9001) is never touched.
 
     sense = AvatarSense(self_set_ts=osc.recent_self_sets)
     sense.on_change("Headpat", cb)   # cb(name, value, old) runs on the asyncio loop
+    sense.on_avatar_change(cb)       # cb(avatar_id) when she switches avatar (reloads avatar_profile)
     sense.start(loop)                # False (and one warning) if the port is busy
 
 VRCHAT_LUNA_OSC_OUT_PORT  port to listen on (default 9003)
@@ -23,6 +24,7 @@ from typing import Any, Callable
 log = logging.getLogger("luna.avatar_sense")
 
 PARAM_PREFIX = "/avatar/parameters/"
+AVATAR_CHANGE = "/avatar/change"  # VRChat sends the new avatar id here when she switches avatars
 SELF_SET_WINDOW_S = 3.0
 # Parameters that change constantly; never printed in debug mode
 _NOISY = ("Velocity", "Angular", "Viseme", "Voice", "GestureLeftWeight", "GestureRightWeight", "Upright",
@@ -52,6 +54,8 @@ class AvatarSense:
         self.params: dict[str, tuple[Any, float]] = {}
         self.last_rx_ts = 0.0
         self._hooks: dict[str, list[Callable[[str, Any, Any], None]]] = {}
+        self._avatar_hooks: list[Callable[[str], None]] = []
+        self.avatar_id: str | None = None
         self._lock = threading.Lock()
         self._loop = None
         self._server = None
@@ -87,7 +91,19 @@ class AvatarSense:
 
     # ── incoming packets (OSC thread) ──────────────────────────────────────
 
+    def on_avatar_change(self, cb: Callable[[str], None]):
+        """cb(avatar_id) runs on the asyncio loop when VRChat switches her avatar (/avatar/change)."""
+        self._avatar_hooks.append(cb)
+
     def _on_message(self, address: str, *args):
+        if address == AVATAR_CHANGE and args:
+            self.avatar_id = str(args[0])
+            with self._lock:
+                self.params.clear()  # the old avatar's parameters no longer apply
+            if self._loop is not None:
+                for cb in self._avatar_hooks:
+                    self._loop.call_soon_threadsafe(cb, self.avatar_id)
+            return
         if not address.startswith(PARAM_PREFIX) or not args:
             return
         name, value = address[len(PARAM_PREFIX):], args[0]

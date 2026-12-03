@@ -60,6 +60,7 @@ gdi32.DeleteDC.argtypes = [wintypes.HDC]
 gdi32.DeleteDC.restype = wintypes.BOOL
 
 DEBUG_FRAME_PATH = Path(__file__).resolve().parent / "last_eye_view.jpg"
+log = logging.getLogger("luna.vrchat.vision")
 
 
 class RECT(ctypes.Structure):
@@ -409,6 +410,54 @@ def find_target_horizontal_offset(img: Image.Image) -> float:
     return offset if found else 0.0
 
 
+def vision_change_skip_enabled() -> bool:
+    """VRCHAT_VISION_CHANGE_SKIP=true (default): background looks skip the cloud when nothing changed."""
+    return os.getenv("VRCHAT_VISION_CHANGE_SKIP", "true").lower() not in ("false", "0", "no")
+
+
+def frame_signature(img: Image.Image) -> np.ndarray:
+    """Tiny 32x18 grayscale copy of a frame (0..1): enough to tell 'same view' from 'something changed'."""
+    small = img.convert("L").resize((32, 18), Image.Resampling.BILINEAR)
+    return np.asarray(small, dtype=np.float32) / 255.0
+
+
+class SceneChangeGate:
+    """
+    Decides whether a background look is worth a cloud vision call.
+
+    The scene counts as changed when at least `threshold` of the 32x18 cells moved by more than
+    CELL_DELTA in brightness (someone walked in, she turned, the world changed). Every `max_age_s`
+    she looks again anyway, so a slow change is never missed for long.
+
+    VRCHAT_VISION_DIFF         fraction of cells that must change (default 0.10)
+    VRCHAT_VISION_MAX_SKIP_S   longest she goes without a real look (default 180)
+    """
+    CELL_DELTA = 0.10
+
+    def __init__(self, threshold: float | None = None, max_age_s: float | None = None):
+        self.threshold = float(threshold if threshold is not None else os.getenv("VRCHAT_VISION_DIFF", "0.10") or 0.10)
+        self.max_age_s = float(max_age_s if max_age_s is not None
+                               else os.getenv("VRCHAT_VISION_MAX_SKIP_S", "180") or 180)
+        self._sig: np.ndarray | None = None
+        self._ts = 0.0
+
+    def change(self, sig: np.ndarray) -> float:
+        """Fraction of cells that changed since the last real look (1.0 if there was none)."""
+        if self._sig is None or self._sig.shape != sig.shape:
+            return 1.0
+        return float(np.mean(np.abs(sig - self._sig) > self.CELL_DELTA))
+
+    def worth_a_look(self, sig: np.ndarray, now: float | None = None) -> bool:
+        now = time.time() if now is None else now
+        if now - self._ts >= self.max_age_s:
+            return True
+        return self.change(sig) >= self.threshold
+
+    def mark(self, sig: np.ndarray, now: float | None = None):
+        self._sig = sig
+        self._ts = time.time() if now is None else now
+
+
 def _parse_vision_json(raw: str) -> dict:
     """Extracts `{"scene": ..., "steer": ...}` even if wrapped in markdown or <think> tags."""
     cleaned = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL).strip()
@@ -449,6 +498,11 @@ class VRChatVision:
         self.last_steer: str = "wander_step"
         self.last_seen_ts: float = 0.0
         self._cloud_cooldown_until: float = 0.0
+        # Background looks skip the cloud while the view hasn't changed (on-demand questions never do)
+        self.change_gate = SceneChangeGate() if vision_change_skip_enabled() else None
+        self.last_source: str = "local"
+        self.cloud_calls = 0
+        self.cloud_skipped = 0
         self._hog = cv2.HOGDescriptor()
         self._hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
 
@@ -632,22 +686,39 @@ class VRChatVision:
         raw = (resp.choices[0].message.content or "").strip()
         return _parse_vision_json(raw)
 
-    async def look(self, question: str | None = None) -> dict:
+    async def look(self, question: str | None = None, background: bool = False) -> dict:
         """
         Captures Luna's VRChat window and analyzes what she sees.
         Uses fast local YOLOv8-nano (<20 ms, 0 tokens) immediately if cloud vision is on cooldown.
+        background=True (idle refresh, not someone asking): reuses the last description instead of a
+        cloud call when the view hasn't changed (SceneChangeGate). The result then has "cached": True.
         """
         img = await asyncio.to_thread(capture_luna_vrchat_frame)
         if img is None:
             return {"scene": "", "steer": "look_around", "wall": False, "source": "none"}
 
         wall = await asyncio.to_thread(is_facing_blank_wall, img)
+        cloud_ready = time.time() >= self._cloud_cooldown_until
+        sig = None
+        if self.change_gate is not None and cloud_ready:
+            sig = frame_signature(img)
+            if background and question is None and self.last_scene and not self.change_gate.worth_a_look(sig):
+                self.cloud_skipped += 1
+                if self.cloud_skipped % 20 == 0:
+                    log.info("vision: %d cloud looks, %d skipped (view unchanged)", self.cloud_calls, self.cloud_skipped)
+                steer = "turn_right" if wall and self.last_steer in ("wander_step", "curious_approach", "walk_forward") \
+                    else self.last_steer
+                return {"scene": self.last_scene, "steer": steer, "wall": wall,
+                        "source": self.last_source, "cached": True}
 
-        if time.time() < self._cloud_cooldown_until:
+        if not cloud_ready:
             res = await asyncio.to_thread(self._analyze_local_opencv, img)
         else:
             try:
+                self.cloud_calls += 1
                 res = await asyncio.to_thread(self._call_vision_sync, img, question)
+                if sig is not None and res.get("source") == "cloud" and res.get("scene"):
+                    self.change_gate.mark(sig)  # only a real description counts as "looked at this view"
             except Exception as e:
                 err_s = str(e)
                 if "429" in err_s or "rate_limit" in err_s or "RESOURCE_EXHAUSTED" in err_s:
@@ -669,6 +740,7 @@ class VRChatVision:
             self.last_scene = scene
             self.last_steer = steer
             self.last_seen_ts = time.time()
+            self.last_source = res.get("source", "local")
         return {"scene": scene, "steer": steer, "wall": wall, "source": res.get("source", "local")}
 
 

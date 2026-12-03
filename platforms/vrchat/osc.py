@@ -23,9 +23,14 @@ import re
 import textwrap
 import time
 
+import logging
+
 from pythonosc.udp_client import SimpleUDPClient
+from platforms.vrchat.avatar_profile import AvatarMapping, AvatarProfile
 from platforms.vrchat.motion import HUG_STOP_HR, ramp_step
 from platforms.vrchat.vr_tracker import VirtualVRPoseController
+
+log = logging.getLogger("luna.osc")
 
 CHATBOX_LIMIT = 144          # VRChat hard limit per chatbox message
 PAGE_DELAY = 2.2             # VRChat rate-limits the chatbox; ~2s between pages is safe
@@ -49,6 +54,12 @@ EMOTION_FACE = {
 # How long each 6-DOF pose is held (default 2.6 s)
 POSE_SECONDS = {"dance": 5.5, "hug": 3.8, "calibrate": 4.0, "kick": 1.2, "stomp": 1.8, "tap_foot": 2.4, "high_five": 2.4, "flex": 2.8, "air_punch": 2.2,
                 "squat_bounce": 2.4, "shrug_big": 2.2, "crouch": 3.4, "sit_floor": 6.0}
+# Desktop mode has no arms/head to pose, so actions fall back to VRChat's built-in emotes:
+# VRCEmote 1 wave, 2 clap, 3 point, 4 cheer, 5 dance, 6 backflip, 7 sad kick, 8 die.
+# A per-avatar data/avatars/<id>.json "emotes" block overrides these (avatar_profile.AvatarMapping).
+DESKTOP_EMOTE = {"wave": 1, "clap": 2, "point": 3, "cheer": 4, "dance": 5, "backflip": 6, "sad_kick": 7,
+                 "play_dead": 8, "high_five": 1, "flex": 4, "air_punch": 4, "kick": 7, "stomp": 7, "tap_foot": 7,
+                 "hug": 4, "blush": 7, "stick": 3}
 # Newer whole-body moves -> the face she makes while doing them
 NEW_BODY_MOVES = {
     "high_five":    dict(blush=0.50, happy=True, emotion_idx=2),
@@ -99,6 +110,10 @@ class _GatedClient:
 
 
 class VRChatOSC:
+    # Class-level defaults so bare instances (tests build one with object.__new__) still work
+    avatar_profile: AvatarProfile | None = None
+    avatar_mapping = AvatarMapping()
+
     def __init__(self, host: str | None = None, port: int | None = None, use_vr: bool = True):
         self.host = host or os.getenv("VRCHAT_OSC_HOST", "127.0.0.1")
         self.port = int(port or os.getenv("VRCHAT_OSC_PORT", "9000"))
@@ -119,6 +134,8 @@ class VRChatOSC:
         self._last_eye_yaw = 0.0
         self._last_eye_closed = 0.12
         self.current_emotion = "smug"  # face to return to after a gesture (smug = her resting look)
+        # What her avatar actually has (avatar_profile.py); None = unknown, send everything as before
+        self.set_avatar(None)
         # 60 Hz 6-DOF Virtual VR Head + Left/Right Hands + Joystick streamer (UDP 127.0.0.1:27015 -> driver_luna.dll)
         self.vr_tracker = VirtualVRPoseController()
         self.vr_tracker.start()
@@ -357,10 +374,28 @@ class VRChatOSC:
 
     # ── Avatar parameters, Hand Emotes & Cutesy-Smug Facial Expressions ────
 
+    def set_avatar(self, profile: AvatarProfile | None, mapping: AvatarMapping | None = None):
+        """Switch to a new avatar's parameter list (None = unknown avatar: send everything)."""
+        self.avatar_profile = profile
+        self.avatar_mapping = mapping or AvatarMapping()
+        self.skipped_params: set[str] = set()
+
     def set_param(self, name: str, value):
         """Drives an avatar parameter, e.g. VRCEmote or custom gesture toggle."""
+        prof = self.avatar_profile
+        if prof is not None:
+            if not prof.has(name):
+                if name not in self.skipped_params:
+                    self.skipped_params.add(name)
+                    log.info("Avatar '%s' has no settable parameter '%s'; skipping it", prof.name, name)
+                return
+            value = prof.coerce(name, value)
         self.recent_self_sets[name] = time.time()
         self.client.send_message(f"/avatar/parameters/{name}", value)
+
+    def desktop_emote(self, action: str) -> int | None:
+        """VRCEmote id for an action in desktop mode (per-avatar mapping first), or None."""
+        return self.avatar_mapping.emotes.get(action, DESKTOP_EMOTE.get(action))
 
     def set_eyes(self, pitch: float = 0.0, yaw: float = 0.0, closed: float = 0.14):
         """
@@ -404,13 +439,21 @@ class VRChatOSC:
     def apply_emotion_face(self, emotion: str | None):
         """Sets the avatar face for one of Luna's emotions and remembers it as the face to return to."""
         emo = (emotion or "neutral").lower()
-        face = EMOTION_FACE.get(emo, EMOTION_FACE["neutral"])
-        self.current_emotion = emo if emo in EMOTION_FACE else "neutral"
-        self.apply_cutesy_smug_face(**face)
+        known = emo in EMOTION_FACE or emo in self.avatar_mapping.faces
+        self.current_emotion = emo if known else "neutral"
+        self._apply_face_for(self.current_emotion, fallback="neutral")
 
     def restore_face(self):
         """Back to the current emotion's face (used when a gesture's own expression finishes)."""
-        self.apply_cutesy_smug_face(**EMOTION_FACE.get(self.current_emotion, EMOTION_FACE["smug"]))
+        self._apply_face_for(self.current_emotion, fallback="smug")
+
+    def _apply_face_for(self, emo: str, fallback: str):
+        custom = self.avatar_mapping.faces.get(emo)
+        if custom:  # this avatar has its own face parameters (data/avatars/<id>.json)
+            for name, value in custom.items():
+                self.set_param(name, value)
+            return
+        self.apply_cutesy_smug_face(**EMOTION_FACE.get(emo, EMOTION_FACE[fallback]))
 
     @staticmethod
     def gesture_for_emotion(emotion: str | None) -> str | None:
@@ -457,6 +500,13 @@ class VRChatOSC:
             self.set_param("VRCEmote", 0)
             self.restore_face()
 
+    async def _emote_action(self, action: str, **kw):
+        """Plays the VRCEmote for an action (per-avatar mapping first, then DESKTOP_EMOTE); no-op if none."""
+        emote_id = self.desktop_emote(action)
+        if emote_id is None:
+            return
+        await self.emote(emote_id, **kw)
+
     # ── High-Level Expressive Actions & Autonomous Body Language ───────────
 
     async def perform(self, action: str):
@@ -479,43 +529,45 @@ class VRChatOSC:
                 self.apply_cutesy_smug_face(blush=0.45, happy=True, emotion_idx=1)
                 await asyncio.sleep(2.4)
             else:
-                await self.emote(1, duration=2.6, happy=True)
+                await self._emote_action("wave", duration=2.6, happy=True)
 
         elif action == "clap":
             if self.use_vr:
                 self.apply_cutesy_smug_face(blush=0.45, happy=True, emotion_idx=1)
                 await asyncio.sleep(2.4)
             else:
-                await self.emote(2, duration=2.6, happy=True)
+                await self._emote_action("clap", duration=2.6, happy=True)
 
         elif action == "point":
             if self.use_vr:
                 self.apply_cutesy_smug_face(blush=0.45, happy=True, sleepy_smug=True, emotion_idx=1)
                 await asyncio.sleep(2.2)
             else:
-                await self.emote(3, duration=2.4)
+                await self._emote_action("point", duration=2.4)
 
         elif action == "cheer":
             if self.use_vr:
                 self.apply_cutesy_smug_face(blush=0.50, happy=True, sleepy_smug=False, emotion_idx=2)
                 await asyncio.sleep(2.6)
             else:
-                await self.emote(4, duration=2.8, happy=True)
+                await self._emote_action("cheer", duration=2.8, happy=True)
 
         elif action == "dance":
             if self.use_vr:
                 self.apply_cutesy_smug_face(blush=0.55, happy=True, sleepy_smug=False, emotion_idx=2)
                 await asyncio.sleep(5.2)
             else:
-                await self.emote(5, duration=5.5, happy=True)
+                await self._emote_action("dance", duration=5.5, happy=True)
 
         elif action == "backflip":
-            await self.emote(6, duration=2.8, happy=True)
+            await self._emote_action("backflip", duration=2.8, happy=True)
 
         elif action in ("kick", "stomp", "tap_foot"):
             # Leg moves need her own foot trackers (VRCHAT_FBT=true); without them the pose is a no-op
             if self.use_vr and self.vr_tracker.fbt:
                 await asyncio.sleep(pose_dur)
+            elif not self.use_vr:
+                await self._emote_action(action, duration=2.4)  # desktop: the built-in sad-kick clip
 
         elif action in NEW_BODY_MOVES:
             # 6-DOF body moves (vr_tracker poses). Desktop mode has no arms/head to pose: closest emote or nothing.
@@ -524,17 +576,23 @@ class VRChatOSC:
                 await asyncio.sleep(pose_dur - 0.2)
                 self.restore_face()
             elif action == "high_five":
-                await self.emote(1, duration=2.4, happy=True)
+                await self._emote_action("high_five", duration=2.4, happy=True)
             elif action in ("flex", "air_punch"):
-                await self.emote(4, duration=2.6, happy=True)
+                await self._emote_action(action, duration=2.6, happy=True)
             elif action == "squat_bounce":
                 await self.jump()
+            elif self.desktop_emote(action) is not None:  # an avatar mapping gave this move an emote
+                await self._emote_action(action, duration=pose_dur, happy=True)
+            else:  # shrug_big / crouch / sit_floor: no built-in clip, so at least make the face
+                self.apply_cutesy_smug_face(**NEW_BODY_MOVES[action])
+                await asyncio.sleep(min(pose_dur, 2.4))
+                self.restore_face()
 
         elif action == "sad_kick":
-            await self.emote(7, duration=2.6)
+            await self._emote_action("sad_kick", duration=2.6)
 
         elif action == "play_dead":
-            await self.emote(8, duration=3.5)
+            await self._emote_action("play_dead", duration=3.5)
 
         elif action == "blush":
             self.apply_cutesy_smug_face(blush=1.0, happy=True, sleepy_smug=True, emotion_idx=3, exp_mod_l=True, exp_mod_r=True)
@@ -542,7 +600,7 @@ class VRChatOSC:
             if self.use_vr:
                 await asyncio.sleep(2.4)
             else:
-                await self.emote(7, duration=2.4, happy=True, blush=1.0, emotion_idx=3)
+                await self._emote_action("blush", duration=2.4, happy=True, blush=1.0, emotion_idx=3)
             self.set_param("Headpat", False)
 
         elif action == "headpat":
@@ -564,7 +622,7 @@ class VRChatOSC:
             if self.use_vr:
                 await asyncio.sleep(2.6)
             else:
-                await self.emote(4, duration=2.4, happy=True, blush=0.95, emotion_idx=2)
+                await self._emote_action("hug", duration=2.4, happy=True, blush=0.95, emotion_idx=2)
             self.set_param("Headpat", False)
             self.restore_face()
 
@@ -592,7 +650,7 @@ class VRChatOSC:
                 self.apply_cutesy_smug_face(blush=0.45, happy=True, emotion_idx=2)
                 await asyncio.sleep(2.2)
             else:
-                await self.emote(3, duration=2.2, happy=True, blush=0.45, emotion_idx=2)
+                await self._emote_action("stick", duration=2.2, happy=True, blush=0.45, emotion_idx=2)
 
         elif action in ("stare_smug", "cutesy_idle"):
             if self.vr_tracker.speaking:
