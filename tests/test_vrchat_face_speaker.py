@@ -39,13 +39,14 @@ class OSC:
         self.turns.append(speed)
 
 
-def make_luna():
+def make_luna(players=("leafygreeens", "DumAlcoholicPa3")):
     luna = object.__new__(vl.LunaInVRChat)
     luna.use_vr, luna.osc, luna._bg_tasks = True, OSC(), set()
     luna.face_speaker_enabled, luna._nametag_seen, luna._facing = True, {}, ("", 0.0)
     luna._approach_goal, luna._ema_ox = None, 0.3
     luna.world = types.SimpleNamespace(
         main_account="DumAlcoholicPa3", wrong_account=lambda: False,
+        snapshot=lambda: {"players": list(players)},
         is_self=lambda n: n.lower() == "kairu!",
         is_host_account=lambda n: n.lower() in ("dumalcoholicpa3", "kai"))
     pt = PersonTracker()
@@ -85,8 +86,14 @@ async def main():
 
     # 6. Speaker out of view: turn toward the side they were last seen on; unknown speaker: do nothing
     luna = make_luna()
-    luna._nametag_seen["leafygreeens"] = (-0.9, time.time() - 8.0)   # stale: seen to her left 8 s ago
+    luna._nametag_seen["leafygreeens"] = (-0.9, time.time() - 4.0)   # seen to her left 4 s ago
     assert not await luna.face_speaker("leafygreeens") and luna.osc.turns == [-0.5]
+    luna._facing = ("", 0.0)                                         # (past the 3 s cooldown)
+    assert not await luna.face_speaker("leafygreeens") and luna.osc.turns == [-0.5], \
+        "one turn per sighting: that bearing was wrong the moment she turned"
+    luna = make_luna()
+    luna._nametag_seen["leafygreeens"] = (-0.9, time.time() - 8.0)   # too old to trust
+    assert not await luna.face_speaker("leafygreeens") and not luna.osc.turns
     luna = make_luna()
     assert not await luna.face_speaker("Someone nearby") and not luna.osc.turns
     assert not await luna.face_speaker("never seen them") and not luna.osc.turns
@@ -106,6 +113,18 @@ async def main():
     await asyncio.sleep(0.01)
     assert luna.events.qsize() == 1 and luna.person_tracker.get(luna.person_tracker.locked_id).box == LEFT
     print("switches + heard hook OK")
+
+    # 8. Alone with Kai: no nametag read, an old bearing off to the side, but he is standing right there.
+    #    She looks at the body she can see instead of turning away to search (the 14 Dec spin).
+    luna = make_luna(players=("DumAlcoholicPa3",))
+    luna._nametag_seen["dumalcoholicpa3"] = (0.9, time.time() - 5.0)
+    assert await luna.face_speaker("Kai") and not luna.osc.turns
+    assert luna.person_tracker.get(luna.person_tracker.locked_id).box == RIGHT, "the closest body"
+    luna = make_luna(players=("DumAlcoholicPa3",))
+    luna.person_tracker = PersonTracker()                             # nobody in view at all
+    luna._nametag_seen["dumalcoholicpa3"] = (0.9, time.time() - 5.0)
+    assert not await luna.face_speaker("Kai") and luna.osc.turns == [0.5], "then she does turn to find him"
+    print("alone with Kai: no searching while he is in view OK")
 
 asyncio.run(main())
 print("\nALL FACE-SPEAKER CHECKS PASSED")

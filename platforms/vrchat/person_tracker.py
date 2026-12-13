@@ -7,6 +7,10 @@ keeps her LOCKED on one person: someone walking past or stepping in front doesn'
 attention. If the locked person disappears for longer than `lose_after_s` she picks someone new
 (the closest, most central). No extra dependencies (Ultralytics' tracker would pip-install `lap`).
 
+Her own BODY turning slides the whole scene too, by more than a head turn and without a known
+angle. Two rules keep the lock through it: while she is turning (`turning=True`) a box may move
+much further between frames, and when she knows of one person and sees one box, it is that person.
+
 VRCHAT_LOCK_ON=false  -> old behaviour (biggest box each frame).
 """
 from __future__ import annotations
@@ -49,10 +53,13 @@ class Track:
 
 
 class PersonTracker:
-    def __init__(self, lose_after_s: float = 2.0, forget_after_s: float = 3.0, max_jump: float = 0.22):
+    def __init__(self, lose_after_s: float = 2.0, forget_after_s: float = 3.0, max_jump: float = 0.22,
+                 turn_jump: float = 0.6, lone_gap_s: float = 1.5):
         self.lose_after_s = lose_after_s      # locked person unseen this long -> pick someone else
         self.forget_after_s = forget_after_s  # any track unseen this long is dropped
         self.max_jump = max_jump              # max centre move between frames, fraction of frame width
+        self.turn_jump = turn_jump            # the same, while her own body is turning
+        self.lone_gap_s = lone_gap_s          # "the one person she knows": seen at most this long ago
         self.tracks: list[Track] = []
         self.locked_id: int | None = None
         self.lock_changed = False             # True on the frame a new person was locked
@@ -61,9 +68,11 @@ class PersonTracker:
 
     # ── association ────────────────────────────────────────────────────────
 
-    def update(self, boxes: list, now: float, frame_w: float, shift_px: float = 0.0) -> list[Track]:
+    def update(self, boxes: list, now: float, frame_w: float, shift_px: float = 0.0,
+               turning: bool = False) -> list[Track]:
         """Feed one frame of detections. `shift_px` = how far the scene slid right since the last
-        frame because her head turned left (+) / right (-)."""
+        frame because her head turned left (+) / right (-). `turning` = her body is turning."""
+        max_jump = self.turn_jump if turning else self.max_jump
         dt = 0.0 if self._last_t is None else max(0.0, min(1.0, now - self._last_t))
         self._last_t = now
         dets = [tuple(float(v) for v in b[:4]) for b in boxes]
@@ -84,9 +93,15 @@ class PersonTracker:
                     continue  # a much closer/farther body is a different person
                 dist = abs((d[0] + d[2]) / 2.0 - pcx) / max(1.0, frame_w)
                 iou = _iou(p, d)
-                if iou < 0.1 and dist > self.max_jump:
+                if iou < 0.1 and dist > max_jump:
                     continue
-                pairs.append((iou + 0.5 * (1.0 - dist / max(self.max_jump, 1e-6)), ti, di))
+                pairs.append((iou + 0.5 * (1.0 - dist / max(max_jump, 1e-6)), ti, di))
+        if not pairs and len(dets) == 1:
+            # She knows of one person and sees one box of about that size: the same person, however
+            # far the box moved. Losing them here meant 2 s of looking at nothing, then a "new" person.
+            live = [ti for ti, tr in enumerate(self.tracks) if now - tr.last_seen < self.lone_gap_s]
+            if len(live) == 1 and 0.45 < _area(dets[0]) / _area(preds[live[0]]) < 2.2:
+                pairs.append((0.0, live[0], 0))
         used_t, used_d = set(), set()
         for _score, ti, di in sorted(pairs, reverse=True):
             if ti in used_t or di in used_d:

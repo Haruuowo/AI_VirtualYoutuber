@@ -1,6 +1,7 @@
 """Lock-on tracking: she keeps looking at the same person through crossings, head turns and dropouts."""
 import asyncio
 import sys
+import types
 from pathlib import Path
 
 import numpy as np
@@ -68,6 +69,27 @@ assert ids[0] != ids[-1] and pt.get(ids[-1]).box == C, ids
 assert ids[3:12] == [None] * 9, "waits ~2 s before giving up on her person"
 print("re-lock after leaving OK")
 
+# 5b. Her own BODY turns (no head-shift known): one person, one box = still the same person
+far = tuple(v + (330 if i % 2 == 0 else 0) for i, v in enumerate((120, 60, 200, 300)))
+pt, ids = run([[(120, 60, 200, 300)]] * 3 + [[far]] * 3)
+assert len(set(ids)) == 1 and None not in ids, ("spun on the spot: lost and re-locked", ids)
+pt, ids = run([[(120, 60, 200, 300)]] * 3 + [[]] * 2 + [[far]] * 2)
+assert ids[-1] == ids[0], "also after a short dropout during the turn"
+# ...but not a box of a very different size (someone else far away), and not after a long gap
+pt, ids = run([[A]] * 3 + [[(600, 200, 620, 250)]] * 2)
+assert ids[3] is None, "a tiny far box is not her person"
+pt, ids = run([[(120, 60, 200, 300)]] * 3 + [[]] * 9 + [[far]] * 2)
+assert ids[-1] != ids[0], "gone for 2 s: this is a new arrival"
+# two people sliding together while she turns: IDs survive only when the tracker is told
+both = [C, A]
+slid = [tuple(v + (250 if i % 2 == 0 else 0) for i, v in enumerate(b)) for b in both]
+pt = PersonTracker()
+pt.update(both, 0.0, W); pt.target(0.0, W)
+ids0 = sorted(t.id for t in pt.tracks)
+pt.update(slid, 0.2, W, 0.0, turning=True)
+assert sorted(t.id for t in pt.tracks) == ids0 and pt.target(0.2, W) is not None
+print("body turn keeps lock OK")
+
 # 6. lock_nearest (for 'look at whoever is talking' later)
 pt, _ = run([[C, A]])
 assert pt.get(pt.lock_nearest(-0.8, W)).box == C
@@ -78,6 +100,8 @@ print("lock_nearest OK")
 async def agent():
     luna = object.__new__(vl.LunaInVRChat)
     luna.use_vr, luna.person_tracker, luna._trk_last_yaw = False, PersonTracker(), None
+    luna.osc = types.SimpleNamespace(_move_lock=asyncio.Lock(), drive_state=(0.0, 0.0))
+    luna._body_turn_ts = 0.0
     scene = {"boxes": [C, A]}
     vl.detect_avatars_yolo = lambda img: [b + (0.9,) for b in scene["boxes"]]
     fallback = []
@@ -94,6 +118,16 @@ async def agent():
     scene["boxes"] = []
     found, *_ = await luna._locate_locked(img, 0.0)
     assert found and fallback, "nobody tracked at all -> nametag fallback still works"
+    # while her own body turns, the tracker is told so (two people slide 250 px, IDs stay)
+    luna.person_tracker = PersonTracker()
+    scene["boxes"] = [C, A]
+    await luna._locate_locked(img, 0.0)
+    before = {t.box: t.id for t in luna.person_tracker.tracks}
+    luna.osc.drive_state = (0.0, 0.4)
+    scene["boxes"] = [tuple(v + (250 if i % 2 == 0 else 0) for i, v in enumerate(b)) for b in (C, A)]
+    found, *_rest, new = await luna._locate_locked(img, 0.0)
+    after = sorted(t.id for t in luna.person_tracker.tracks)
+    assert found and not new and after == sorted(before.values()), (found, new, after)
     print("agent wiring OK")
 
 asyncio.run(agent())
