@@ -73,8 +73,8 @@ os.environ["VISION_PROVIDER"] = "groq"
 assert VRChatVision().gemini_key == ""
 os.environ["VISION_PROVIDER"] = "local"
 v = VRChatVision()
-v._analyze_local_opencv = lambda img: {"scene": "local", "steer": "stay", "source": "local"}
-assert v._call_vision_sync(types.SimpleNamespace(save=lambda *a, **k: None)) ["source"] == "local"
+assert not hasattr(v, "_analyze_local_opencv"), "no invented description when the cloud is off"
+assert v._call_vision_sync(types.SimpleNamespace(save=lambda *a, **k: None)) == {"scene": "", "source": "none"}
 os.environ["VISION_PROVIDER"] = "auto"
 assert VRChatVision().gemini_key == "fake-key-for-test"
 print("VISION_PROVIDER OK")

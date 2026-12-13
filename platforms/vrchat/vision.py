@@ -469,33 +469,31 @@ class SceneChangeGate:
 
 
 def _parse_vision_json(raw: str) -> dict:
-    """Extracts `{"scene": ..., "steer": ...}` even if wrapped in markdown or <think> tags."""
+    """Extracts `{"scene": ...}` even if wrapped in markdown or <think> tags."""
     cleaned = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL).strip()
     m = re.search(r"\{.*\}", cleaned, re.DOTALL)
     if m:
         try:
             data = json.loads(m.group(0))
-            return {
-                "scene": str(data.get("scene", "")).strip(),
-                "steer": str(data.get("steer", "look_around")).strip(),
-                "source": "cloud",
-            }
+            return {"scene": str(data.get("scene", "")).strip(), "source": "cloud"}
         except Exception:
             pass
-    return {"scene": cleaned[:200], "steer": "look_around", "source": "cloud"}
+    return {"scene": cleaned[:200], "source": "cloud"}
 
 
 class VRChatVision:
     """
     Gives Luna real-time visual perception of her VRChat window.
-    Uses Gemini (GEMINI_VISION_MODEL, default gemini-flash-lite-latest) with Groq qwen3.8-27b as fallback,
-    with an automatic <20 ms zero-token local YOLOv8-nano fallback so she always
-    tracks real characters without locking onto walls or burning cloud tokens.
+    Scene descriptions come from Gemini (GEMINI_VISION_MODEL, default gemini-flash-lite-latest) with
+    Groq qwen3.8-27b as fallback. When no cloud model can answer (quota, no key, VISION_PROVIDER=local)
+    she has no new description and keeps the last one; she never invents one from pixel statistics.
+    Looking at and following people is separate: local YOLOv8-nano in the perception loop.
     """
 
     def __init__(self):
         self.gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-        # Which cloud model describes the scene: auto (Gemini if keyed, else Groq), gemini, groq, or local
+        # Which cloud model describes the scene: auto (Gemini if keyed, else Groq), gemini, groq,
+        # or local (no descriptions at all, no cloud calls)
         self.provider = os.getenv("VISION_PROVIDER", "auto").strip().lower()
         if self.provider == "groq":
             self.gemini_key = ""          # keep Gemini's free quota for other uses
@@ -505,112 +503,13 @@ class VRChatVision:
         self.api_key = os.getenv("GROQ_API_KEY", "").strip()
         self.model = os.getenv("VISION_MODEL", "qwen/qwen3.8-27b").strip()
         self.last_scene: str = ""
-        self.last_steer: str = "wander_step"
         self.last_seen_ts: float = 0.0
         self._cloud_cooldown_until: float = 0.0
         # Background looks skip the cloud while the view hasn't changed (on-demand questions never do)
         self.change_gate = SceneChangeGate() if vision_change_skip_enabled() else None
-        self.last_source: str = "local"
+        self.last_source: str = "none"
         self.cloud_calls = 0
         self.cloud_skipped = 0
-        self._hog = cv2.HOGDescriptor()
-        self._hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-
-    @staticmethod
-    def _describe_palette(arr: np.ndarray) -> str:
-        mean_rgb = arr.mean(axis=(0, 1))
-        r, g, b = float(mean_rgb[0]), float(mean_rgb[1]), float(mean_rgb[2])
-        brightness = (r + g + b) / 3.0
-        light_desc = "bright" if brightness > 150 else ("dim, moody" if brightness < 65 else "cozy")
-        if b > r + 22 and b > g + 15:
-            tone = "blue-lit"
-        elif r > b + 25 and r > g + 15:
-            tone = "warm red/amber-toned"
-        elif g > r + 20 and g > b + 20:
-            tone = "green-tinted"
-        elif abs(r - b) < 18 and r > 110 and b > 110 and g < r - 15:
-            tone = "neon purple/pink"
-        else:
-            tone = "neutral-toned"
-        return f"{light_desc} {tone}"
-
-    def _analyze_local_opencv(self, img: Image.Image) -> dict:
-        res = self._analyze_local_opencv_raw(img)
-        res["source"] = "local"  # rough heuristic guess, not a real description
-        return res
-
-    def _analyze_local_opencv_raw(self, img: Image.Image) -> dict:
-        """
-        Instant (~15 ms, 0 API tokens) YOLOv8-nano character detector + OpenCV room analyzer.
-        Detects real avatars, counts them, gauges distance, and chooses non-twitchy steering.
-        """
-        arr = np.asarray(img)
-        h, w, _ = arr.shape
-        gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
-        palette = self._describe_palette(arr)
-
-        if is_facing_blank_wall(img):
-            edges = cv2.Canny(gray, 50, 150)
-            left_e = np.count_nonzero(edges[:, : w // 2])
-            right_e = np.count_nonzero(edges[:, w // 2 :])
-            steer = "turn_left" if left_e > right_e else "turn_right"
-            return {"scene": f"Close to a flat wall in a {palette} room; turning toward open space.", "steer": steer}
-
-        # 1. Prefer YOLOv8-nano real humanoid detection (only fall back to HOG if ultralytics import fails)
-        yolo_boxes = None
-        try:
-            yolo_boxes = detect_avatars_yolo(img)
-        except Exception:
-            yolo_boxes = None
-
-        if yolo_boxes is not None:
-            if yolo_boxes:
-                x1, y1, x2, y2, _ = yolo_boxes[0]
-                cx = ((x1 + x2) / 2.0 - (w / 2.0)) / (w / 2.0)
-                height_ratio = (y2 - y1) / float(h)
-                count = len(yolo_boxes)
-                who = "1 avatar" if count == 1 else f"{count} avatars"
-
-                if cx < -0.20:
-                    pos, steer = "on the left side of my view", "turn_left"
-                elif cx > 0.20:
-                    pos, steer = "on the right side of my view", "turn_right"
-                elif height_ratio < 0.25:
-                    pos, steer = "ahead across the room", "curious_approach"
-                elif height_ratio > 0.78:
-                    pos, steer = "right up close in front of me", "step_back"
-                else:
-                    pos, steer = "right in front of me at conversational distance", "stay"
-
-                return {"scene": f"I see {who}, closest is {pos} in this {palette} room.", "steer": steer}
-        else:
-            rects, _ = self._hog.detectMultiScale(gray, winStride=(8, 8), padding=(16, 16), scale=1.08)
-            if len(rects) > 0:
-                x, y, bw, bh = max(rects, key=lambda rect: rect[2] * rect[3])
-                cx = (x + bw / 2.0) / float(w)
-                size_ratio = (bw * bh) / float(w * h)
-                if cx < 0.36:
-                    return {"scene": f"I see an avatar on the left side of my view in this {palette} space.", "steer": "turn_left"}
-                if cx > 0.64:
-                    return {"scene": f"I see an avatar on the right side of my view in this {palette} space.", "steer": "turn_right"}
-                if size_ratio > 0.22:
-                    return {"scene": f"An avatar is standing right in front of me up close in this {palette} room.", "steer": "stay"}
-                return {"scene": f"I see an avatar ahead in the center of this {palette} room.", "steer": "curious_approach"}
-
-        # 2. Open room context when no avatar is visible in frame
-        edges = cv2.Canny(gray[int(h * 0.15) : int(h * 0.85), :], 45, 140)
-        third = w // 3
-        e_left = int(np.count_nonzero(edges[:, :third]))
-        e_mid = int(np.count_nonzero(edges[:, third : 2 * third]))
-        e_right = int(np.count_nonzero(edges[:, 2 * third :]))
-
-        if e_mid >= e_left and e_mid >= e_right and e_mid > 350:
-            return {"scene": f"Looking across an open {palette} VRChat room with details straight ahead.", "steer": "wander_step"}
-        if e_left > e_right * 1.35:
-            return {"scene": f"Open {palette} room with more detail to my left.", "steer": "turn_left"}
-        if e_right > e_left * 1.35:
-            return {"scene": f"Open {palette} room with more detail to my right.", "steer": "turn_right"}
-        return {"scene": f"Standing in a {palette} VRChat area with open space around me.", "steer": "wander_step"}
 
     @staticmethod
     def _encode_jpeg_b64(img: Image.Image, quality: int = 72) -> str:
@@ -624,21 +523,14 @@ class VRChatVision:
             return (
                 f"You are Luna's eyes inside VRChat (first-person view). The user asked: \"{question}\"\n"
                 "Describe specifically what you see in this VRChat screenshot (any player avatars, their hair/clothes/colors, "
-                "nametags, mirrors, signs, furniture, lighting, or walls), and pick a movement from: "
-                "[turn_left, turn_right, curious_approach, step_back, wander_step, look_around, stay].\n"
-                "Return ONLY valid JSON: {\"scene\": \"...\", \"steer\": \"...\"}"
+                "nametags, mirrors, signs, furniture, lighting, or walls).\n"
+                "Return ONLY valid JSON: {\"scene\": \"...\"}"
             )
         return (
             "You are Luna's eyes inside VRChat (first-person game view). "
-            "1) In 1 specific sentence, describe what is visible in front of you (any avatars and where they are on screen: left/center/right/close + what they look like, or the room/mirror/wall ahead). "
-            "2) Pick ONE movement from [turn_left, turn_right, curious_approach, step_back, wander_step, look_around, stay]: "
-            "- If facing a close wall, corner, or obstacle -> turn_left or turn_right\n"
-            "- If an avatar/person is on the left side of the screen -> turn_left\n"
-            "- If an avatar/person is on the right side of the screen -> turn_right\n"
-            "- If an avatar/person is near the center at medium distance -> curious_approach\n"
-            "- If an avatar/person is already centered close in front of you -> stay\n"
-            "- If open room with no one visible -> wander_step or look_around\n"
-            "Return ONLY valid JSON: {\"scene\": \"...\", \"steer\": \"...\"}"
+            "In 1 specific sentence, describe what is visible in front of you (any avatars and where they are on screen: "
+            "left/center/right/close + what they look like, or the room/mirror/wall ahead).\n"
+            "Return ONLY valid JSON: {\"scene\": \"...\"}"
         )
 
     def _call_gemini_vision_sync(self, b64: str, prompt: str) -> dict:
@@ -673,7 +565,7 @@ class VRChatVision:
                 if status in (400, 401, 403, 404):
                     # Model retired / key refused: it won't fix itself mid-session, stop paying the round trip
                     print(f"[vision] Gemini '{self.gemini_model}' unusable (HTTP {status}); using "
-                          f"{'Groq vision' if self.api_key else 'local eyes'} for this session. "
+                          f"{'Groq vision' if self.api_key else 'no scene descriptions'} for this session. "
                           f"Set GEMINI_VISION_MODEL in .env (e.g. gemini-flash-lite-latest).")
                     self.gemini_key = ""
                 elif status == 429:
@@ -685,7 +577,7 @@ class VRChatVision:
 
         if not self.api_key or self.provider in ("local", "gemini"):
             # local: never call a cloud model; gemini chosen but no key: don't silently use Groq
-            return self._analyze_local_opencv(img)
+            return {"scene": "", "source": "none"}
 
         from groq import Groq
         client = Groq(api_key=self.api_key)
@@ -720,16 +612,16 @@ class VRChatVision:
 
     async def look(self, question: str | None = None, background: bool = False) -> dict:
         """
-        Captures Luna's VRChat window and analyzes what she sees.
-        Uses fast local YOLOv8-nano (<20 ms, 0 tokens) immediately if cloud vision is on cooldown.
+        Captures Luna's VRChat window and asks a cloud model what she sees.
+        Returns {"scene", "source"}; scene is "" when there is no new description (cloud on cooldown,
+        failed, or switched off), and the caller then keeps what she saw last.
         background=True (idle refresh, not someone asking): reuses the last description instead of a
         cloud call when the view hasn't changed (SceneChangeGate). The result then has "cached": True.
         """
         img = await asyncio.to_thread(capture_luna_vrchat_frame)
         if img is None:
-            return {"scene": "", "steer": "look_around", "wall": False, "source": "none"}
+            return {"scene": "", "source": "none"}
 
-        wall = await asyncio.to_thread(is_facing_blank_wall, img)
         cloud_ready = time.time() >= self._cloud_cooldown_until
         sig = None
         if self.change_gate is not None and cloud_ready:
@@ -738,14 +630,10 @@ class VRChatVision:
                 self.cloud_skipped += 1
                 if self.cloud_skipped % 20 == 0:
                     log.info("vision: %d cloud looks, %d skipped (view unchanged)", self.cloud_calls, self.cloud_skipped)
-                steer = "turn_right" if wall and self.last_steer in ("wander_step", "curious_approach", "walk_forward") \
-                    else self.last_steer
-                return {"scene": self.last_scene, "steer": steer, "wall": wall,
-                        "source": self.last_source, "cached": True}
+                return {"scene": self.last_scene, "source": self.last_source, "cached": True}
 
-        if not cloud_ready:
-            res = await asyncio.to_thread(self._analyze_local_opencv, img)
-        else:
+        res = {"scene": "", "source": "none"}
+        if cloud_ready:
             try:
                 self.cloud_calls += 1
                 res = await asyncio.to_thread(self._call_vision_sync, img, question)
@@ -756,24 +644,17 @@ class VRChatVision:
                 if "429" in err_s or "rate_limit" in err_s or "RESOURCE_EXHAUSTED" in err_s:
                     cooldown = 900.0 if ("TPD" in err_s or "tokens per day" in err_s) else 35.0
                     self._cloud_cooldown_until = time.time() + cooldown
-                    print("[eyes] Cloud vision quota reached — switched to Local YOLOv8 Eyes (0ms lag)!")
+                    print(f"[eyes] Cloud vision quota reached: no new scene descriptions for {cooldown:.0f} s "
+                          f"(she still sees and follows people)")
                 else:
                     print(f"[vision] {self._redact(str(e))[:200]}")
-                res = await asyncio.to_thread(self._analyze_local_opencv, img)
-
-        steer = res.get("steer", "look_around")
-        if wall and steer in ("wander_step", "curious_approach", "walk_forward"):
-            steer = "turn_right"
-        if steer not in ("turn_left", "turn_right", "curious_approach", "step_back", "wander_step", "look_around", "stay", "happy_hop"):
-            steer = "look_around"
 
         scene = res.get("scene", "")
         if scene:
             self.last_scene = scene
-            self.last_steer = steer
             self.last_seen_ts = time.time()
-            self.last_source = res.get("source", "local")
-        return {"scene": scene, "steer": steer, "wall": wall, "source": res.get("source", "local")}
+            self.last_source = res.get("source", "cloud")
+        return {"scene": scene, "source": res.get("source", "none")}
 
 
 _OCR_ENGINE = None

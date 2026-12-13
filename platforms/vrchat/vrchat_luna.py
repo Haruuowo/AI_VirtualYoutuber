@@ -1409,7 +1409,7 @@ class LunaInVRChat:
             chosen_action = (action or self.ai.last_action or VRChatOSC.gesture_for_emotion(first[1])
                              or VRChatOSC.pick_reaction_for_reply(first[0]))
             # Talking never triggers walking/turning away unless someone explicitly asked for it
-            # (e.g. a vision "turn_left" steer or autonomous wander attached to a line)
+            # (e.g. an autonomous wander attached to a line)
             if not allow_roam_action and chosen_action in self._ROAM_ONLY_ACTIONS:
                 chosen_action = VRChatOSC.gesture_for_emotion(first[1]) or "stare_smug"
             self.world.record_action(chosen_action)
@@ -1805,14 +1805,12 @@ class LunaInVRChat:
         # Cloud vision only blocks the reply when you explicitly ask a visual question
         # ("what do you see?", "look at my avatar"). Otherwise she uses the scene that
         # vision_refresh_loop() keeps fresh in the background.
-        vision_steer = None
         if self.vision and is_visual_question(text):
             self.osc.typing(True)
             obs = await self.vision.look(question=text)
             if obs["scene"]:
-                self.world.set_visual_scene(obs["scene"], obs.get("source", "local"))
-                print(f"[eyes] {obs['scene']} (steer -> {obs['steer']})")
-            vision_steer = obs["steer"]
+                self.world.set_visual_scene(obs["scene"], obs.get("source", "cloud"))
+                print(f"[eyes] {obs['scene']}")
         t["vision"] = time.time()
 
         # A running (or just requested) mini-game adds a short note so she keeps score and her secret straight
@@ -1824,7 +1822,7 @@ class LunaInVRChat:
         await self._generate_and_speak(
             f"{text}\n{note}" if note else text,
             user,
-            action=requested_action or vision_steer,
+            action=requested_action,
             tag="luna",
             allow_roam_action=bool(requested_action),
             timing=t,
@@ -2164,20 +2162,19 @@ class LunaInVRChat:
                 tag="luna (autonomous)", make=self._make_autonomous_prompt,
             ))
 
-    async def _look_and_store(self, background: bool = True) -> str | None:
-        """Takes a fresh look through her eyes; returns the vision steer (or None if vision is off).
+    async def _look_and_store(self, background: bool = True) -> None:
+        """Takes a fresh look through her eyes and remembers the description (if there is a new one).
         background=False forces a real look (new world, just logged in) even if the view seems unchanged."""
         if not self.vision:
-            return None
+            return
         obs = await self.vision.look(background=background)  # idle look: may reuse the last view if unchanged
         if obs["scene"]:
-            self.world.set_visual_scene(obs["scene"], obs.get("source", "local"))
+            self.world.set_visual_scene(obs["scene"], obs.get("source", "cloud"))
             if not obs.get("cached"):
-                print(f"[eyes] {obs['scene']} (steer -> {obs['steer']})")
-        return obs["steer"]
+                print(f"[eyes] {obs['scene']}")
 
     async def _make_autonomous_prompt(self) -> tuple[str | None, str | None]:
-        vision_steer = await self._look_and_store()
+        await self._look_and_store()
         scene = self.world.fresh_scene()
         others = self.world.other_players()
         if scene and random.random() < 0.6:
@@ -2191,7 +2188,7 @@ class LunaInVRChat:
                       f"remark or an opinion, not a question. Don't claim to know anything about them you weren't told.]")
         else:
             prompt = f"[System: {random.choice(AUTONOMOUS_THOUGHT_PROMPTS)}]"
-        return prompt, vision_steer
+        return prompt, None
 
     def _sight_clause(self) -> str:
         """'and mention X' only when she has a fresh real description; otherwise no visual claim at all."""
@@ -2538,11 +2535,11 @@ class LunaInVRChat:
         eyes_desc = "OFF"
         if self.vision:
             if self.vision.provider == "local":
-                cloud_v = "local only (VISION_PROVIDER=local)"
+                cloud_v = "no scene descriptions (VISION_PROVIDER=local)"
             elif self.vision.gemini_key:
                 cloud_v = f"Gemini {self.vision.gemini_model}"
             elif self.vision.provider == "gemini":
-                cloud_v = "local only (VISION_PROVIDER=gemini but no GEMINI_API_KEY)"
+                cloud_v = "no scene descriptions (VISION_PROVIDER=gemini but no GEMINI_API_KEY)"
             else:
                 cloud_v = f"Groq {self.vision.model}"
             eyes_desc = f"ON ({cloud_v} + YOLOv8-nano avatar tracking)"

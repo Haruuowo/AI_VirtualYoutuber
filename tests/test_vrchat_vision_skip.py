@@ -39,7 +39,7 @@ vision.is_facing_blank_wall = lambda img: False
 
 def fake_cloud(self, img, question=None):
     calls.append(question)
-    return {"scene": f"view #{len(calls)}", "steer": "wander_step", "source": "cloud"}
+    return {"scene": f"view #{len(calls)}", "source": "cloud"}
 
 
 _real_call_vision_sync = VRChatVision._call_vision_sync
@@ -62,7 +62,7 @@ async def scenario():
 
 r1, r2, r3, r4, r5 = asyncio.run(scenario())
 assert r1["scene"] == "view #1" and not r1.get("cached")
-assert r2 == {"scene": "view #1", "steer": "wander_step", "wall": False, "source": "cloud", "cached": True}, r2
+assert r2 == {"scene": "view #1", "source": "cloud", "cached": True}, r2
 assert r3["scene"] == "view #2" and r4["scene"] == "view #3" and r5["scene"] == "view #4"
 assert calls == [None, "what do you see?", None, None] and eyes.cloud_calls == 4 and eyes.cloud_skipped == 1
 print("look() skip / on-demand OK")
@@ -73,13 +73,14 @@ def broken_cloud(self, img, question=None):
 
 
 VRChatVision._call_vision_sync = broken_cloud
-VRChatVision._analyze_local_opencv = lambda self, img: {"scene": "", "steer": "look_around", "source": "local"}
 eyes2 = VRChatVision()
-eyes2.last_scene, eyes2.last_steer, eyes2.last_source = "old view", "stay", "cloud"
+eyes2.last_scene, eyes2.last_source = "old view", "cloud"
 frames.append(room)
-asyncio.run(eyes2.look(background=True))
+failed = asyncio.run(eyes2.look(background=True))
 asyncio.run(eyes2.look(background=True))
 assert eyes2.cloud_calls == 2 and eyes2.cloud_skipped == 0, (eyes2.cloud_calls, eyes2.cloud_skipped)
+assert failed == {"scene": "", "source": "none"}, "no cloud answer: nothing new, nothing invented"
+assert eyes2.last_scene == "old view" and eyes2.last_source == "cloud", "what she saw last is kept"
 print("failed call not marked OK")
 
 # 4. Flag off -> no gate, every background look is real
