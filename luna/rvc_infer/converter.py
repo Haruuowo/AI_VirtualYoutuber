@@ -19,6 +19,32 @@ from luna.rvc_infer.models import SynthesizerTrnMs768NSFsid
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RVC_DIR = os.path.join(BASE_DIR, "models", "rvc")
 CONTENTVEC_ONNX = os.path.join(RVC_DIR, "vec-768-layer-12.onnx")
+
+
+def _cpu_contentvec():
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = max(4, (os.cpu_count() or 8) // 2)
+    opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    return ort.InferenceSession(CONTENTVEC_ONNX, sess_options=opts, providers=["CPUExecutionProvider"])
+
+
+def embed_with_cpu_fallback(sess, ort_in, cpu_box: list, make_cpu=_cpu_contentvec, say=print):
+    """
+    ContentVec features for one sentence. On the GPU the model has a small memory cap (the card is
+    shared with two VRChats and YOLO: RVC_CONTENTVEC_GPU_MB), and a long sentence asks for more:
+    "Conv_76 ... Available memory of 1466112 is smaller than requested bytes of 44990464". That
+    used to cost her voice for the sentence. Now that one sentence runs on the CPU instead.
+    `cpu_box` is a one-item list holding the CPU session once it exists.
+    """
+    try:
+        return sess.run(["embed"], {"source": ort_in})[0]
+    except Exception as e:
+        if sess.get_providers()[0] == "CPUExecutionProvider":
+            raise  # already on the CPU: a real error, not a full graphics card
+        if cpu_box[0] is None:
+            cpu_box[0] = make_cpu()
+        say(f"[Voice] long sentence: ContentVec ran on the CPU for this one ({str(e).strip()[:70]})")
+        return cpu_box[0].run(["embed"], {"source": ort_in})[0]
 GURA_PTH = os.path.join(RVC_DIR, "gura", "GuraTalkV2.pth")
 BAELZ_PTH = os.path.join(RVC_DIR, "baelz", "baetalk_e215_s6235.pth")
 HENYA_PTH = os.path.join(RVC_DIR, "henya", "henya.pth")
@@ -117,6 +143,7 @@ class RVCv2Converter:
         else:
             providers = ["CPUExecutionProvider"]
         self.hubert_sess = ort.InferenceSession(CONTENTVEC_ONNX, sess_options=sess_opts, providers=providers)
+        self._hubert_cpu = [None]  # CPU copy, made the first time the GPU one runs out of memory
 
         # 2. Load RVC v2 Generator (GuraTalkV2.pth)
         ckpt = torch.load(model_path, map_location="cpu", weights_only=False)
@@ -288,7 +315,7 @@ class RVCv2Converter:
 
         # 3. Extract 768-D ContentVec features via ONNX
         ort_in = audio_pad.reshape(1, 1, -1)
-        feats_np = self.hubert_sess.run(["embed"], {"source": ort_in})[0]
+        feats_np = embed_with_cpu_fallback(self.hubert_sess, ort_in, self._hubert_cpu, _cpu_contentvec)
         feats = torch.from_numpy(feats_np).to(self.device).float()
         feats0 = feats.clone()
 
