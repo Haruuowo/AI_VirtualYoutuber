@@ -290,4 +290,17 @@ agent.world.player_left("Mika")
 assert agent._only_kai_here()
 os.environ.pop("VRCHAT_MAIN_USER")
 print("Kai heard once OK")
+
+# 13. A friend talking over her is not her echo: overlapping her speech is no longer enough
+hers = [{"that", "horizon", "line", "where", "the", "blue", "meets", "the", "white", "is", "just", "perfect"},
+        {"i", "would", "knock", "that", "building", "down"}]
+garbled = {"the", "horizon", "line", "were", "blue", "meets", "white", "perfect"}      # her own voice, mangled
+friend = {"hey", "does", "anyone", "want", "to", "play", "mini", "golf", "after", "this"}
+assert eg.echo_like(garbled, hers) and not eg.echo_like(friend, hers)
+assert eg.echo_like({"yeah", "okay"}, hers) and eg.echo_like(friend, None) and eg.echo_like(None, hers), "can't tell"
+assert eg.verdict(T + 10.5, T + 13.0, nobody, luna_talking, False, garbled, [], own_said=hers) == "self"
+assert eg.verdict(T + 10.5, T + 13.0, nobody, luna_talking, False, friend, [], own_said=hers) == "ok"
+assert eg.verdict(T + 10.5, T + 13.0, nobody, luna_talking, False, friend, []) == "self", "no sentences known: as before"
+assert eg.verdict(T + 10.5, T + 13.0, kai_talking, luna_talking, False, friend, [], own_said=hers) == "ok"
+print("friends over her voice OK")
 print("\nALL WORLD-EARS / VARIETY CHECKS PASSED")

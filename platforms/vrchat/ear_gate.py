@@ -215,6 +215,27 @@ def same_sentence(words: set[str], other: set[str]) -> bool:
     return len(small & big) / len(small) >= MIC_DUP_OVERLAP
 
 
+ECHO_WORD_SHARE = 0.34   # this share of a line's meaningful words are hers -> it can be her echo
+_FILLER = _DANGLING | frozenset("i you he she it we they me him her them this that these those what who how why "
+                                "do does did yes no oh okay ok yeah well like there here be been".split())
+
+
+def echo_like(words: set[str] | None, own_said: list[set[str]] | None) -> bool:
+    """
+    Could this line be her own speech coming back (even garbled by speech-to-text)?
+    True when a third of its meaningful words are in what she just said, or when there is too
+    little to judge. A friend talking over her about something else shares almost none: before
+    this, 27 such lines in three sessions were thrown away as "her echo" just for overlapping her.
+    """
+    if not words or not own_said:
+        return True
+    mine = set().union(*own_said) - _FILLER
+    theirs = words - _FILLER
+    if len(theirs) < 3:
+        return True
+    return len(theirs & mine) / len(theirs) >= ECHO_WORD_SHARE
+
+
 def is_kai(start: float, end: float, *logs: ActivityLog | None) -> bool:
     """Kai was speaking for this span, going by any of the logs (his avatar's Voice, his microphone)."""
     return any(lg is not None and lg.coverage_lagged(start, end) >= KAI_COVERAGE for lg in logs)
@@ -222,11 +243,13 @@ def is_kai(start: float, end: float, *logs: ActivityLog | None) -> bool:
 
 def verdict(start: float, end: float, kai: ActivityLog, own: ActivityLog, called_luna: bool,
             words: set[str] | None = None, mic_heard: list[tuple[float, set[str]]] | None = None,
-            *, kai_mic: ActivityLog | None = None, only_kai_here: bool = False) -> str:
+            *, kai_mic: ActivityLog | None = None, only_kai_here: bool = False,
+            own_said: list[set[str]] | None = None) -> str:
     """
     'ok'   answer it (another player talking to her)
     'kai'  Kai's avatar was the one making sound (his voice comes in by microphone instead)
-    'self' it overlapped her own speech: her echo
+    'self' it overlapped her own speech AND sounds like what she said (own_said: her recent
+           sentences as word sets; without them, overlapping alone decides, as before)
     'dup'  the microphone already heard this same sentence
     kai_mic: when Kai's microphone heard a sentence. only_kai_here: he is the only other player.
     """
@@ -234,7 +257,7 @@ def verdict(start: float, end: float, kai: ActivityLog, own: ActivityLog, called
         return "ok"
     if only_kai_here or is_kai(start, end, kai, kai_mic):
         return "kai"
-    if not called_luna and own.coverage(start, end) >= SELF_COVERAGE:
+    if not called_luna and own.coverage(start, end) >= SELF_COVERAGE and echo_like(words, own_said):
         return "self"
     if words and mic_heard and heard_already(words, end, mic_heard):
         return "dup"

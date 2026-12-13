@@ -1255,7 +1255,8 @@ class LunaInVRChat:
                             why = ear_gate.verdict(t_spoke_start, t_spoke_end, self._kai_voice_log,
                                                    self._self_voice_log, called_luna,
                                                    _word_set(text), list(self._mic_heard),
-                                                   kai_mic=self._kai_mic_log, only_kai_here=only_kai)
+                                                   kai_mic=self._kai_mic_log, only_kai_here=only_kai,
+                                                   own_said=[s for s, _ in self._recent_self[-4:]])
                             if why != "ok":
                                 log.info("[world-ears] ignored (%s): %s", why, text[:60])
                                 continue

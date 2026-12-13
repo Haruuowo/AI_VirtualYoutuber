@@ -125,11 +125,45 @@ class PersistentMemory:
 
     # Lasting personal facts only (bare "i'm"/"i am" saved junk like "i'm tired")
     _FACT_PATTERNS = re.compile(
-        r"\b(my name is|call me|i love|i hate|i like|i really like|i play|i main|my favou?rite|"
-        r"remember that|don't forget|i'm studying|i am studying|i work on|i work as|i'm from|i am from|"
+        r"\b(my name is|call me|i love|i hate|i like|i really like|i play|i main|my favou?rite [\w ]{1,30} is|"
+        r"remember that|don't forget (that|my|i)|i'm studying|i am studying|i work on|i work as|i'm from|i am from|"
         r"this is my friend|my birthday is|i'm learning|i am learning)\b",
         re.IGNORECASE,
     )
+    # Not facts: questions ("what's my favorite number?"), requests ("guess my..."), and likes that only
+    # mean something in the moment ("i love this place"). These used to fill her memory with junk.
+    _QUESTION_START = re.compile(
+        r"^(okay,?\s+|so,?\s+|hey,?\s+|luna,?\s+)*(what|who|whom|whose|why|how|where|when|which|do|does|did|can|"
+        r"could|would|should|is|are|am|was|were|will|have|has|guess|tell me|say|name)\b", re.IGNORECASE)
+    _VAGUE_LIKE = re.compile(
+        r"\bi (really )?(love|like|hate) (this|that|it|you|these|those|here|him|her|them|when)\b", re.IGNORECASE)
+
+    @classmethod
+    def worth_remembering(cls, message: str) -> bool:
+        """A lasting personal fact someone stated about themselves (or an explicit 'remember that ...')."""
+        clean = (message or "").strip()
+        if len(clean) < 5 or len(clean) > 180 or cls._PII_PATTERNS.search(clean):
+            return False
+        if re.search(r"\bremember that\b", clean, re.IGNORECASE):
+            return True
+        if clean.endswith("?") or cls._QUESTION_START.match(clean) or cls._VAGUE_LIKE.search(clean):
+            return False
+        return bool(cls._FACT_PATTERNS.search(clean))
+
+    def prune_junk(self) -> list[str]:
+        """Removes saved 'facts' that today's rules would not have saved. Friends are never touched.
+        Returns what was removed (the caller makes the backup)."""
+        removed, kept = [], []
+        for f in self.facts:
+            m = re.match(r"^[^:]{1,40}: (.+)$", f.get("fact", ""), re.DOTALL)
+            if not f.get("friend") and m and not self.worth_remembering(m.group(1)):
+                removed.append(f["fact"])
+            else:
+                kept.append(f)
+        if removed:
+            self.facts = kept
+            self._save()
+        return removed
     # Never write personal identifying info to disk (phone numbers, emails, addresses, socials, passwords)
     _PII_PATTERNS = re.compile(
         r"(\b\d{3}[\s.-]?\d{3,4}[\s.-]?\d{4}\b|[\w.+-]+@[\w-]+\.[\w.]+|\b(i live at|my address|"
@@ -148,6 +182,7 @@ class PersistentMemory:
         self.path = path
         self.facts: list[dict] = []
         self._load()
+        self.prune_junk()   # drops questions / passing remarks an older brain saved as "facts"
 
     def _load(self):
         if self.path.exists():
@@ -196,11 +231,7 @@ class PersistentMemory:
         if str(user).strip().lower().startswith(("someone nearby", "other player", "nearby player")):
             return  # can't attribute a fact to an unidentified speaker
         clean = message.strip()
-        if len(clean) < 5 or len(clean) > 180:
-            return
-        if self._PII_PATTERNS.search(clean):
-            return
-        if self._FACT_PATTERNS.search(clean):
+        if self.worth_remembering(clean):
             entry = f"{user}: {clean}"
             if not any(f.get("fact", "").lower() == entry.lower() for f in self.facts):
                 self.facts.append({"user": user, "fact": entry, "ts": int(time.time())})

@@ -45,6 +45,7 @@ data/luna_motion.json
 data/luna_motion.tmp
 data/luna_last_launch.json
 data/luna_trends.json
+data/long_term_memory.backup.json
 data/logs/
 
 # Native build artifacts (OpenVR driver)
