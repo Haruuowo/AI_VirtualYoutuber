@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 from luna.filter import filter_response
 from luna.dataset_retriever import SassyDatasetRetriever, PersistentMemory
 from luna.variety import VarietyTracker
-from luna import endings
+from luna import endings, web_feed
 
 load_dotenv()
 
@@ -199,6 +199,8 @@ class AIHandler:
         ]
         self.variety = VarietyTracker()  # names the openers / jokes she has worn out (luna/variety.py)
         self.endings = endings.EndingGuard()  # no question handed back at the end (luna/endings.py)
+        # This week's memes and topics, and quick lookups, through Groq's web search (luna/web_feed.py)
+        self.web = web_feed.WebFeed() if web_feed.enabled() and self.provider != 'ollama' else None
         # One vibe per session (a new random mood every message made her personality jump around)
         self.session_mood = random.choice(self.moods)
 
@@ -356,6 +358,10 @@ class AIHandler:
         mem_block = self.long_term_memory.get_context_block(query)
         if mem_block:
             prompt += f"\n{mem_block}"
+        web = getattr(self, "web", None)
+        web_block = web.prompt_block(query) if web is not None else ""
+        if web_block:
+            prompt += f"\n{web_block}"
         style_block = self.retriever.format_prompt_block(query)
         if style_block:
             prompt += f"\n\n{style_block}"
@@ -400,6 +406,10 @@ class AIHandler:
                 speaker_tag = f"{username} (another VRChat player, not Kai: be on their side, no roasting, {platform})"
             self.memory.append({"role": "user", "content": f"{speaker_tag}: {message}"})
             messages = self._build_messages(full_system)
+            web = getattr(self, "web", None)
+            found = web.lookup(query_str) if web is not None else None   # only for "did you hear..." lines
+            if found:
+                context = f"{context}\n{found}" if context else found
         if context and messages and messages[-1].get("role") == "user":
             messages[-1] = {**messages[-1], "content": f"{context}\n{messages[-1]['content']}"}
         return messages
