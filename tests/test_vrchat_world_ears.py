@@ -44,6 +44,15 @@ for mode in ("all", "off"):
     v = Vol(1.0, 0)
     assert pa.keep_quiet(v, mode) and v.mute == 1 and not pa.keep_quiet(v, mode)
 assert 0.25 <= pa.QUIET_GAIN * pa.QUIET_VOLUME <= 1.0 and pa.QUIET_VOLUME <= 0.02
+assert pa.QUIET_VOLUME <= 0.002, "1% was still audible: Kai heard his own voice back"
+v = Vol(0.01, 0)   # left at the old 1% by an older brain
+assert pa.keep_quiet(v, "vrchat") and v.level == pa.QUIET_VOLUME
+v = Vol(pa.QUIET_VOLUME * 1.2, 0)
+assert not pa.keep_quiet(v, "vrchat"), "close enough: don't fight the mixer over rounding"
+for raw, want in (("0.003", 0.003), ("5", 0.02), ("0", 0.0002), ("junk", 0.001), ("0.00001", 0.0002)):
+    os.environ["VRCHAT_QUIET_VOLUME"] = raw
+    assert pa._quiet_volume() == want, raw
+os.environ.pop("VRCHAT_QUIET_VOLUME")
 print("quiet-not-muted OK")
 
 # 4. Only ever Luna's VRChat (--profile=1)

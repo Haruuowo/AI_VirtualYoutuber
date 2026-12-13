@@ -3,8 +3,9 @@ Hear ONE program instead of the whole PC (Windows "process loopback", Windows 10
 
 Luna's world-ears used to record the default output device, so she also heard Discord calls, videos
 and music and answered them. This captures only what Luna's own VRChat (--profile=1) plays: the
-players around her avatar, nothing else on the PC. It works even while that VRChat is muted in the
-Volume Mixer or not, because the tap sits before the session volume.
+players around her avatar, nothing else on the PC. The tap sits AFTER the Volume Mixer slider, so a
+muted program records as silence: her VRChat is turned down to 0.1% instead (inaudible to you) and
+the recording is turned back up. VRCHAT_QUIET_VOLUME=0.001 sets that level (0.0002 to 0.02).
 
 Switch (read in vrchat_luna.py): VRCHAT_WORLD_EARS=vrchat (default) | all (old: everything the PC
 plays) | off (no world-ears at all).
@@ -21,9 +22,21 @@ from typing import Callable, Iterator
 
 RATE = 48000
 CHANNELS = 2
-# A MUTED program records as pure silence, so Luna's VRChat is turned down to 1% instead (you can't
-# hear it), and the recording is turned back up by the same amount.
-QUIET_VOLUME = 0.01
+
+
+def _quiet_volume() -> float:
+    try:
+        v = float(os.getenv("VRCHAT_QUIET_VOLUME", "") or 0.001)
+    except ValueError:
+        v = 0.001
+    return min(0.02, max(0.0002, v))
+
+
+# A MUTED program records as pure silence, so Luna's VRChat is turned almost all the way down
+# instead, and the recording is turned back up by the same amount. It was 1%, but Kai could still
+# hear his own voice coming back from her VRChat; 0.1% is 20 dB quieter. The capture is 32-bit
+# float, so nothing is lost by turning it up again.
+QUIET_VOLUME = _quiet_volume()
 # Not the full 100x: VRChat voices are loud, and at 100x a nearby player clipped badly
 QUIET_GAIN = 0.5 / QUIET_VOLUME
 CHUNK_S = 0.04  # one chunk every 40 ms, silence included
@@ -53,11 +66,11 @@ def silence_fill(got_bytes: int, idle_ticks: int, rate: int = RATE, channels: in
 def keep_quiet(volume, mode: str | None = None) -> bool:
     """
     Keeps one Volume Mixer entry (pycaw SimpleAudioVolume of Luna's VRChat) inaudible to the user.
-    'vrchat' ears: 1% and un-muted, so it can still be recorded. Otherwise: muted, as before.
+    'vrchat' ears: QUIET_VOLUME and un-muted, so it can still be recorded. Otherwise: muted, as before.
     Returns True if it had to change something.
     """
     if (mode or world_ears_mode()) == "vrchat":
-        if volume.GetMute() or abs(volume.GetMasterVolume() - QUIET_VOLUME) > 0.004:
+        if volume.GetMute() or abs(volume.GetMasterVolume() - QUIET_VOLUME) > 0.4 * QUIET_VOLUME:
             volume.SetMasterVolume(QUIET_VOLUME, None)
             volume.SetMute(0, None)
             return True

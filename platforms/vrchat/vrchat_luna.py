@@ -364,7 +364,7 @@ def _mute_luna_vrchat_process(muted_pids: set[int]) -> list[int]:
                 if vol is None:
                     continue
                 from platforms.vrchat.process_audio import keep_quiet
-                if keep_quiet(vol):  # muted, or at 1% when her ears record this VRChat on its own
+                if keep_quiet(vol):  # muted, or almost silent when her ears record this VRChat on its own
                     newly_muted.append(pid)
                 muted_pids.add(pid)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -2507,7 +2507,7 @@ class LunaInVRChat:
             newly = await asyncio.to_thread(_mute_luna_vrchat_process, self._muted_luna_pids)
             for pid in newly:
                 print(f"[audio] Auto-muted Luna's VRChat window (PID {pid}, --profile=1) in Windows Volume Mixer")
-            await asyncio.sleep(4.0)
+            await asyncio.sleep(2.0)  # a new audio session starts at full volume: catch it quickly
 
     async def run(self):
         self.loop = asyncio.get_running_loop()
