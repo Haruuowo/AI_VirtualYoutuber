@@ -61,9 +61,12 @@ class VarietyTracker:
         self.lines: deque[str] = deque(maxlen=4)   # her last few lines, word for word
         self.sentences: deque[str] = deque(maxlen=30)  # her recent sentences, letters only
         self.max_items = max_items
+        self.ended_question = False                # her last line ended in a question
 
     def note(self, reply: str):
         words = _words(reply or "")
+        if words:
+            self.ended_question = (reply or "").strip().rstrip("\"')] ").endswith("?")
         if len(words) >= 2:
             self.recent.append(words)
             line = " ".join(_TAG_RE.sub(" ", reply).split())
@@ -120,4 +123,6 @@ class VarietyTracker:
             # Same trigger twice (two boops) = same line twice, unless she's shown what she already said
             parts.append("you already said these, so say something clearly different: "
                          + " / ".join(f'"{ln}"' for ln in self.lines))
+        if self.ended_question:
+            parts.append("your last reply ended with a question, so end this one on a statement")
         return "[KEEP IT FRESH: " + "; ".join(parts) + ".]" if parts else ""

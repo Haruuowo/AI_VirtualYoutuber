@@ -484,8 +484,8 @@ def ensure_luna_vrchat_window(use_vr: bool = True) -> bool:
 # Idle thoughts that never require knowing what she sees (no forced visual details = no invented ones)
 AUTONOMOUS_THOUGHT_PROMPTS = [
     "Things went quiet. Share a short spontaneous thought or a playful opinion, in character.",
-    "Ask Kai a quick, fun question about himself, his day, or what you two should do next.",
-    "Bring up something from your long-term memory (only if there is one) and ask a friendly question about it.",
+    "Announce a strong, slightly ridiculous opinion about anything, stated as plain fact.",
+    "Bring up something from your long-term memory (only if there is one) and give your verdict on it.",
     "Make a short playful remark about being an AI hanging out in VRChat, without describing the room.",
 ]
 
@@ -2172,12 +2172,12 @@ class LunaInVRChat:
         if scene and random.random() < 0.6:
             prompt = (
                 f"[System: Things went quiet. You can see: \"{scene[0]}\". Make one short natural comment "
-                f"about something in that description, or ask a quick question. Don't add details it doesn't mention.]"
+                f"about something in that description: your opinion of it, not a question. Don't add details it doesn't mention.]"
             )
         elif others and random.random() < 0.45:
             someone = random.choice(others)
-            prompt = (f"[System: Things went quiet. {someone} is in the room. Say something casual to them or "
-                      f"ask them a quick question. Don't claim to know anything about them you weren't told.]")
+            prompt = (f"[System: Things went quiet. {someone} is in the room. Say one casual line to them: a "
+                      f"remark or an opinion, not a question. Don't claim to know anything about them you weren't told.]")
         else:
             prompt = f"[System: {random.choice(AUTONOMOUS_THOUGHT_PROMPTS)}]"
         return prompt, vision_steer

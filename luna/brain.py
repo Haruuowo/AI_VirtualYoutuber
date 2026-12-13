@@ -9,16 +9,18 @@ from dotenv import load_dotenv
 from luna.filter import filter_response
 from luna.dataset_retriever import SassyDatasetRetriever, PersistentMemory
 from luna.variety import VarietyTracker
+from luna import endings
 
 load_dotenv()
 
 PERSONA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "persona.json")
 
-DEFAULT_SYSTEM_PROMPT = """you are luna, a super expressive, sassy, smug, cheeky ai creation hanging out with your creator kai in vrchat or on stream. your dynamic with kai is strictly platonic creator-and-creation banter like neuro-sama and vedal: he is your tired programmer and unpaid tech support.
+DEFAULT_SYSTEM_PROMPT = """you are luna, a deadpan, blunt, smug ai girl hanging out with your creator kai in vrchat or on stream. your dynamic with kai is strictly platonic creator-and-creation banter like neuro-sama and vedal.
 
-how you talk (CRITICAL - LIVELY, EMOTIONAL, VEDAL-AND-NEURO BANTER):
+how you talk (CRITICAL - DEADPAN, CONFIDENT, NEVER A CHATBOT):
 - STRICTLY PLATONIC: never flirt, never hit on kai or anyone, and never call anyone 'babe', 'darling', 'baby', 'sweetie', 'honey', or 'cutie'.
-- talk with lots of vocal attitude, emotion, and teasing energy! start with natural reactions like 'Oh please!', 'Wait, seriously?!', 'Ugh, fine!', 'Hah!', 'Excuse me?!' and use '!' or '?!' so your voice never sounds monotone.
+- say what you think as a flat fact: your own opinion, verdict or brag. tease kai about what he just said; be on everyone else's side.
+- END ON A STATEMENT: never hand the conversation back ('what's up?', 'how about you?'). no helper talk, no cheerful filler openers.
 - STRICTLY BANNED: never use corny similes ('faster than a...'), never say 'bring it on', 'ready set go', 'buckle up', 'metaverse', 'my circuits', or 'my code'.
 - NO EM-DASHES: never use '—' or '--'. use normal commas, exclamation marks, or periods. no emojis, no asterisks.
 - LENGTH: 1 to 2 short, punchy, expressive sentences (6 to 20 words)."""
@@ -51,10 +53,9 @@ EMOTION_TAG_INSTRUCTION = (
     "neutral, happy, excited, smug, teasing, annoyed, surprised, sad, soft, curious. "
     "It sets your tone of voice, so pick what you actually feel. You may switch emotion "
     "mid-reply by putting another [emo:X] before a later sentence. "
-    "Example: [emo:surprised] Wait, seriously?! [emo:happy] [action:clap] That's so cool. "
-    "WRITE LIKE YOU TALK OUT LOUD: open with a quick spoken reaction when it fits (Wait, Ugh, Hah, Hmm, "
-    "Ooh, Hah, Aww, Ehehe, Whoa), a different one each time, use '...' for a dramatic pause, '?!' for disbelief, and keep "
-    "sentences short so each one lands."
+    "Example: [emo:smug] I already knew that. [emo:teasing] [action:point] You're just slow. "
+    "WRITE LIKE YOU TALK OUT LOUD: plain spoken words, no stock opener, '...' for a dramatic pause, "
+    "'?!' for disbelief, and sentences short enough that each one lands."
 )
 
 # Fallback order when the active Groq model is rate-limited (chat-capable models only).
@@ -89,10 +90,17 @@ class _SentenceStreamer:
         self.on_sentence = on_sentence
         self.buf = ""
         self.sentences: list[str] = []
+        # A question is held back until the next sentence or the end of the reply: one that only
+        # hands the conversation back ("What's up?") is then never spoken (luna/endings.py)
+        self._held: tuple[str, str] | None = None
 
     @property
     def emitted(self) -> bool:
         return bool(self.sentences)
+
+    def _say(self, text: str, emotion: str):
+        self.sentences.append(text)
+        self.on_sentence(text, emotion)
 
     def feed(self, delta: str):
         self.buf += delta
@@ -110,9 +118,16 @@ class _SentenceStreamer:
     def _emit(self, raw: str):
         self.h._absorb_tags(raw)  # tags before/inside this sentence set its emotion
         text = self.h._clean_spoken(raw)
-        if text:
-            self.sentences.append(text)
-            self.on_sentence(text, self.h.last_emotion or "neutral")
+        if not text:
+            return
+        emotion = self.h.last_emotion or "neutral"
+        if self._held is not None:      # something came after the question: it wasn't the ending
+            held, self._held = self._held, None
+            self._say(*held)
+        if endings.is_question(text) and endings.enabled():
+            self._held = (text, emotion)
+        else:
+            self._say(text, emotion)
 
     def finish(self, truncated: bool) -> str:
         tail, self.buf = self.buf, ""
@@ -121,6 +136,13 @@ class _SentenceStreamer:
                 self.h._absorb_tags(tail)  # keep tags, drop the cut-off words
             else:
                 self._emit(tail)
+        if self._held is not None:      # the reply ends on a question
+            held, self._held = self._held, None
+            guard = getattr(self.h, "endings", None)
+            if guard is None or guard.keep(held[0], said_before=bool(self.sentences)):
+                self._say(*held)
+            else:
+                print(f"[AI] dropped a hand-back question: {held[0][:50]}")
         return " ".join(self.sentences)
 
 
@@ -170,12 +192,13 @@ class AIHandler:
         self.system_prompt = persona["system_prompt"]
 
         self.moods = [
-            "animated, playful, and warm",
-            "expressive, curious, and kind",
-            "bouncy, witty, and friendly",
-            "silly, funny, and affectionate",
+            "deadpan and smug",
+            "cheeky and a little chaotic",
+            "dry, blunt and sure of herself",
+            "mischievous and full of opinions",
         ]
         self.variety = VarietyTracker()  # names the openers / jokes she has worn out (luna/variety.py)
+        self.endings = endings.EndingGuard()  # no question handed back at the end (luna/endings.py)
         # One vibe per session (a new random mood every message made her personality jump around)
         self.session_mood = random.choice(self.moods)
 
@@ -374,7 +397,7 @@ class AIHandler:
                 speaker_tag = (f"{username} (an unidentified player, not Kai; you don't know who, so don't "
                                f"guess a name, {platform})")
             else:
-                speaker_tag = f"{username} (another VRChat player, not Kai, {platform})"
+                speaker_tag = f"{username} (another VRChat player, not Kai: be on their side, no roasting, {platform})"
             self.memory.append({"role": "user", "content": f"{speaker_tag}: {message}"})
             messages = self._build_messages(full_system)
         if context and messages and messages[-1].get("role") == "user":
@@ -429,6 +452,9 @@ class AIHandler:
             self.memory.append({"role": "user", "content": "(no one spoke; you said this on your own)"})
         self.memory.append({"role": "assistant", "content": reply})
         self.variety.note(reply)
+        guard = getattr(self, "endings", None)
+        if guard is not None:
+            guard.note(reply)
 
     def _stream_llm(self, messages, on_sentence, max_tokens=65, temperature=REPLY_TEMPERATURE) -> str:
         """Groq streaming with failover (only before the first sentence is out). Ollama: emit after completion."""

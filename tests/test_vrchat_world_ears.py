@@ -94,14 +94,18 @@ for line in ("Oh please, stop.", "Hi friend!", "Nice one, friend!", "That is so 
 assert "oh please" not in old.prompt_block(), "old lines are forgotten"
 print("variety OK")
 
-# 6. Persona: kind first, no running gags, and the old mean bits are gone
+# 6. Persona: statements not questions, sass for Kai only, no running gags
 persona = json.loads((Path(__file__).resolve().parents[1] / "luna" / "persona.json").read_text(encoding="utf-8"))
 sp = persona["system_prompt"].lower()
-assert "kind first" in sp and "no running gags" in sp
+assert "end on a statement" in sp and "not a chatbot" in sp and "no running gags" in sp
+assert "sass is for kai" in sp and "never roast or belittle them" in sp, "friends still get the friendly version"
+assert "ask things" not in sp and "mix questions" not in sp, "the lines that made her end on a question"
 assert "tease kai as your tired programmer" not in sp
+assert len(persona["system_prompt"]) < 2900, "every character is paid for on every turn"
 from luna import brain  # noqa: E402
 src = Path(brain.__file__).read_text(encoding="utf-8")
 assert "roasting Kai" not in src and "self.variety.note(reply)" in src
+assert "Ooh" not in brain.EMOTION_TAG_INSTRUCTION, "a list of openers becomes the opener of every reply"
 print("persona OK")
 # 7. Ear gate: her VRChat ears skip Kai's avatar, her own echo, and what the mic already heard
 from platforms.vrchat import ear_gate as eg  # noqa: E402
