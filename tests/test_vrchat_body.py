@@ -199,8 +199,6 @@ for _k in range(300):
     _p = _vr._compute_poses(_k / 60.0)
 assert abs(_p[1] - 1.568) < 0.03, _p[1]
 assert 0.35 < _p[1] - _p[8] < 0.65, "hands keep their place relative to her head"
-_f = _vr._compute_fbt_poses(1.0)
-assert _f[8] == 0.06 and _f[15] == 0.06 and _f[1] < 0.96, "feet stay on the floor, hips lower with her"
 _os.environ.pop("VRCHAT_EYE_HEIGHT")
 assert _vt.default_eye_height() < 1.62, "PlayerHeight is a body height; eyes sit lower"
 print("standing height OK")

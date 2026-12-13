@@ -17,24 +17,24 @@ T0 = 100.0
 
 def simulate(forward=0.0, turn=0.0, seconds=4.0, start_after=0.0, stop_after=None):
     vr = VirtualVRPoseController()
-    rows, feet = [], []
+    rows, strides = [], []
     for k in range(int(seconds * 60)):
         el = k / 60.0
         on = el >= start_after and (stop_after is None or el < stop_after)
         vr.set_locomotion(forward=forward if on else 0.0, turn=turn if on else 0.0)
         vr._compute_poses(T0 + el)
         rows.append(list(vr._smooth_state))
-        feet.append(vr._compute_fbt_poses(T0 + el))
-    return np.array(rows), np.array(feet)
+        strides.append(vr._stride_phase)
+    return np.array(rows), np.array(strides)
 
 
 # 1. Walking: arms swing opposite each other and opposite the same-side foot; faster = bigger swing
 still, _ = simulate(0.0)
-walk, feet = simulate(0.8)
+walk, strides = simulate(0.8)
 slow, _ = simulate(0.3)
 w = slice(120, None)  # after she's up to speed
 lz, rz = walk[w, L_Z] - walk[w, L_Z].mean(), walk[w, R_Z] - walk[w, R_Z].mean()
-left_foot_z = feet[w, 9]  # - = forward
+left_foot_z = -np.cos(strides[w])  # where her left leg is in the walk cycle (- = forward)
 assert np.corrcoef(lz, rz)[0, 1] < -0.8, "arms swing opposite each other"
 assert np.corrcoef(lz, left_foot_z)[0, 1] < -0.5, "left hand is back while the left foot is forward"
 swing = {name: float(np.ptp(d[w, L_Z])) for name, d in (("still", still), ("slow", slow), ("walk", walk))}
@@ -101,7 +101,7 @@ for act, depth in (("crouch", 0.42), ("sit_floor", 0.72)):
     back = idle[HEAD_Y] - pose(act, at=dur + 1.2)[HEAD_Y]
     assert abs(down - depth) < 0.06 and abs(back) < 0.04, (act, down, back)
 print("crouch + sit OK")
-# 6. Full-body tracking: calibration T-pose + triggers, leg moves, packet size, driver settings
+# 6. No leg trackers: the packet is head + hands + locomotion only, and the driver is told so
 import os  # noqa: E402
 import struct  # noqa: E402
 import threading  # noqa: E402
@@ -109,59 +109,30 @@ import time  # noqa: E402
 from platforms.vrchat import vr_tracker as vt  # noqa: E402
 from platforms.vrchat.openvr_driver.install_driver import luna_driver_settings  # noqa: E402
 
+vr = VirtualVRPoseController()
+sent = []
+vr.sock = type("S", (), {"sendto": lambda self, pkt, addr: sent.append(pkt)})()
+vr._running = True
+vr.set_locomotion(forward=0.5, turn=-0.25)
+th = threading.Thread(target=vr._loop, daemon=True)
+th.start()
+deadline = time.time() + 2.0
+while not sent and time.time() < deadline:
+    time.sleep(0.005)
+vr._running = False
+th.join(1.0)
+assert sent and len(sent[0]) == 25 * 4, len(sent[0]) if sent else "nothing sent"
+pkt = struct.unpack("<25f", sent[0])
+assert abs(sum(q * q for q in pkt[3:7]) - 1.0) < 1e-3, "head rotation is a unit quaternion"
+assert pkt[22] == 0.5 and pkt[23] == -0.25, pkt[21:25]
+print("packet: 25 floats (head, hands, sticks) OK")
 
-def run_action(action, seconds):
-    vr = VirtualVRPoseController()
-    vr.fbt = True
-    for k in range(60):
-        vr._compute_poses(T0 + k / 60.0)
-    start = T0 + 1.0
-    vr.current_action, vr.action_started, vr.action_until = action, start, start + POSE_SECONDS[action]
-    out = []
-    for k in range(int(seconds * 60) + 1):
-        t = start + k / 60.0
-        vr._compute_poses(t)
-        out.append((k / 60.0, list(vr._smooth_state), vr._compute_fbt_poses(t), vr._trigger))
-    return out
-
-
-cal = run_action("calibrate", 4.5)
-pulled = [el for el, _, _, trig in cal if trig > 0.5]
-assert pulled and 1.7 < pulled[0] < 2.0 and 2.7 < pulled[-1] < 2.9, (pulled[:1], pulled[-1:])
-el, st, feet, _ = next(c for c in cal if c[0] >= 2.0)   # the moment the triggers are held
-assert abs(st[6] + 0.58) < 0.03 and abs(st[12] - 0.58) < 0.03 and abs(st[7] - st[13]) < 0.01, "T-pose, level hands"
-assert max(abs(st[3]), abs(st[4]), abs(st[5])) < 1.0, "head straight"
-assert feet[7:10] == [-0.10, 0.06, 0.0] and feet[14:17] == [0.10, 0.06, 0.0] and feet[0] == 0.0, feet[:17]
-assert cal[-1][3] == 0.0, "triggers released afterwards"
-print("FBT calibration pose + triggers OK")
-
-kick = max(run_action("kick", 1.0), key=lambda c: c[2][15])
-assert kick[2][15] > 0.30 and kick[2][16] < -0.30, "right foot up and forward"
-assert max(c[2][15] for c in run_action("stomp", 1.5)) > 0.18
-for act in ("kick", "stomp", "tap_foot"):
-    assert act in VALID_ACTIONS and act in POSE_SECONDS
-print("leg moves OK")
-
-for fbt, n in ((False, 46), (True, 48)):
-    vr = VirtualVRPoseController()
-    vr.fbt = fbt
-    sent = []
-    vr.sock = type("S", (), {"sendto": lambda self, pkt, addr: sent.append(pkt)})()
-    vr._running = True
-    th = threading.Thread(target=vr._loop, daemon=True)
-    th.start()
-    deadline = time.time() + 2.0
-    while not sent and time.time() < deadline:
-        time.sleep(0.005)
-    vr._running = False
-    th.join(1.0)
-    assert sent and len(sent[0]) == n * 4 and len(struct.unpack(f"<{n}f", sent[0])) == n, (fbt, len(sent[0]))
-print("packet: 46 floats normally, 48 with FBT OK")
-
-os.environ["VRCHAT_FBT"] = "true"
-assert vt.fbt_enabled() and luna_driver_settings()["enableFBT"] is True
-os.environ.pop("VRCHAT_FBT")
+for act in ("kick", "stomp", "tap_foot", "calibrate"):
+    assert act not in VALID_ACTIONS and act not in POSE_SECONDS, act
+assert not hasattr(vt, "fbt_enabled")
+os.environ["VRCHAT_FBT"] = "true"          # an old .env line changes nothing now
 cfg = luna_driver_settings()
+os.environ.pop("VRCHAT_FBT")
 assert cfg["enableFBT"] is False and 1.2 < cfg["eyeHeight"] < 1.8, cfg
 print("driver settings OK", cfg)
 print("\nALL WALK/BODY CHECKS PASSED")

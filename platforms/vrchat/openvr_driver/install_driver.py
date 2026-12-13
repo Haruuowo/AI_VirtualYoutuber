@@ -16,13 +16,14 @@ DLL_SRC = HERE / "driver_luna.dll"
 
 
 def luna_driver_settings() -> dict:
-    """What driver_luna reads at SteamVR start: her idle eye height and whether to spawn FBT trackers."""
+    """What driver_luna reads at SteamVR start: her idle eye height.
+    enableFBT is always written as false: Luna no longer drives waist/feet trackers, and a leftover
+    "true" from an older install would spawn trackers that never move."""
     try:
-        from platforms.vrchat.vr_tracker import default_eye_height, fbt_enabled
-        return {"eyeHeight": float(default_eye_height()), "enableFBT": bool(fbt_enabled())}
+        from platforms.vrchat.vr_tracker import default_eye_height
+        return {"eyeHeight": float(default_eye_height()), "enableFBT": False}
     except Exception:
-        return {"eyeHeight": 1.57,
-                "enableFBT": os.getenv("VRCHAT_FBT", "false").lower() in ("1", "true", "yes")}
+        return {"eyeHeight": 1.57, "enableFBT": False}
 
 
 def ensure_steamvr_chaperone():

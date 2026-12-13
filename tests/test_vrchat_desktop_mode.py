@@ -40,7 +40,7 @@ def make_osc(use_vr=False):
     osc.approach_hook = None
     osc._move_lock = asyncio.Lock()
     osc._drive_target, osc._drive_target_ts, osc._drive_task, osc.drive_state = (0.0, 0.0), 0.0, None, (0.0, 0.0)
-    osc.vr_tracker = types.SimpleNamespace(speaking=False, HOLD_POSES=(), fbt=False,
+    osc.vr_tracker = types.SimpleNamespace(speaking=False, HOLD_POSES=(),
                                            trigger_pose=lambda *a, **k: None, set_locomotion=lambda **k: None,
                                            reset_locomotion=lambda: None, end_hold_pose=lambda *a, **k: None)
     return osc, sent
@@ -78,7 +78,7 @@ asyncio.run(run(osc, "sit_floor"))
 assert emotes(sent) == [3, 6], emotes(sent)
 print("mapping overrides OK")
 
-# 4. VR mode keeps its live poses: no emote for arm moves, leg moves stay silent without FBT
+# 4. VR mode keeps its live poses: no emote for arm moves, and a removed leg move does nothing
 osc, sent = make_osc(use_vr=True)
 for action in ("wave", "hug", "kick", "flex"):
     asyncio.run(run(osc, action))

@@ -39,7 +39,7 @@ python -u platforms/vrchat/vrchat_luna.py --listen --vr
 
 ### 1. SteamVR 6-DOF Driver (`platforms/vrchat/openvr_driver/`)
 - **3-Point VR Default**: `driver_luna.cpp` exposes Oculus Rift HMD (`/proximity` = `true`, standing eye height `1.68m`) + Oculus Quest 2 Touch controllers.
-- **DO NOT enable virtual FBT trackers unconditionally**: `LUNA-TRK-WAIST/LFOOT/RFOOT` are opt-in via `LUNA_ENABLE_FBT=1` only; unconditional 6-point tracking freezes VRChat waiting for manual FBT calibration.
+- **No full-body tracking**: Python sends 25-float packets (head + hands + sticks) and `install_driver.py` always writes `enableFBT: false`. The driver source still has `LUNA-TRK-WAIST/LFOOT/RFOOT`; don't switch them on, since 6-point tracking freezes VRChat waiting for manual FBT calibration and nothing drives the trackers any more.
 - **Smooth Turning**: `_configure_vrchat_registry_for_luna()` sets `VRC_INPUT_COMFORT_TURNING_h2182102264 = 0` so right-stick smooth turning works alongside left-stick walking.
 - **Rebuild Driver** (only when editing `driver_luna.cpp`): run `platforms/vrchat/openvr_driver/build_and_install.bat` (Visual Studio 2022 x64).
 

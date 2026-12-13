@@ -71,7 +71,7 @@ Supporting modules:
 | Module | What it does |
 | --- | --- |
 | `osc.py` | OSC out: walking/turning sticks with eased movement, chatbox, push-to-talk, avatar parameters (faces). |
-| `vr_tracker.py` | Procedural head + hand poses (and legs with `VRCHAT_FBT=true`) for every action: hug, wave, clap, dance, calibrate, ... |
+| `vr_tracker.py` | Procedural head + hand poses for every action: hug, wave, clap, dance, ... (no leg trackers) |
 | `vision.py` | Window capture (Win32 `PrintWindow`), YOLOv8n detection, wall avoidance, cloud vision. |
 | `person_tracker.py` | Gives YOLO boxes IDs across frames so she stays locked on one person. |
 | `group_gaze.py` | On top of the tracker in a group: who gets her eyes (answering > addressed > heard), a minimum hold, listening glances, ignores far-away boxes (`VRCHAT_GROUP_GAZE`). |
