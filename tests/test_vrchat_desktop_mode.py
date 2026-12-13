@@ -10,7 +10,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import platforms.vrchat.osc as osc_mod  # noqa: E402
 import platforms.vrchat.vrchat_luna as vl  # noqa: E402
-from platforms.vrchat.avatar_profile import AvatarMapping  # noqa: E402
 from platforms.vrchat.osc import DESKTOP_EMOTE, NEW_BODY_MOVES, VRChatOSC  # noqa: E402
 
 _real_asyncio = asyncio
@@ -69,14 +68,6 @@ for action in ("shrug_big", "crouch", "sit_floor"):
     asyncio.run(run(osc, action))
     assert not emotes(sent) and any(a.endswith("/Emotion") for a, _ in sent), (action, sent)
 print("face-only desktop moves OK")
-
-# 3. Per-avatar mapping overrides the emote, and can give a face-only move a clip
-osc, sent = make_osc()
-osc.set_avatar(None, AvatarMapping(emotes={"wave": 3, "sit_floor": 6}))
-asyncio.run(run(osc, "wave"))
-asyncio.run(run(osc, "sit_floor"))
-assert emotes(sent) == [3, 6], emotes(sent)
-print("mapping overrides OK")
 
 # 4. VR mode keeps its live poses: no emote for arm moves, and a removed leg move does nothing
 osc, sent = make_osc(use_vr=True)

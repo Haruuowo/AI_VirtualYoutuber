@@ -53,7 +53,7 @@ from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, quiet_mode, turn_taking, voices  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat.avatar_profile import (  # noqa: E402
-    avatar_profile_enabled, load_avatar, load_mapping, startup_avatar_id,
+    avatar_profile_enabled, load_avatar, startup_avatar_id,
 )
 from platforms.vrchat.games import GameManager, games_enabled  # noqa: E402
 from platforms.vrchat.touch import TouchReactor, touch_enabled  # noqa: E402
@@ -1441,7 +1441,7 @@ class LunaInVRChat:
             else:
                 print(f"[avatar] no OSC config for {avatar_id}; sending all parameters as before")
             return False
-        self.osc.set_avatar(profile, load_mapping(profile.avatar_id or avatar_id))
+        self.osc.set_avatar(profile)
         print(f"[avatar] {profile.summary()}")
         return True
 

@@ -26,7 +26,7 @@ import time
 import logging
 
 from pythonosc.udp_client import SimpleUDPClient
-from platforms.vrchat.avatar_profile import AvatarMapping, AvatarProfile
+from platforms.vrchat.avatar_profile import AvatarProfile
 from platforms.vrchat.motion import HUG_STOP_HR, ramp_step
 from platforms.vrchat.vr_tracker import VirtualVRPoseController
 
@@ -56,7 +56,6 @@ POSE_SECONDS = {"dance": 5.5, "hug": 3.8, "high_five": 2.4, "flex": 2.8, "air_pu
                 "squat_bounce": 2.4, "shrug_big": 2.2, "crouch": 3.4, "sit_floor": 6.0}
 # Desktop mode has no arms/head to pose, so actions fall back to VRChat's built-in emotes:
 # VRCEmote 1 wave, 2 clap, 3 point, 4 cheer, 5 dance, 6 backflip, 7 sad kick, 8 die.
-# A per-avatar data/avatars/<id>.json "emotes" block overrides these (avatar_profile.AvatarMapping).
 DESKTOP_EMOTE = {"wave": 1, "clap": 2, "point": 3, "cheer": 4, "dance": 5, "backflip": 6, "sad_kick": 7,
                  "play_dead": 8, "high_five": 1, "flex": 4, "air_punch": 4, 
                  "hug": 4, "blush": 7, "stick": 3}
@@ -112,7 +111,6 @@ class _GatedClient:
 class VRChatOSC:
     # Class-level defaults so bare instances (tests build one with object.__new__) still work
     avatar_profile: AvatarProfile | None = None
-    avatar_mapping = AvatarMapping()
 
     def __init__(self, host: str | None = None, port: int | None = None, use_vr: bool = True):
         self.host = host or os.getenv("VRCHAT_OSC_HOST", "127.0.0.1")
@@ -342,10 +340,9 @@ class VRChatOSC:
 
     # ── Avatar parameters, Hand Emotes & Cutesy-Smug Facial Expressions ────
 
-    def set_avatar(self, profile: AvatarProfile | None, mapping: AvatarMapping | None = None):
+    def set_avatar(self, profile: AvatarProfile | None):
         """Switch to a new avatar's parameter list (None = unknown avatar: send everything)."""
         self.avatar_profile = profile
-        self.avatar_mapping = mapping or AvatarMapping()
         self.skipped_params: set[str] = set()
 
     def set_param(self, name: str, value):
@@ -362,8 +359,8 @@ class VRChatOSC:
         self.client.send_message(f"/avatar/parameters/{name}", value)
 
     def desktop_emote(self, action: str) -> int | None:
-        """VRCEmote id for an action in desktop mode (per-avatar mapping first), or None."""
-        return self.avatar_mapping.emotes.get(action, DESKTOP_EMOTE.get(action))
+        """VRCEmote id for an action in desktop mode, or None."""
+        return DESKTOP_EMOTE.get(action)
 
     def set_eyes(self, pitch: float = 0.0, yaw: float = 0.0, closed: float = 0.14):
         """
@@ -407,8 +404,7 @@ class VRChatOSC:
     def apply_emotion_face(self, emotion: str | None):
         """Sets the avatar face for one of Luna's emotions and remembers it as the face to return to."""
         emo = (emotion or "neutral").lower()
-        known = emo in EMOTION_FACE or emo in self.avatar_mapping.faces
-        self.current_emotion = emo if known else "neutral"
+        self.current_emotion = emo if emo in EMOTION_FACE else "neutral"
         self._apply_face_for(self.current_emotion, fallback="neutral")
 
     def restore_face(self):
@@ -416,11 +412,6 @@ class VRChatOSC:
         self._apply_face_for(self.current_emotion, fallback="smug")
 
     def _apply_face_for(self, emo: str, fallback: str):
-        custom = self.avatar_mapping.faces.get(emo)
-        if custom:  # this avatar has its own face parameters (data/avatars/<id>.json)
-            for name, value in custom.items():
-                self.set_param(name, value)
-            return
         self.apply_cutesy_smug_face(**EMOTION_FACE.get(emo, EMOTION_FACE[fallback]))
 
     @staticmethod
@@ -524,8 +515,6 @@ class VRChatOSC:
                 await self._emote_action(action, duration=2.6, happy=True)
             elif action == "squat_bounce":
                 await self.jump()
-            elif self.desktop_emote(action) is not None:  # an avatar mapping gave this move an emote
-                await self._emote_action(action, duration=pose_dur, happy=True)
             else:  # shrug_big / crouch / sit_floor: no built-in clip, so at least make the face
                 self.apply_cutesy_smug_face(**NEW_BODY_MOVES[action])
                 await asyncio.sleep(min(pose_dur, 2.4))

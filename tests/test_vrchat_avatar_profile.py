@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pythonosc.udp_client import SimpleUDPClient  # noqa: E402
 
 from platforms.vrchat.avatar_profile import (  # noqa: E402
-    find_avatar_json, load_avatar, load_mapping, load_profile,
+    find_avatar_json, load_avatar, load_profile,
 )
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
 from platforms.vrchat.osc import VRChatOSC  # noqa: E402
@@ -60,18 +60,6 @@ assert prof.coerce("Blush", 1) == 1.0 and isinstance(prof.coerce("Blush", 1), fl
 assert prof.coerce("Happy", 0) is False and prof.coerce("Unknown", "x") == "x"
 print("coercion OK")
 
-# 3. Mapping file: faces + emotes, bad entries ignored, missing file -> empty
-maps = tmp / "avatars"
-maps.mkdir()
-(maps / f"{AVTR}.json").write_text(json.dumps({
-    "faces": {"Happy": {"Smile": True, "Blush": 0.4}, "broken": 5},
-    "emotes": {"wave": 2, "boop": "x"},
-}), encoding="utf-8")
-m = load_mapping(AVTR, maps)
-assert m.faces == {"happy": {"Smile": True, "Blush": 0.4}} and m.emotes == {"wave": 2}
-assert load_mapping("avtr_none", maps).faces == {}
-print("mapping OK")
-
 # 4. osc.set_param: unknown avatar sends everything; known avatar skips missing (logged once) and coerces
 sent = []
 osc = object.__new__(VRChatOSC)
@@ -79,7 +67,7 @@ osc.client = types.SimpleNamespace(send_message=lambda a, v: sent.append((a, v))
 osc.recent_self_sets = {}
 osc.set_param("Sleepy", True)
 assert sent == [("/avatar/parameters/Sleepy", True)], "no profile -> unchanged behaviour"
-osc.set_avatar(prof, m)
+osc.set_avatar(prof)
 sent.clear()
 osc.recent_self_sets.clear()
 osc.set_param("Sleepy", True)
@@ -89,18 +77,13 @@ assert sent == [("/avatar/parameters/VRCEmote", 4)], sent
 assert osc.skipped_params == {"Sleepy"} and "Sleepy" not in osc.recent_self_sets
 print("set_param skip + coerce OK")
 
-# 5. Faces: mapping face replaces the built-in Colibri face; emotes: mapping first, then defaults
+# 5. Faces: the built-in Colibri face, filtered to what this avatar has; emotes: the defaults
 sent.clear()
 osc.current_emotion = "smug"
-osc.apply_emotion_face("happy")
-assert sorted(sent) == [("/avatar/parameters/Blush", 0.4), ("/avatar/parameters/Smile", True)], sent
-sent.clear()
-osc.apply_emotion_face("annoyed")  # no mapping face -> Colibri face, filtered to what this avatar has
+osc.apply_emotion_face("annoyed")
 names = {a.rsplit("/", 1)[1] for a, _ in sent}
 assert names <= set(prof.inputs) and "Happy" in names, names
-assert osc.desktop_emote("wave") == 2 and osc.desktop_emote("clap") == 2 and osc.desktop_emote("nope") is None
-osc.set_avatar(None)
-assert osc.desktop_emote("wave") == 1
+assert osc.desktop_emote("wave") == 1 and osc.desktop_emote("clap") == 2 and osc.desktop_emote("nope") is None
 print("faces + emotes OK")
 
 
@@ -143,16 +126,14 @@ import platforms.vrchat.vrchat_luna as vl  # noqa: E402
 agent = object.__new__(vl.LunaInVRChat)
 agent.osc = osc
 agent.loop = FakeLoop()
-orig = (vl.load_avatar, vl.load_mapping)
+orig = vl.load_avatar
 vl.load_avatar = lambda aid: load_avatar(aid, osc_root)
-vl.load_mapping = lambda aid: load_mapping(aid, maps)
 try:
     assert agent.load_avatar_profile(AVTR) and osc.avatar_profile.name == "Test Fox"
-    assert osc.avatar_mapping.emotes == {"wave": 2}
     assert not agent.load_avatar_profile("avtr_new") and osc.avatar_profile is None
     assert len(agent.loop.later) == 1 and agent.loop.later[0][2] == ("avtr_new", False), agent.loop.later
     assert not agent.load_avatar_profile("avtr_new", False) and len(agent.loop.later) == 1, "retries only once"
 finally:
-    vl.load_avatar, vl.load_mapping = orig
+    vl.load_avatar = orig
 print("agent wiring OK")
 print("\nALL AVATAR PROFILE TESTS PASSED")

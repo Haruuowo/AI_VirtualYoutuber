@@ -7,7 +7,6 @@ listing every parameter, its type (Int / Float / Bool) and whether OSC can set i
 only read it ("output", e.g. VelocityMagnitude, Seated). From that, Luna:
   * skips parameters her avatar doesn't have (logged once each) instead of sending them for nothing
   * sends each value as the right type (an Int param never gets a float)
-  * picks up per-avatar overrides from data/avatars/<avatar_id>.json (optional, see AvatarMapping)
 
 When VRChat reports an avatar change (/avatar/change on her OSC out-port) the profile reloads, so
 swapping avatars in-game just works. With no config file found everything is sent as before.
@@ -29,7 +28,6 @@ from platforms.vrchat.world_watcher import default_vrc_log_dir
 log = logging.getLogger("luna.avatar_profile")
 
 COLIBRI_BLIND_ID = "avtr_9b48413e-07f7-493e-9e34-85a3ce1f4079"
-MAPPING_DIR = Path(__file__).resolve().parents[2] / "data" / "avatars"
 
 # Parameters Luna's own code sets (osc.py faces/emotes, touch.py); used for the startup report
 LUNA_PARAMS = ("VRCEmote", "DoingEmote", "Blush", "BlushLock", "Happy", "Sleepy", "BlinkEnabled", "Blink",
@@ -114,33 +112,3 @@ def load_profile(path: Path) -> AvatarProfile | None:
 def load_avatar(avatar_id: str, root: Path | None = None) -> AvatarProfile | None:
     path = find_avatar_json(avatar_id, root)
     return load_profile(path) if path else None
-
-
-@dataclass
-class AvatarMapping:
-    """
-    Optional per-avatar overrides in data/avatars/<avatar_id>.json:
-        {"faces":  {"happy": {"Smile": true, "Blush": 0.4}, ...},   emotion -> params to set
-         "emotes": {"wave": 1, "boop": 3, ...}}                      action  -> VRCEmote id (desktop mode)
-    """
-    faces: dict[str, dict[str, Any]] = field(default_factory=dict)
-    emotes: dict[str, int] = field(default_factory=dict)
-
-
-def load_mapping(avatar_id: str, folder: Path | None = None) -> AvatarMapping:
-    path = Path(folder or MAPPING_DIR) / f"{avatar_id}.json"
-    if not avatar_id or not path.is_file():
-        return AvatarMapping()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as e:
-        log.warning("Ignoring avatar mapping %s (%s)", path, e)
-        return AvatarMapping()
-    faces = {str(k).lower(): dict(v) for k, v in (data.get("faces") or {}).items() if isinstance(v, dict)}
-    emotes = {}
-    for k, v in (data.get("emotes") or {}).items():
-        try:
-            emotes[str(k).lower()] = int(v)
-        except (TypeError, ValueError):
-            pass
-    return AvatarMapping(faces=faces, emotes=emotes)
