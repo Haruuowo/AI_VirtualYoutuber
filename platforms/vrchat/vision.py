@@ -367,12 +367,6 @@ def _detect_vrchat_nametag_2d(img: Image.Image) -> tuple[bool, float, float, flo
     return (False, 0.0, 0.0, 0.0)
 
 
-def _detect_vrchat_nametag_offset(img: Image.Image) -> tuple[bool, float, float]:
-    """Backward-compatible wrapper returning (found, offset_x, est_height_ratio)."""
-    found, ox, _, est_h = _detect_vrchat_nametag_2d(img)
-    return (found, ox, est_h)
-
-
 def box_offsets(box, w: float, h: float) -> tuple[float, float, float]:
     """(offset_x, offset_y, height_ratio) for a person box: aims at the face (upper ~22% of the box)."""
     x1, y1, x2, y2 = box[:4]
@@ -424,18 +418,6 @@ def track_target_person_2d(img: Image.Image, prefer_x: float | None = None) -> t
         float(max(-1.0, min(1.0, offset_y))),
         float(max(0.0, min(1.0, height_ratio))),
     )
-
-
-def track_target_person(img: Image.Image) -> tuple[bool, float, float]:
-    """Backward-compatible 3-tuple wrapper around `track_target_person_2d`."""
-    found, ox, _, hr = track_target_person_2d(img)
-    return (found, ox, hr)
-
-
-def find_target_horizontal_offset(img: Image.Image) -> float:
-    """Backward-compatible wrapper around `track_target_person`."""
-    found, offset, _ = track_target_person(img)
-    return offset if found else 0.0
 
 
 def vision_change_skip_enabled() -> bool:

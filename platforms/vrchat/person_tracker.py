@@ -163,8 +163,5 @@ class PersonTracker:
         self.lock_changed = True
         return self.locked_id
 
-    def unlock(self):
-        self.locked_id = None
-
     def any_live(self, now: float) -> bool:
         return any(now - t.last_seen < self.lose_after_s for t in self.tracks)

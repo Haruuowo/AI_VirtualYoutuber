@@ -130,7 +130,6 @@ _LATENCY_MARKS = (
 _event_seq = itertools.count()
 
 
-
 @dataclass(order=True)
 class LunaEvent:
     priority: int
@@ -192,27 +191,6 @@ def _kill_other_luna_brains():
         f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
     )
     subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True)
-
-
-def _count_vrchat_processes() -> int:
-    if sys.platform != "win32":
-        return 0
-    res = subprocess.run(["tasklist", "/FI", "IMAGENAME eq VRChat.exe", "/NH"], capture_output=True, text=True)
-    return sum(1 for line in res.stdout.splitlines() if "vrchat.exe" in line.lower())
-
-
-def _newest_log_is_profile1() -> bool:
-    folder = default_vrc_log_dir()
-    if not folder.exists():
-        return False
-    logs = sorted(folder.glob("output_log_*.txt"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if not logs:
-        return False
-    try:
-        head = logs[0].read_text(encoding="utf-8", errors="ignore")[:12000]
-        return "Arg: --profile=1" in head
-    except OSError:
-        return False
 
 
 def _find_vrstartup() -> Path | None:

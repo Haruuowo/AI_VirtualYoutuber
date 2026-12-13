@@ -330,38 +330,6 @@ class VRChatOSC:
         btn = "/input/LookRight" if s > 0 else "/input/LookLeft"
         await self._ramp_axes([("/input/LookHorizontal", s)], duration, buttons=[btn])
 
-    async def steer_walk(
-        self,
-        vertical: float = 0.0,
-        horizontal: float = 0.0,
-        turn: float = 0.0,
-        duration: float = 0.45,
-        run: bool = False,
-    ):
-        """
-        Walks AND smoothly steers/curves at the same time (left stick + right stick simultaneously),
-        so Luna can naturally curve around and follow a moving player instead of only walking straight.
-        """
-        self.set_param("VRCEmote", 0)
-        self.set_param("DoingEmote", False)
-        axes: list[tuple[str, float]] = []
-        buttons: list[str] = []
-        if abs(vertical) > 0.02:
-            v = float(max(-1.0, min(1.0, vertical)))
-            axes.append(("/input/Vertical", v))
-            buttons.append("/input/MoveForward" if v > 0 else "/input/MoveBackward")
-        if abs(horizontal) > 0.02:
-            h = float(max(-1.0, min(1.0, horizontal)))
-            axes.append(("/input/Horizontal", h))
-            buttons.append("/input/MoveRight" if h > 0 else "/input/MoveLeft")
-        if abs(turn) > 0.02:
-            t = float(max(-1.0, min(1.0, turn)))
-            axes.append(("/input/LookHorizontal", t))
-            buttons.append("/input/LookRight" if t > 0 else "/input/LookLeft")
-        if not axes:
-            return
-        await self._ramp_axes(axes, duration, run=run, buttons=buttons)
-
     async def jump(self):
         """Taps the jump input (both native Oculus Touch 'A' button and OSC /input/Jump)."""
         if self.use_vr:
@@ -468,24 +436,6 @@ class VRChatOSC:
         await asyncio.sleep(0.13)
         self.set_param("Blink", False)
         self.set_eyes(pitch=p, yaw=y, closed=prev_c)
-
-    async def lock_gaze_on_offset(self, offset: float, offset_y: float = 0.0):
-        """
-        Calm Eye -> Head -> Body gaze tracking toward (offset_x, offset_y):
-        Moves Luna's eyes and 3D VR head/neck first, and only gently rotates her
-        body when someone is clearly off-center (> 0.34), preventing erratic twitching.
-        """
-        eye_pitch = float(max(-14.0, min(16.0, -offset_y * 12.0)))
-        eye_yaw = float(max(-18.0, min(18.0, offset * 15.0)))
-        self.vr_tracker.set_gaze_target(offset, offset_y)
-        self.set_eyes(pitch=eye_pitch, yaw=eye_yaw, closed=0.12)
-        if abs(offset) > 0.34:
-            speed = 0.42 if offset > 0 else -0.42
-            dur = min(0.45, max(0.16, (abs(offset) - 0.18) * 0.42))
-            await self.turn(speed=speed, duration=dur)
-            # Keep smooth residual neck + eye lead toward target
-            self.vr_tracker.set_gaze_target(offset * 0.30, offset_y)
-            self.set_eyes(pitch=eye_pitch, yaw=float(offset * 5.0), closed=0.12)
 
     async def emote(self, emote_id: int, duration: float = 2.8, happy: bool = True, blush: float = 0.45, emotion_idx: int = 1):
         """
@@ -675,13 +625,6 @@ class VRChatOSC:
             await self.turn(speed=0.45 * direction, duration=random.uniform(0.35, 0.65))
             await asyncio.sleep(random.uniform(0.4, 0.9))
             await self.turn(speed=-0.45 * direction, duration=random.uniform(0.4, 0.75))
-
-        elif action == "shift_weight":
-            # Subtle side-step + micro turn so she feels alive while standing
-            side = random.choice([-0.4, 0.4])
-            await self.move(horizontal=side, duration=random.uniform(0.25, 0.45))
-            await asyncio.sleep(0.2)
-            await self.turn(speed=random.choice([-0.3, 0.3]), duration=random.uniform(0.2, 0.4))
 
         elif action == "wander_step":
             # Casual autonomous stroll: turn toward a new angle, walk a few steps

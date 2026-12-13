@@ -228,10 +228,6 @@ class VirtualVRPoseController:
         self.gaze_yaw_deg = float(max(-36.0, min(36.0, -offset_x * 34.0)))
         self.gaze_pitch_deg = float(max(-18.0, min(22.0, -offset_y * 24.0)))
 
-    def set_gaze_offset(self, offset_norm: float):
-        """Backward-compatible horizontal-only gaze setter (-1.0 left .. +1.0 right)."""
-        self.set_gaze_target(offset_norm, 0.0)
-
     def nudge_gaze(self, offset_x: float, offset_y: float = 0.0, gain: float = 0.35,
                    head_extra: tuple[float, float] = (0.0, 0.0)):
         """
@@ -299,11 +295,6 @@ class VirtualVRPoseController:
         self.thinking = bool(thinking)
 
     HOLD_POSES = ("stare_smug", "blush", "headpat")
-
-    def extend_hold_pose(self, seconds: float):
-        """Hold-style poses (hands on hips, covering cheeks) last as long as she keeps talking."""
-        if self.current_action in self.HOLD_POSES:
-            self.action_until = max(self.action_until, time.monotonic() + max(0.0, seconds))
 
     def end_hold_pose(self):
         if self.current_action in self.HOLD_POSES:
