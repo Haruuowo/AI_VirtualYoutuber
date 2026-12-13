@@ -21,6 +21,7 @@ def make_luna(spoken):
     luna.osc = types.SimpleNamespace(typing=lambda on: None)
     luna.args = types.SimpleNamespace(wake_word=False)
     luna._recent_self = []
+    luna.quiet = vl.quiet_mode.QuietMode()
     luna.world = types.SimpleNamespace(wrong_account=lambda: False)
 
     async def fake_respond(user, text, timing=None):

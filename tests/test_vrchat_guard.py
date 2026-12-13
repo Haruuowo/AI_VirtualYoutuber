@@ -48,6 +48,7 @@ async def conductor():
     luna.osc = types.SimpleNamespace(typing=lambda on: None)
     luna.args = types.SimpleNamespace(wake_word=False)
     luna._recent_self = []
+    luna.quiet = vl.quiet_mode.QuietMode()
     wrong = {"v": True}
     luna.world = types.SimpleNamespace(wrong_account=lambda: wrong["v"])
 

@@ -150,6 +150,35 @@ class Decision:
     hard: bool = False   # hard = certainly for her: answered even if it had to wait its turn
 
 
+SIDE_CHAT_S = 8.0   # another player spoke this recently -> Kai is probably answering them
+
+
+def side_chat_enabled() -> bool:
+    return _flag("VRCHAT_SIDE_CHAT")
+
+
+def mic_for_luna(text: str, called_luna: bool, players, other_spoke_ago_s: float,
+                 luna_spoke_ago_s: float) -> Decision:
+    """
+    Is this line from Kai's microphone meant for Luna, or is he talking with his friends?
+    (His mic used to be answered every time, so she cut into every side conversation.)
+      - nobody else in the room, or he says her name -> for her
+      - he names another player in the room -> for them
+      - another player spoke in the last few seconds, more recently than she did -> he is
+        answering them
+    `players` = the other players in the room (not Kai, not Luna). Off: VRCHAT_SIDE_CHAT=false.
+    """
+    if called_luna:
+        return Decision(True, "named", True)
+    if not side_chat_enabled() or not players:
+        return Decision(True, "one on one", True)
+    if mentions_other(text, players):
+        return Decision(False, "said to another player")
+    if other_spoke_ago_s < SIDE_CHAT_S and other_spoke_ago_s < luna_spoke_ago_s:
+        return Decision(False, "answering another player")
+    return Decision(True, "addressed", True)
+
+
 def legacy_decide(text: str, called_luna: bool, since_spoke: float, rng=random.random) -> Decision:
     """The one-on-one rules, exactly as they were before group mode existed."""
     words = (text or "").lower().strip().split()
@@ -184,6 +213,11 @@ class Crowd:
         self._soft_chain = 0                              # "probably for her" replies in a row
 
     # -- listening --
+
+    def note(self, speaker: str, text: str, now: float):
+        """A line that was not for her (Kai talking with his friends): remembered as room talk only."""
+        with self._lock:
+            self._lines.append((now, speaker, text, False))
 
     def hear(self, speaker: str, text: str, now: float, *, named: bool, size: str,
              players=(), busy: float = 0.0, near: bool = False) -> Decision:

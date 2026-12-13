@@ -50,7 +50,7 @@ from platforms.vrchat.person_tracker import PersonTracker, lock_on_enabled  # no
 from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_request  # noqa: E402
 from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_engaged_enabled  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
-from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, turn_taking, voices  # noqa: E402
+from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, quiet_mode, turn_taking, voices  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat.avatar_profile import (  # noqa: E402
     avatar_profile_enabled, load_avatar, load_mapping, startup_avatar_id,
@@ -584,6 +584,8 @@ class LunaInVRChat:
         self.group_gaze = (GroupGaze(self.person_tracker)
                            if self.person_tracker is not None and group_gaze_enabled() else None)
         self.crowd = crowd.Crowd() if crowd.enabled() else None
+        self.quiet = quiet_mode.QuietMode()   # "stop talking" works (quiet_mode.py)
+        self._others_spoke_ts = 0.0           # last time a player other than Kai was heard in the room
         self.voice_book = voices.VoiceBook()
         self.voice_embedder = voices.VoiceEmbedder()
         # Face whoever is talking: nametags seen by the chatbox OCR -> name: (body-relative bearing, ts)
@@ -1096,6 +1098,15 @@ class LunaInVRChat:
                 and not getattr(self.games, "active", False)):
             print(f"[mic] (not a turn: \"{text}\")")  # a lone "yeah" / "okay" when she hadn't asked anything
             return
+        now = time.time()
+        d = crowd.mic_for_luna(text, is_luna_mentioned(text), self.world.other_players(),
+                               now - self._others_spoke_ts, now - self._last_speak_end_ts)
+        mine = quiet_mode.is_hush(text) or getattr(self.games, "active", False)   # "stop talking" and game
+        if not d.speak and not mine:                                              # answers always reach her
+            print(f"[mic] side chat ({d.reason}): \"{text}\"")
+            if self.crowd is not None:
+                self.crowd.note(HOST_NAME, text, now)   # she still knows what was said
+            return
         print(f"\n[mic heard {HOST_NAME}] {text}")
         self.osc.typing(True)
         self.push(HOST_NAME, text, True, timing=timing)
@@ -1260,6 +1271,7 @@ class LunaInVRChat:
                             if why != "ok":
                                 log.info("[world-ears] ignored (%s): %s", why, text[:60])
                                 continue
+                        self._others_spoke_ts = t_spoke_end   # someone other than Kai (crowd.mic_for_luna)
                         who = self._voice_label(voice_fut, text, self._world_speaker_label(), pan)
                         now_t = time.time()
                         size = self._room_size(now_t)
@@ -2471,6 +2483,19 @@ class LunaInVRChat:
             if self.world.wrong_account():
                 # Her window is logged into Kai's account: speaking now would happen AS Kai
                 print(f"[guard] dropped {ev.kind} ({ev.user or ev.tag}): Luna's window is on the wrong account")
+                continue
+            hushed = self.quiet.gate(ev.kind, ev.text, time.time())
+            if hushed != "ok":
+                self.osc.typing(False)
+                if hushed == "hush":   # told to stop talking: one fixed line, then silence until her name
+                    print(f"[quiet] told to be quiet (\"{ev.text[:40]}\"): silent until she hears her name")
+                    self.busy = True
+                    try:
+                        await self._speak_and_move(self.quiet.ack(), tag="luna (quiet)", emotion="annoyed")
+                    finally:
+                        self.busy = False
+                elif ev.kind == "chat":
+                    log.info("[quiet] staying out of it: %s", ev.text[:60])
                 continue
             if ev.kind == "chat":
                 ev = self._merge_pending_chat(ev)

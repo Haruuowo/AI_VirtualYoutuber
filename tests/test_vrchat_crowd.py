@@ -286,4 +286,49 @@ luna._note_reply(first, since=0.0)   # crowd logic off: nothing to do, nothing t
 assert luna._room_size() == "pair" and luna._crowd_context("Mika") is None and luna._idle_ok()
 print("wiring OK")
 
+# Kai's microphone: is the line for her, or is he talking with his friends?
+os.environ.pop("VRCHAT_SIDE_CHAT", None)
+mic = crowd.mic_for_luna
+FAR = 9999.0
+assert mic("what do you think of this map", False, [], FAR, FAR).speak, "nobody else here: always hers"
+assert mic("what do you think of this map", False, [], 1.0, 30.0).speak
+d = mic("Mika, what do you think?", False, ["Mika", "Zed"], FAR, FAR)
+assert not d.speak and d.reason == "said to another player"
+assert mic("Luna, tell Mika what you think", True, ["Mika"], 1.0, 30.0).speak, "her name always wins"
+d = mic("yeah I went there last week", False, ["Mika"], 3.0, 20.0)
+assert not d.speak and d.reason == "answering another player"
+assert mic("yeah I went there last week", False, ["Mika"], 3.0, 1.5).speak, "she spoke last: he answers her"
+assert mic("yeah I went there last week", False, ["Mika"], crowd.SIDE_CHAT_S + 1, FAR).speak, "the friend went quiet"
+os.environ["VRCHAT_SIDE_CHAT"] = "false"
+assert mic("Mika, what do you think?", False, ["Mika"], 1.0, FAR).speak, "off switch: every mic line is hers"
+os.environ.pop("VRCHAT_SIDE_CHAT", None)
+
+c = crowd.Crowd()
+c.note("Kai", "Mika, where did you get that avatar?", 100.0)
+assert "avatar" in c.turn_context("Mika", 101.0, "group", 3), "a skipped side-chat line is still in the room note"
+
+# wiring: _emit_mic_line drops a side chat, but "stop talking" and game answers always reach her
+pushed = []
+luna = object.__new__(vl.LunaInVRChat)
+luna._world_heard, luna._last_question_ts, luna._last_speak_end_ts = [], 0.0, 0.0
+luna._others_spoke_ts = __import__("time").time() - 2.0
+luna.games = types.SimpleNamespace(active=False)
+luna.crowd = crowd.Crowd()
+luna.world = types.SimpleNamespace(other_players=lambda: ["Mika"])
+luna.osc = types.SimpleNamespace(typing=lambda on: None)
+luna.push = lambda user, text, heard, timing=None: pushed.append(text)
+luna._emit_mic_line("yeah I went there last week", None)
+assert pushed == [], pushed
+assert "last week" in luna.crowd.turn_context("Mika", __import__("time").time(), "group", 3)
+luna._emit_mic_line("okay stop talking for a bit", None)
+assert pushed == ["okay stop talking for a bit"], pushed
+luna.games.active = True
+luna._emit_mic_line("is it seven or eight", None)
+assert pushed[-1] == "is it seven or eight", "a game with her is running: his guesses are for her"
+luna.games.active = False
+luna.world = types.SimpleNamespace(other_players=lambda: [])
+luna._emit_mic_line("what do you think of this map", None)
+assert pushed[-1] == "what do you think of this map"
+print("side chat OK")
+
 print("\nALL CROWD CHECKS PASSED")
