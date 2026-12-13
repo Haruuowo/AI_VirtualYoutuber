@@ -151,3 +151,25 @@ async def main():
 
 asyncio.run(main())
 print("\nALL AUTONOMY CHECKS PASSED")
+
+
+# ── Stay engaged: no wandering off / looking around while someone is hanging out with her ──
+import os  # noqa: E402
+from platforms.vrchat.skills import engaged_skills  # noqa: E402
+
+ALL = ["approach_person", "follow_for_a_while", "look_for_people", "explore", "chill", "show_off"]
+assert engaged_skills(ALL, seen_ago_s=0.5, talked_ago_s=20) == \
+    ["approach_person", "follow_for_a_while", "chill", "show_off"], "person in view: stay"
+assert "explore" not in engaged_skills(ALL, seen_ago_s=60, talked_ago_s=30) and \
+    "look_for_people" in engaged_skills(ALL, seen_ago_s=60, talked_ago_s=30), "talked recently, out of view: may look"
+assert engaged_skills(ALL, seen_ago_s=60, talked_ago_s=600) == ALL, "alone and quiet: free to wander"
+
+luna2 = object.__new__(vl.LunaInVRChat)
+luna2._last_join, luna2.games, luna2.is_seated = ("", 0.0), None, False
+now2 = time.time()
+luna2._last_person_seen_ts, luna2.last_user_activity = now2 - 0.5, now2 - 20
+assert "explore" not in luna2._allowed_skills("roam", now2) and "look_for_people" not in luna2._allowed_skills("roam", now2)
+os.environ["VRCHAT_STAY_ENGAGED"] = "false"
+assert "explore" in luna2._allowed_skills("roam", now2), "flag off: old behaviour"
+os.environ.pop("VRCHAT_STAY_ENGAGED")
+print("stay engaged OK")

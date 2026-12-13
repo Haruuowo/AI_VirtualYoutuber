@@ -42,6 +42,7 @@ def fake_cloud(self, img, question=None):
     return {"scene": f"view #{len(calls)}", "steer": "wander_step", "source": "cloud"}
 
 
+_real_call_vision_sync = VRChatVision._call_vision_sync
 VRChatVision._call_vision_sync = fake_cloud
 os.environ.pop("VRCHAT_VISION_CHANGE_SKIP", None)
 eyes = VRChatVision()
@@ -88,3 +89,90 @@ os.environ.pop("VRCHAT_VISION_CHANGE_SKIP")
 print("flag OK")
 
 print("\nALL VISION SKIP TESTS PASSED")
+
+
+# ── Gemini retired / failing: Groq vision takes over, and the key never appears in URLs or logs ──
+import httpx  # noqa: E402
+
+SECRET = "AQ.test-secret-key"
+seen_urls, seen_headers = [], []
+
+
+class _Resp:
+    def __init__(self, status):
+        self.status_code = status
+
+    def raise_for_status(self):
+        req = httpx.Request("POST", "https://generativelanguage.googleapis.com/x")
+        raise httpx.HTTPStatusError(f"Client error '{self.status_code}' for url '{req.url}'", request=req,
+                                    response=httpx.Response(self.status_code, request=req))
+
+
+gemini_status = [404]
+
+
+def fake_post(url, json=None, headers=None, timeout=None):
+    seen_urls.append(url)
+    seen_headers.append(headers or {})
+    return _Resp(gemini_status[0])
+
+
+groq_calls = []
+
+
+class _FakeGroq:
+    def __init__(self, api_key):
+        self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=self.create))
+
+    def create(self, **kw):
+        groq_calls.append(kw["model"])
+        msg = types.SimpleNamespace(content='{"scene": "a fox avatar waving", "steer": "stay"}')
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)])
+
+
+import types  # noqa: E402
+
+vision.httpx.post = fake_post
+sys.modules["groq"] = types.SimpleNamespace(Groq=_FakeGroq)
+VRChatVision._call_vision_sync = _real_call_vision_sync
+os.environ.pop("GEMINI_VISION_MODEL", None)
+eyes3 = VRChatVision()
+eyes3.gemini_key, eyes3.api_key, eyes3.provider = SECRET, "groq-key", "auto"
+assert eyes3.gemini_model == "gemini-flash-lite-latest"
+
+res = eyes3._call_vision_sync(room)
+assert res["scene"] == "a fox avatar waving" and groq_calls, (res, groq_calls)
+assert all(SECRET not in u for u in seen_urls) and seen_headers[0].get("x-goog-api-key") == SECRET
+assert eyes3.gemini_key == "", "404 = model retired: stop trying Gemini this session"
+eyes3._call_vision_sync(room)
+assert len(seen_urls) == 1 and len(groq_calls) == 2, "second look goes straight to Groq"
+print("Gemini 404 -> Groq, key in header OK")
+
+# 503 (overloaded): Groq for this look, but Gemini stays on for the next one
+gemini_status[0] = 503
+eyes4 = VRChatVision()
+eyes4.gemini_key, eyes4.api_key, eyes4.provider = SECRET, "groq-key", "auto"
+eyes4._call_vision_sync(room)
+assert eyes4.gemini_key == SECRET and len(groq_calls) == 3
+print("Gemini 503 -> Groq once, Gemini kept OK")
+
+# Error text never shows a key
+assert SECRET not in eyes4._redact(f"Client error for url 'https://x/y?key={SECRET}'")
+assert "key=<key>" in eyes4._redact("https://x/y?key=AIzaSomethingElse&alt=json")
+print("redaction OK")
+print("\nALL GEMINI FALLBACK TESTS PASSED")
+
+
+# ── Her eyes never use your VRChat window (profile 0), even when hers is closed ──
+from platforms.vrchat.vision import pick_luna_window  # noqa: E402
+
+LUNA_W, KAI_W, UNK_A, UNK_B = (1, (0, 0, 1280, 720), 1), (2, (0, 0, 1936, 1048), 2), (3, (), 3), (4, (), 4)
+known = {1: True, 2: False, 3: None, 4: None}
+assert pick_luna_window([LUNA_W, KAI_W], known.get) == LUNA_W
+assert pick_luna_window([KAI_W, LUNA_W], known.get) == LUNA_W, "size doesn't matter once identified"
+assert pick_luna_window([KAI_W], known.get) is None, "only your window open: she sees nothing, not your screen"
+assert pick_luna_window([UNK_A], known.get) is None, "a single unknown window could be yours: don't guess"
+assert pick_luna_window([UNK_A, UNK_B], known.get) == UNK_A, "two unknown windows: smallest, as before"
+assert pick_luna_window([KAI_W, UNK_A], known.get) == UNK_A
+assert pick_luna_window([], known.get) is None
+print("never your window OK")

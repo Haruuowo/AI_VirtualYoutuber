@@ -48,8 +48,10 @@ from luna.core.intent import is_luna_mentioned  # noqa: E402
 from platforms.vrchat.motion import FOLLOW_STOP_HR, MotionLearner, compute_approach  # noqa: E402
 from platforms.vrchat.person_tracker import PersonTracker, lock_on_enabled  # noqa: E402
 from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_request  # noqa: E402
-from platforms.vrchat.skills import SKILLS, run_skill  # noqa: E402
+from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_engaged_enabled  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
+from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, turn_taking, voices  # noqa: E402
+from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat.avatar_profile import (  # noqa: E402
     avatar_profile_enabled, load_avatar, load_mapping, startup_avatar_id,
 )
@@ -64,6 +66,7 @@ from platforms.vrchat.vision import (  # noqa: E402
     detect_nametag_2d,
     is_facing_blank_wall,
     is_visual_question,
+    looks_like_vrchat_menu,
     read_chatbox_bubbles,
     track_target_person_2d,
 )
@@ -157,6 +160,21 @@ def _find_vrc_dir() -> Path | None:
         if c and (c / "launch.exe").exists():
             return c
     return None
+
+
+# After seeing VRChat's menu in her window, ignore chatbox text this long (menus fade in and out)
+MENU_QUIET_S = 4.0
+# How long to use Google STT after Groq's speech-to-text says 429 (too many requests)
+STT_RATE_LIMIT_PAUSE_S = 30.0
+# Libraries that log every single web request at INFO; only their warnings are worth showing
+_NOISY_LOGGERS = ("httpx", "httpcore", "groq", "urllib3", "openai")
+
+
+def quiet_noisy_loggers(level: str | None = None):
+    """Hide per-request INFO lines (LUNA_LOG_LEVEL=DEBUG shows them again)."""
+    if (level or os.getenv("LUNA_LOG_LEVEL", "INFO")).upper() != "DEBUG":
+        for name in _NOISY_LOGGERS:
+            logging.getLogger(name).setLevel(logging.WARNING)
 
 
 # Exit code that tells the launcher .bat to start a fresh brain right away (with --resume)
@@ -276,7 +294,16 @@ def _configure_vrchat_registry_for_luna():
         winreg.SetValueEx(k, "VRC_INPUT_OSC_h1104161515", 0, winreg.REG_DWORD, 1)
         winreg.SetValueEx(k, "VRC_INPUT_COMFORT_TURNING_h2182102264", 0, winreg.REG_DWORD, 0)
         winreg.SetValueEx(k, "VRC_INPUT_MIC_NOISE_SUPPRESSION_h2093770996", 0, winreg.REG_DWORD, 0)
-        cable_bytes = b"CABLE Output (VB-Audio Virtual Cable)\x00"
+        # The cable's real current name: Windows may have renamed it ("CABLE Output (2- VB-Audio ...)").
+        # A name VRChat can't find makes it fall back to device 0 = your real mic on HER avatar.
+        try:
+            from luna.audio_devices import query_devices, vb_cable_mic_name
+            cable_name = vb_cable_mic_name(query_devices())
+        except Exception:
+            cable_name = None
+        if not cable_name:
+            print("[audio] VB-Cable's 'CABLE Output' mic not found: Luna's VRChat may fall back to your real mic!")
+        cable_bytes = (cable_name or "CABLE Output (VB-Audio Virtual Cable)").encode("utf-8") + b"\x00"
         real_mic_bytes = b"Microphone Array (Realtek(R) Audio)\x00"
         winreg.SetValueEx(k, "VRC_INPUT_MIC_DEVICE_NAME_VR_h2729556311", 0, winreg.REG_BINARY, cable_bytes)
         winreg.SetValueEx(k, "VRC_INPUT_MIC_DEVICE_NAME_Desktop_h2596021377", 0, winreg.REG_BINARY, real_mic_bytes)
@@ -336,8 +363,8 @@ def _mute_luna_vrchat_process(muted_pids: set[int]) -> list[int]:
                 vol = session.SimpleAudioVolume
                 if vol is None:
                     continue
-                if not vol.GetMute():
-                    vol.SetMute(1, None)
+                from platforms.vrchat.process_audio import keep_quiet
+                if keep_quiet(vol):  # muted, or at 1% when her ears record this VRChat on its own
                     newly_muted.append(pid)
                 muted_pids.add(pid)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -458,7 +485,7 @@ def ensure_luna_vrchat_window(use_vr: bool = True) -> bool:
 AUTONOMOUS_THOUGHT_PROMPTS = [
     "Things went quiet. Share a short spontaneous thought or a playful opinion, in character.",
     "Ask Kai a quick, fun question about himself, his day, or what you two should do next.",
-    "Bring up something from your long-term memory (only if there is one) and tease Kai about it.",
+    "Bring up something from your long-term memory (only if there is one) and ask a friendly question about it.",
     "Make a short playful remark about being an AI hanging out in VRChat, without describing the room.",
 ]
 
@@ -521,6 +548,17 @@ class LunaInVRChat:
         self.busy = False  # True while the conductor is thinking OR speaking
         self.thinking = False  # working out a reply (thinking glance), cleared at first sound
         self._world_speech_ts = 0.0  # last time friends' voices were heard (listening nods)
+        # For her VRChat-only ears (ear_gate.py): when Kai's avatar made sound, when she spoke, what the mic heard
+        self._kai_voice_log = ear_gate.ActivityLog()
+        self._kai_voice_level = ear_gate.VoiceLevel()   # really talking vs. his mic hearing the room
+        self._self_voice_log = ear_gate.ActivityLog()
+        self._mic_heard: list[tuple[float, set[str]]] = []
+        self._world_heard: list[tuple[float, set[str]]] = []
+        self._world_voice_log = ear_gate.ActivityLog()  # when her VRChat ears heard any voice (turn_taking.py)
+        self._last_question_ts = 0.0                    # when she last asked something
+        # Glues a sentence your pause cut in half back together before she answers (ear_gate.FragmentJoiner)
+        self._mic_joiner = ear_gate.FragmentJoiner(
+            self._emit_mic_line, still_talking=lambda: time.time() - self._kai_voice_log.last() < 0.7)
         self._bg_tasks: set = set()
         self.motion = MotionLearner()
         self._approach_goal: tuple[float, float] | None = None  # (stop_hr, deadline) during a hug walk-up
@@ -538,6 +576,13 @@ class LunaInVRChat:
         # Eyes lock onto one person (track IDs across frames); VRCHAT_LOCK_ON=false -> biggest box
         self.person_tracker = PersonTracker() if lock_on_enabled() else None
         self._trk_last_yaw: float | None = None
+        # In a group: who gets her eyes and for how long (group_gaze.py), when she answers or just
+        # listens (crowd.py), and whose voice is whose (voices.py). Each has its own off switch.
+        self.group_gaze = (GroupGaze(self.person_tracker)
+                           if self.person_tracker is not None and group_gaze_enabled() else None)
+        self.crowd = crowd.Crowd() if crowd.enabled() else None
+        self.voice_book = voices.VoiceBook()
+        self.voice_embedder = voices.VoiceEmbedder()
         # Face whoever is talking: nametags seen by the chatbox OCR -> name: (body-relative bearing, ts)
         self.face_speaker_enabled = os.getenv("VRCHAT_FACE_SPEAKER", "true").lower() not in ("false", "0", "no")
         # Mini-games (games.py) and body awareness from her avatar's own parameters (stuck / seated / falling)
@@ -619,6 +664,12 @@ class LunaInVRChat:
                     try:
                         if float(val) > 0.02:
                             self.last_vrc_talk_ts = time.time()
+                        if self._kai_voice_level.is_talking(float(val), time.time()):
+                            self._kai_voice_log.mark(time.time())  # he's really speaking (not room noise)
+                            if not getattr(self, "_kai_voice_seen", False):
+                                self._kai_voice_seen = True
+                                print("[world-ears] Getting your avatar's voice signal: your own voice "
+                                      "won't be answered twice.")
                     except (TypeError, ValueError):
                         pass
 
@@ -667,8 +718,44 @@ class LunaInVRChat:
         others = self.world.other_players()
         return others[0] if len(others) == 1 else self.UNKNOWN_SPEAKER
 
+    def _room_size(self, now: float | None = None) -> str:
+        """'pair' (old one-on-one rules), 'group' or 'crowd' (crowd.py)."""
+        if getattr(self, "crowd", None) is None:
+            return "pair"
+        now = time.time() if now is None else now
+        return crowd.room_size(len(self.world.other_players()),
+                               self._world_voice_log.coverage(now - 10.0, now))
+
+    def _voice_label(self, voice_fut, text: str, fallback: str, pan: float | None = None) -> str:
+        """Who said a line heard in the room, going by their voice (voices.py). Listener thread."""
+        if voice_fut is None:
+            return fallback
+        try:
+            emb, voiced = voice_fut.result(timeout=1.5)
+        except Exception:
+            return fallback
+        others = self.world.other_players()
+        heard = self.voice_book.identify(emb, voiced, others, time.time())
+        label = heard.label or fallback
+        named = self.voice_book.name_from_intro(heard.label, text, others)
+        if named:
+            label = named
+            print(f"[voice-id] that voice is {named} (they said so)")
+        elif heard.how == "named":
+            print(f"[voice-id] new voice, and {label} is the only one not heard yet: that's them")
+        log.info("[voice-id] %s (%s, score %.2f, %.1fs of voice%s)", label, heard.how, heard.score, voiced,
+                 "" if pan is None else f", balance {pan:+.2f}")
+        return label
+
+    def _glance_at(self, who: str):
+        """Someone spoke, but not to her: remember them as the next person to glance at."""
+        if getattr(self, "group_gaze", None) is not None and getattr(self, "face_speaker_enabled", False):
+            self._bg(self.face_speaker(who, role="heard"))
+
     def _remember_self_sentence(self, text: str):
         norm = _norm_text(text)
+        if norm and text.strip().endswith("?"):
+            self._last_question_ts = time.time()
         if norm:
             self._recent_self.append((_word_set(text), norm))
             self._recent_self = self._recent_self[-12:]
@@ -760,23 +847,36 @@ class LunaInVRChat:
             if not self.world.is_self(name):
                 self._nametag_seen[name.lower()] = (ox - head_yaw / 34.0, now)
 
-    async def face_speaker(self, user: str, offset_x: float | None = None) -> bool:
+    async def face_speaker(self, user: str, offset_x: float | None = None, role: str = "addressed") -> bool:
         """Lock her eyes on the person who is talking to her. Uses where their nametag was last read
         (or `offset_x`, e.g. their chat bubble). If they're out of view, turns toward the side they
-        were last seen on. Returns True if she locked onto someone."""
+        were last seen on. Returns True if she locked onto someone.
+        role: 'heard' (spoke nearby) < 'addressed' (spoke to her) < 'answering' (she is replying)."""
         pt = getattr(self, "person_tracker", None)
         if pt is None or not self.face_speaker_enabled or self.world.wrong_account():
             return False
         now = time.time()
         name = self._nametag_for(user)
         key = (name or user or "?").lower()
-        if self._facing[0] == key and now - self._facing[1] < 3.0:
-            return False
         ox = offset_x
         seen = self._nametag_seen.get(name.lower()) if name else None
         if ox is None and seen is not None and now - seen[1] < 3.0:
             ox = seen[0] + self._head_yaw_now() / 34.0  # where that nametag is in her view right now
-        if ox is not None and abs(ox) <= 1.05:
+        gg = getattr(self, "group_gaze", None)
+        if gg is not None:
+            # Group gaze decides: priorities, a minimum hold, and no lock unless a body is really there
+            in_view = ox if ox is not None and abs(ox) <= 1.05 else None
+            before = gg.home_id
+            tid = gg.look_at(key, None if in_view is None else max(-1.0, min(1.0, in_view)), 640.0, now, role)
+            if tid is not None:
+                if gg.home_id == tid and tid != before:
+                    print(f"[eyes] facing {user or 'the speaker'} (person #{tid})")
+                return True
+            if role == "heard":
+                return False  # only a glance: never turn her body for it
+        if self._facing[0] == key and now - self._facing[1] < 3.0:
+            return False
+        if gg is None and ox is not None and abs(ox) <= 1.05:
             before = pt.locked_id
             tid = pt.lock_nearest(max(-1.0, min(1.0, ox)), 640.0)
             if tid is not None:
@@ -840,26 +940,51 @@ class LunaInVRChat:
 
     _WHISPER_NOISE = {"", ".", "...", "you", "you.", "thank you", "thank you.", "thanks for watching", "thanks for watching!"}
 
+    def _stt_prompt(self) -> str:
+        """Names in the room + Luna's last line, for speech-to-text (hearing.py)."""
+        try:
+            names = [HOST_NAME, *self.world.other_players()]
+            lines = list(getattr(self.ai, "variety").lines)
+            return hearing.stt_prompt(names, lines[-1] if lines else None)
+        except Exception:
+            return hearing.stt_prompt([HOST_NAME])
+
     def _transcribe_audio(self, rec, audio_data) -> str:
         """Uses fast Groq whisper-large-v3-turbo (~0.18s) when GROQ_API_KEY is set, else Google STT."""
         groq_key = os.getenv("GROQ_API_KEY", "").strip()
-        if groq_key:
+        # Rate limited (429): Google STT for a bit instead of 3 s retries that delay every reply
+        if groq_key and time.time() >= getattr(self, "_groq_stt_cooldown_until", 0.0):
             try:
                 client = getattr(self, "_groq_stt", None)
                 if client is None:
                     from groq import Groq
-                    client = Groq(api_key=groq_key)
+                    client = Groq(api_key=groq_key, max_retries=0)
                     self._groq_stt = client
                 wav_bytes = audio_data.get_wav_data(convert_rate=16000, convert_width=2)
-                resp = client.audio.transcriptions.create(
-                    file=("speech.wav", wav_bytes),
-                    model="whisper-large-v3-turbo",
-                    language="en",
-                )
+                # Context tips Whisper toward the right sound-alike: who's here + what she just said
+                prompt = self._stt_prompt()
+                resp = None
+                for i, model in enumerate(hearing.stt_models()):
+                    try:
+                        resp = client.audio.transcriptions.create(
+                            file=("speech.wav", wav_bytes), model=model, language="en",
+                            **({"prompt": prompt} if prompt else {}),
+                        )
+                        break
+                    except Exception as e:
+                        last = i == len(hearing.stt_models()) - 1
+                        if last or not ("429" in str(e) or "rate_limit" in str(e).lower()):
+                            raise
                 text = (getattr(resp, "text", None) or "").strip()
-                return "" if text.lower() in self._WHISPER_NOISE else text
+                if text.lower() in self._WHISPER_NOISE or hearing.is_prompt_echo(text, prompt):
+                    return ""
+                return text
             except Exception as e:
-                log.warning("Groq Whisper STT failed (%s); falling back to Google STT", e)
+                if "429" in str(e) or "rate_limit" in str(e).lower():
+                    self._groq_stt_cooldown_until = time.time() + STT_RATE_LIMIT_PAUSE_S
+                    print(f"[ears] Groq speech-to-text rate limited: using Google STT for {STT_RATE_LIMIT_PAUSE_S:.0f}s")
+                else:
+                    log.warning("Groq Whisper STT failed (%s); falling back to Google STT", e)
         import speech_recognition as sr
         if rec is None:
             # WASAPI world-ears path has no Recognizer of its own
@@ -911,6 +1036,7 @@ class LunaInVRChat:
                                 continue
                         text = self._transcribe_audio(rec, audio)
                         timing = {
+                            "src": "mic" if tag == "mic" else "",
                             # listen() returns after pause_threshold of silence, so speech really ended earlier
                             "spoke_end": t_heard - rec.pause_threshold,
                             "heard": t_heard,
@@ -920,6 +1046,11 @@ class LunaInVRChat:
                             # Her own voice leaking from speakers into this input
                             log.debug("[%s] ignored Luna's own echo: %s", tag, text)
                             text = ""
+                        if text and tag == "mic":
+                            # so her VRChat ears don't answer the same sentence again
+                            self._mic_heard = (self._mic_heard + [(t_heard, _word_set(text))])[-6:]
+                            self._mic_joiner.feed(text, timing)  # -> _emit_mic_line (waits if cut off mid-sentence)
+                            continue
                         if text:
                             who = speaker_label
                             if tag == "world-ears":
@@ -934,6 +1065,19 @@ class LunaInVRChat:
                         log.warning("[%s] listener error: %s", tag, e)
         except Exception as e:
             print(f"[{tag}] could not open audio input: {e}")
+
+    def _emit_mic_line(self, text: str, timing: dict | None):
+        """A finished line from your microphone (called by the fragment joiner, maybe from its timer)."""
+        if ear_gate.heard_already(_word_set(text), time.time(), list(self._world_heard)):
+            log.info("[mic] her VRChat ears already got that one: %s", text[:60])
+            return
+        if (turn_taking.is_backchannel(text) and time.time() - self._last_question_ts > 20.0
+                and not getattr(self.games, "active", False)):
+            print(f"[mic] (not a turn: \"{text}\")")  # a lone "yeah" / "okay" when she hadn't asked anything
+            return
+        print(f"\n[mic heard {HOST_NAME}] {text}")
+        self.osc.typing(True)
+        self.push(HOST_NAME, text, True, timing=timing)
 
     def start_all_ears(self):
         """Starts listening to your microphone (and optional VRCHAT_WORLD_LISTEN_DEVICE if explicitly configured)."""
@@ -973,23 +1117,35 @@ class LunaInVRChat:
             import pyaudiowpatch as pyaudio
             import speech_recognition as sr
 
+            from platforms.vrchat import process_audio
+
+            ears = process_audio.world_ears_mode()
+            if ears == "off":
+                print("[world-ears] OFF (VRCHAT_WORLD_EARS=off): she hears your mic and the chatbox only.")
+                return
             pa = pyaudio.PyAudio()
             try:
-                wasapi_info = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
-                default_out = pa.get_device_info_by_index(wasapi_info["defaultOutputDevice"])
                 loopback = None
-                for lb in pa.get_loopback_device_info_generator():
-                    if default_out["name"] in lb["name"]:
-                        loopback = lb
-                        break
-                if loopback is None:
-                    print("[world-ears] No WASAPI loopback device found; skipping auto world-ears.")
-                    return
-
-                rate = int(loopback["defaultSampleRate"])
-                channels = min(2, max(1, int(loopback["maxInputChannels"])))
-                # (pcm, speech_end_ts, endpoint_fired_ts)
-                utt_q: queue.Queue[tuple[bytes, float, float]] = queue.Queue(maxsize=8)
+                if ears == "vrchat":
+                    # Only what HER VRChat plays (the players around her), never Discord / videos / music
+                    rate, channels = process_audio.RATE, process_audio.CHANNELS
+                else:
+                    wasapi_info = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
+                    default_out = pa.get_device_info_by_index(wasapi_info["defaultOutputDevice"])
+                    for lb in pa.get_loopback_device_info_generator():
+                        if default_out["name"] in lb["name"]:
+                            loopback = lb
+                            break
+                    if loopback is None:
+                        print("[world-ears] No WASAPI loopback device found; skipping auto world-ears.")
+                        return
+                    rate = int(loopback["defaultSampleRate"])
+                    channels = min(2, max(1, int(loopback["maxInputChannels"])))
+                # (pcm, speech_end_ts, endpoint_fired_ts, speech_start_ts, left/right balance)
+                utt_q: queue.Queue[tuple[bytes, float, float, float, float | None]] = queue.Queue(maxsize=8)
+                from concurrent.futures import ThreadPoolExecutor
+                voice_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-id")
+                pan_meter = voices.PanMeter()
                 buf: list[np.ndarray] = []
                 in_speech = False
                 last_voice_ts = 0.0
@@ -998,19 +1154,27 @@ class LunaInVRChat:
                 def _cb(in_data, _frame_count, _time_info, _status):
                     nonlocal buf, in_speech, last_voice_ts, speech_start_ts
                     now = time.time()
+                    if self.speaking or now - self._last_speak_end_ts < ear_gate.SELF_TAIL_S:
+                        self._self_voice_log.mark(now)
                     arr = np.frombuffer(in_data, dtype=np.int16)
+                    stereo = None
                     if channels > 1:
-                        arr = arr.reshape(-1, channels).mean(axis=1).astype(np.int16)
+                        stereo = arr.reshape(-1, channels)
+                        arr = stereo.mean(axis=1).astype(np.int16)
                     rms = float(np.sqrt(np.mean((arr.astype(np.float32) / 32768.0) ** 2))) if len(arr) else 0.0
                     if rms > 0.009:
                         if not self.speaking:
                             self._world_speech_ts = now
+                            self._world_voice_log.mark(now)
                         if not in_speech:
                             in_speech = True
                             speech_start_ts = now
                             buf.clear()
+                            pan_meter.reset()
                         last_voice_ts = now
                         buf.append(arr)
+                        if stereo is not None:
+                            pan_meter.add(stereo)
                     elif in_speech:
                         buf.append(arr)
                         # 0.7s of silence = end of their sentence (short enough to feel responsive)
@@ -1018,32 +1182,44 @@ class LunaInVRChat:
                             if len(buf) >= 5:
                                 pcm = np.concatenate(buf).tobytes()
                                 try:
-                                    utt_q.put_nowait((pcm, last_voice_ts, now))
+                                    utt_q.put_nowait((pcm, last_voice_ts, now, speech_start_ts, pan_meter.value()))
                                 except queue.Full:
                                     pass
                             buf.clear()
                             in_speech = False
                     return (None, pyaudio.paContinue)
 
-                stream = pa.open(
-                    format=pyaudio.paInt16,
-                    channels=channels,
-                    rate=rate,
-                    frames_per_buffer=2048,
-                    input=True,
-                    input_device_index=loopback["index"],
-                    stream_callback=_cb,
-                )
-                stream.start_stream()
-                print(f"[world-ears] Auto-listening to VRChat friends via WASAPI Loopback: '{loopback['name']}'")
+                if loopback is None:
+                    threading.Thread(target=process_audio.feed_luna_vrchat,
+                                     args=(lambda pcm: _cb(pcm, 0, None, 0),), daemon=True).start()
+                else:
+                    stream = pa.open(
+                        format=pyaudio.paInt16,
+                        channels=channels,
+                        rate=rate,
+                        frames_per_buffer=2048,
+                        input=True,
+                        input_device_index=loopback["index"],
+                        stream_callback=_cb,
+                    )
+                    stream.start_stream()
+                    print(f"[world-ears] Listening to EVERYTHING your PC plays ('{loopback['name']}'), "
+                          "Discord and videos included (VRCHAT_WORLD_EARS=all)")
 
                 last_world_reply_ts = 0.0
                 while True:
-                    pcm, t_spoke_end, t_heard = utt_q.get()
+                    pcm, t_spoke_end, t_heard, t_spoke_start, pan = utt_q.get()
                     try:
+                        if (ears == "vrchat" and ear_gate.ear_gate_enabled()
+                                and self._kai_voice_log.coverage(t_spoke_start, t_spoke_end) >= ear_gate.KAI_COVERAGE):
+                            log.debug("[world-ears] that was Kai's avatar (he's heard by mic): skipped")
+                            continue  # before paying for speech-to-text
+                        # Whose voice is it? Worked out next to speech-to-text, so it adds no delay (voices.py)
+                        voice_fut = (voice_pool.submit(self.voice_embedder.embed, pcm, rate)
+                                     if self.voice_embedder.available() and self.world.other_players() else None)
                         audio_data = sr.AudioData(pcm, sample_rate=rate, sample_width=2)
                         text = self._transcribe_audio(None, audio_data)
-                        timing = {"spoke_end": t_spoke_end, "heard": t_heard, "stt": time.time()}
+                        timing = {"src": "world", "spoke_end": t_spoke_end, "heard": t_heard, "stt": time.time()}
                         if not text:
                             continue
                         if self._is_own_echo(text):
@@ -1053,24 +1229,37 @@ class LunaInVRChat:
                         low = text.lower().strip()
                         words = low.split()
                         called_luna = any(w in low for w in ("luna", "kairu", "hey ai", "ai bot", "vtuber"))
-                        addressed = called_luna or ("?" in text) or any(
-                            w in words for w in ("you", "your", "you're", "hello", "hi", "hey", "follow", "dance", "wave")
-                        )
-
-                        # Don't jump in on tiny background noise or interrupt everyone's side conversations
-                        if not called_luna and len(words) < 3:
-                            continue
-                        # Lines aimed at her (name / question / greeting) always get queued for their turn.
-                        # Side chatter not directed at Luna: unchanged, only chime in occasionally after 15s of quiet.
-                        if not addressed:
-                            since_spoke = 0.0 if self.speaking else (
-                                time.time() - max(self._last_speak_end_ts, last_world_reply_ts)
-                            )
-                            if since_spoke < 15.0 or random.random() > 0.25:
+                        if ears == "vrchat":
+                            why = ear_gate.verdict(t_spoke_start, t_spoke_end, self._kai_voice_log,
+                                                   self._self_voice_log, called_luna,
+                                                   _word_set(text), list(self._mic_heard))
+                            if why != "ok":
+                                log.info("[world-ears] ignored (%s): %s", why, text[:60])
                                 continue
-
-                        who = self._world_speaker_label()
+                        who = self._voice_label(voice_fut, text, self._world_speaker_label(), pan)
+                        now_t = time.time()
+                        size = self._room_size(now_t)
+                        if size == "pair":
+                            # One other player (or VRCHAT_CROWD=false): lines aimed at her (name / question /
+                            # greeting) are answered, side chatter only now and then after 15s of quiet.
+                            since_spoke = 0.0 if self.speaking else (
+                                now_t - max(self._last_speak_end_ts, last_world_reply_ts))
+                            d = crowd.legacy_decide(text, called_luna, since_spoke)
+                        else:
+                            # A group: answer what is said to her, remember the rest as room talk (crowd.py)
+                            gg = self.group_gaze
+                            d = self.crowd.hear(who, text, now_t, named=called_luna, size=size,
+                                                players=self.world.other_players(),
+                                                busy=self._world_voice_log.coverage(now_t - 10.0, now_t),
+                                                near=bool(gg is not None and gg.someone_in_front(now_t)))
+                        if not d.speak:
+                            log.info("[world-ears] (%s: \"%s\")", d.reason, text[:60])
+                            if size != "pair" and self.loop is not None:   # a glance at whoever is talking
+                                self.loop.call_soon_threadsafe(self._glance_at, who)
+                            continue
+                        timing["why"], timing["hard"] = d.reason, d.hard
                         last_world_reply_ts = time.time()
+                        self._world_heard = (self._world_heard + [(last_world_reply_ts, _word_set(text))])[-6:]
                         print(f"\n[world-ears heard {who}] {text}")
                         self.osc.typing(True)
                         self.push(who, text, True, timing=timing)
@@ -1118,10 +1307,12 @@ class LunaInVRChat:
         tag: str = "luna",
         allow_roam_action: bool = False,
         timing: dict | None = None,
+        context: str | None = None,
     ) -> str:
         """
         Streams the LLM reply sentence by sentence straight into TTS + playback, so Luna starts
         talking as soon as her FIRST sentence is written instead of waiting for the whole reply.
+        `context`: a note the brain reads with this turn only (what the room was saying, crowd.py).
         """
         t = timing if timing is not None else {}
         loop = asyncio.get_running_loop()
@@ -1133,7 +1324,8 @@ class LunaInVRChat:
         self.osc.typing(True)
         self._set_thinking(True)
         gen = asyncio.ensure_future(
-            asyncio.to_thread(self.ai.generate_response_stream, prompt, "VRChat", user, on_sentence)
+            asyncio.to_thread(self.ai.generate_response_stream, prompt, "VRChat", user, on_sentence,
+                              **({"context": context} if context else {}))
         )
         # Runs on the loop after every sentence put above, so None always arrives last
         gen.add_done_callback(lambda _f: sent_q.put_nowait(None))
@@ -1190,6 +1382,8 @@ class LunaInVRChat:
             if timing is not None and "voice" not in timing:
                 timing["voice"] = time.time()
             self.osc.vr_tracker.set_speech_envelope(samples, 48000)
+            if getattr(self, "group_gaze", None) is not None:   # eyes on her partner as she starts and ends
+                self.group_gaze.sentence(time.time(), len(samples) / 48000.0)
             # One emotion drives voice (already synthesized), face and body language together
             self.osc.apply_emotion_face(emo)
             self.osc.vr_tracker.set_emotion(emo)
@@ -1272,6 +1466,8 @@ class LunaInVRChat:
             self.speaking = False
             self._last_speak_end_ts = time.time()
             self.last_activity = self._last_speak_end_ts
+            if getattr(self, "group_gaze", None) is not None:
+                self.group_gaze.reply_done(self._last_speak_end_ts)
         return " ".join(spoken)
 
     # ── Single perception loop (5 Hz) + motor reactions ────────────────────
@@ -1446,7 +1642,13 @@ class LunaInVRChat:
         self._trk_last_yaw = head_yaw
         pt = self.person_tracker
         pt.update(boxes, now, w, shift)
-        target = pt.target(now, w)
+        gg = getattr(self, "group_gaze", None)
+        if gg is not None:
+            # No wandering glances while she is walking up to / following someone
+            walking = self._approaching or getattr(self, "_approach_goal", None) is not None
+            target = gg.target(now, w, h, speaking=self.speaking, allow_glance=not walking)
+        else:
+            target = pt.target(now, w)
         if target is not None:
             if pt.lock_changed:
                 print(f"[eyes] locked on person #{target.id} ({sum(t.seen_now for t in pt.tracks)} in view)")
@@ -1467,6 +1669,11 @@ class LunaInVRChat:
         if self.use_vr:
             # head-relative, minus any deliberate head turn (gesture / thinking glance) at capture time
             self.osc.vr_tracker.nudge_gaze(gx, gy, head_extra=self._cap_head_extra)
+        if getattr(self, "group_gaze", None) is not None and self.group_gaze.glancing:
+            # A glance is eyes and neck only: hands, feet and the walk learner stay on her person
+            if not self._approaching and self._approach_goal is None:
+                self.osc.stop_drive()
+            return
         bearing = self._target_bearing()
         if self.use_vr:
             self.osc.vr_tracker.set_reach_target(bearing, hr)  # hands aim at the real person
@@ -1610,6 +1817,7 @@ class LunaInVRChat:
             tag="luna",
             allow_roam_action=bool(requested_action),
             timing=t,
+            context=self._crowd_context(user),
         )
 
     # ── Liveliness: blinking + attentive listening nods ────────────────────
@@ -1646,6 +1854,7 @@ class LunaInVRChat:
         frame, and names the writer when their nametag is visible under the bubble.
         """
         pending: dict[str, int] = {}  # bubble text -> consecutive sightings
+        self._chatbox_skipped: set[str] = set()  # so each skipped bubble is logged once
         main_user = os.getenv("VRCHAT_MAIN_USER", "DumAlcoholicPa3").strip().lower()
         while True:
             await asyncio.sleep(1.2)
@@ -1663,6 +1872,16 @@ class LunaInVRChat:
                 avatar_boxes = None  # YOLO only runs if a bubble has no nametag under it
 
                 now = time.time()
+                # A VRChat menu open in her window: its labels aren't chat. Skip it, and a few seconds after
+                if looks_like_vrchat_menu([b["text"] for b in bubbles]):
+                    if now >= getattr(self, "_menu_open_until", 0.0):
+                        log.info("[chatbox-eye] VRChat menu open in Luna's window: not reading chat")
+                    self._menu_open_until = now + MENU_QUIET_S
+                    pending.clear()
+                    continue
+                if now < getattr(self, "_menu_open_until", 0.0):
+                    pending.clear()
+                    continue
                 # Prune old seen bubbles after 25s (same message re-sent later counts again)
                 self._seen_chatboxes = {k: ts for k, ts in self._seen_chatboxes.items() if now - ts < 25.0}
                 players_norm = {_norm_text(p) for p in players}
@@ -1675,6 +1894,14 @@ class LunaInVRChat:
                         continue
                     if self.world.is_self(b["text"]) or (b.get("author") and self.world.is_self(b["author"])):
                         continue  # her own name / her own chat bubble (mirror), not someone talking
+                    # Junk the OCR picks up: half a nametag, or (by default) anything with no nametag under it
+                    ok, why = chatbox_filter.should_answer(
+                        b["text"], b.get("author"), players + self.world.self_names + [main_user])
+                    if not ok:
+                        if norm not in self._chatbox_skipped:
+                            self._chatbox_skipped.add(norm)
+                            log.info("[chatbox-eye] not answering \"%s\" (%s)", b["text"][:40], why)
+                        continue
                     # A real chat bubble floats over a player: nametag under it, or an avatar below it.
                     # Text on walls/signs (e.g. "Launch Pad") has neither -> remember it as scenery.
                     if not b.get("tag_below"):
@@ -1794,6 +2021,9 @@ class LunaInVRChat:
             names = [n for n in names if n != "offer_game"]
         if getattr(self, "is_seated", False):
             names = [n for n in names if not SKILLS[n].moves]  # she's in a seat: nothing that walks
+        if stay_engaged_enabled():  # don't wander off / look around while someone's hanging out with her
+            names = engaged_skills(names, seen_ago_s=now - getattr(self, "_last_person_seen_ts", 0.0),
+                                   talked_ago_s=now - getattr(self, "last_user_activity", 0.0))
         return names
 
     def offer_game(self):
@@ -1976,11 +2206,36 @@ class LunaInVRChat:
             None,
         )
 
+    def _check_luna_mic(self, mic: str) -> bool:
+        """Warns (once per device) when her VRChat isn't listening to VB-Cable: she'd broadcast YOUR mic."""
+        from luna.audio_devices import is_vb_cable_mic, query_devices, vb_cable_mic_name
+        if is_vb_cable_mic(mic):
+            if getattr(self, "_mic_warned", ""):
+                print(f"[audio] Luna's VRChat mic is now '{mic}' - her voice reaches VRChat again")
+            self._mic_warned = ""
+            return True
+        if getattr(self, "_mic_warned", "") != mic:
+            self._mic_warned = mic
+            try:
+                cable = vb_cable_mic_name(query_devices()) or "CABLE Output (VB-Audio Virtual Cable)"
+            except Exception:
+                cable = "CABLE Output (VB-Audio Virtual Cable)"
+            print()
+            print("!" * 64)
+            print(f"[audio] Luna's VRChat is using '{mic}' as her mic: she broadcasts YOUR voice, not hers.")
+            print(f"        In HER VRChat window: Settings > Audio > Microphone > '{cable}'")
+            print("!" * 64)
+            print()
+        return False
+
     async def on_vrc_event(self, kind: str, value: str):
         """
         Triggered by the VRChat log watcher (as its own task, so it never blocks log tailing).
         Never speaks directly: it only enqueues events for the conductor.
         """
+        if kind == "mic_device":
+            self._check_luna_mic(value)
+            return
         if kind == "invite_received":
             # Triggered ONLY when you click 'Invite' on kairu! in VRChat (never loops!)
             print(f"\n[vrchat] Invite received from Kai -> auto-accepting world: {value}")
@@ -2060,6 +2315,8 @@ class LunaInVRChat:
         merged.sort(key=lambda e: e.seq)
         latest = merged[-1]
         print(f"[queue] merged {len(merged)} messages from {ev.user}")
+        if any(e.timing.get("hard") for e in merged):
+            latest.timing["hard"] = True  # one of them was clearly said to her: the merged line is too
         return replace(
             latest,
             seq=ev.seq,
@@ -2147,6 +2404,33 @@ class LunaInVRChat:
             except Exception:
                 log.debug("background vision refresh failed", exc_info=True)
 
+    def _crowd_context(self, user: str) -> str | None:
+        """What the room was saying since she last spoke, plus how to answer in a group (crowd.py)."""
+        if getattr(self, "crowd", None) is None:
+            return None
+        now = time.time()
+        return self.crowd.turn_context(user, now, self._room_size(now),
+                                       len(self.world.other_players()) + 1) or None
+
+    def _idle_ok(self) -> bool:
+        if getattr(self, "crowd", None) is None:
+            return True
+        now = time.time()
+        return self.crowd.idle_ok(now, self._world_speech_ts, self._room_size(now),
+                                  self._world_voice_log.coverage(now - 10.0, now))
+
+    def _note_reply(self, ev: LunaEvent, since: float):
+        """After a turn: tell the crowd logic who she just answered and whether she asked something."""
+        if getattr(self, "crowd", None) is None:
+            return
+        if not any(ts >= since for ts, _n in getattr(self, "_recent_self_ts", [])[-4:]):
+            return  # she didn't actually say anything (empty reply, model error)
+        chat = ev.kind == "chat"
+        self.crowd.replied(ev.user if chat else None, self._last_speak_end_ts,
+                           asked=getattr(self, "_last_question_ts", 0.0) >= since,
+                           world=not chat or ev.timing.get("src") == "world",
+                           why=ev.timing.get("why", ""))
+
     async def conductor_loop(self):
         """Pulls one event at a time (highest priority first), drops stale ones, and speaks."""
         while True:
@@ -2159,14 +2443,41 @@ class LunaInVRChat:
                 continue
             if ev.kind == "chat":
                 ev = self._merge_pending_chat(ev)
+                src = ev.timing.get("src")
+                waited = 0.0
+                # Still talking? Let them finish, then answer the whole thing once (turn_taking.py).
+                # The "still talking" signal must share a clock with the line itself:
+                if src == "mic" and getattr(self, "_kai_voice_seen", False):
+                    waited = await turn_taking.wait_for_floor(   # your avatar's Voice signal (this PC)
+                        self._kai_voice_log.last, self.events.qsize,
+                        line_end_ts=ev.timing.get("spoke_end"), resumed_s=turn_taking.RESUMED_MIC_S)
+                elif src == "world":
+                    now = time.time()
+                    size = self._room_size(now)  # in a group she waits for a longer gap (crowd.py)
+                    waited = await turn_taking.wait_for_floor(   # what her own VRChat is playing
+                        lambda: self._world_speech_ts, self.events.qsize,
+                        noisy_share=self._world_voice_log.coverage(now - 10.0, now),
+                        line_end_ts=ev.timing.get("spoke_end"),
+                        quiet_s=crowd.quiet_s(size), max_wait_s=crowd.max_wait_s(size))
+                    still_talking = time.time() - self._world_speech_ts < crowd.quiet_s(size)
+                    if size != "pair" and not self.crowd.still_wanted(
+                            ev.timing.get("hard", True), ev.timing.get("heard", ev.created), still_talking, size):
+                        log.info("[turn] let \"%s\" pass: the moment is gone", ev.text[:40])
+                        self.osc.typing(False)
+                        continue
+                if waited:
+                    ev = self._merge_pending_chat(ev)
+                    log.info("[turn] waited %.1fs for %s to finish", waited, ev.user)
                 if ev.heard and self.args.wake_word and not is_luna_mentioned(ev.text):
                     continue
-            ev.timing["picked"] = time.time()
+            elif ev.priority >= P_IDLE and not self._idle_ok():
+                continue  # a thought of her own, but the group is mid-conversation: keep it to herself
+            ev.timing["picked"] = t_picked = time.time()
             self.busy = True
             try:
                 if ev.kind == "chat":
                     if ev.heard and getattr(self, "face_speaker_enabled", False):
-                        self._bg(self.face_speaker(ev.user))  # she looks at who she's answering
+                        self._bg(self.face_speaker(ev.user, role="answering"))  # she looks at who she's answering
                     await self.respond(ev.user, ev.text, ev.timing)
                     self._log_latency(ev)
                 else:
@@ -2176,6 +2487,7 @@ class LunaInVRChat:
             finally:
                 self.osc.typing(False)
                 self.busy = False
+                self._note_reply(ev, t_picked)
 
     # ── Main Entry Loop ────────────────────────────────────────────────────
 
@@ -2225,8 +2537,14 @@ class LunaInVRChat:
         elif world_dev:
             we_lbl = f"ON ({world_dev})"
         else:
-            we_lbl = "ON (Auto WASAPI Loopback on default speakers/headphones)"
+            from platforms.vrchat.process_audio import world_ears_mode
+            we_lbl = {"vrchat": "ON (only Luna's VRChat: no Discord / PC sounds)",
+                      "all": "ON (everything your PC plays, VRCHAT_WORLD_EARS=all)",
+                      "off": "OFF (VRCHAT_WORLD_EARS=off)"}[world_ears_mode()]
         print(f"  World Ears: {we_lbl}")
+        print(f"  Groups    : crowd rules {'ON' if self.crowd else 'OFF'} | group gaze "
+              f"{'ON' if self.group_gaze else 'OFF'} | voice ID "
+              f"{'ON' if self.voice_embedder.available() else 'OFF (see platforms/vrchat/voices.py)'}")
         print("=" * 64)
         print("Tip: Hold 'V' in VRChat to talk to Luna, or press 'F8' (or type 'toggle') to switch to Always-Listen!")
         print("Type below (or speak into your mic) to talk to Luna. Type 'quit' to exit.\n")
@@ -2324,19 +2642,25 @@ def main():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
+    from luna.console_log import start_console_log
+    console_log_path = start_console_log()  # before logging grabs stderr, so warnings are saved too
     logging.basicConfig(
         level=os.getenv("LUNA_LOG_LEVEL", "INFO").upper(),
         format="[%(levelname)s %(name)s] %(message)s",
     )
+    quiet_noisy_loggers()
     sys.argv[1:] = resolve_launch_flags(sys.argv[1:])
     args = parse_args()
     if args.list_devices:
         list_devices()
         return
     _kill_other_luna_brains()
+    if console_log_path:
+        print(f"[log] saving this session to {console_log_path}")
     use_vr = getattr(args, "vr", False) or os.getenv("VRCHAT_VR_MODE", "false").lower() in ("true", "1", "yes")
     if getattr(args, "resume", False):
         print("[brain] resuming: SteamVR and Luna's VRChat are left as they are")
+        _configure_vrchat_registry_for_luna()  # right mic name saved for her next VRChat start
     elif not getattr(args, "no_launch", False):
         if use_vr and not ensure_luna_vrchat_window(use_vr=True):
             args.vr = False  # SteamVR fallback: the agent must run its Desktop-mode body

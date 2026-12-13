@@ -124,8 +124,9 @@ user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 _PID_IS_LUNA: dict[int, bool] = {}
 
 
-def _is_luna_window(hwnd: int) -> bool:
-    """True if the window belongs to Luna's VRChat process (launched with --profile=1). Cached per PID."""
+def _is_luna_window(hwnd: int) -> bool | None:
+    """True if the window is Luna's VRChat (--profile=1), False if it's another profile (yours),
+    None if the process command line can't be read. Known answers are cached per PID."""
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     p = int(pid.value)
@@ -134,20 +135,32 @@ def _is_luna_window(hwnd: int) -> bool:
             import psutil
             cmd = " ".join(psutil.Process(p).cmdline()).lower()
             if not cmd:
-                return False  # unreadable: don't cache, fall back to size
+                return None  # unreadable: don't cache
             _PID_IS_LUNA[p] = "--profile=1" in cmd
         except Exception:
-            return False  # unknown (e.g. access denied): don't cache, fall back to size
+            return None  # unknown (e.g. access denied): don't cache
     return _PID_IS_LUNA[p]
 
 
-def find_luna_window():
-    """Luna's VRChat window: the --profile=1 process if identifiable, else the smallest VRChat window."""
-    wins = find_vrchat_windows()
+def pick_luna_window(wins: list, is_luna) -> tuple | None:
+    """
+    Luna's window from VRChat windows sorted smallest first. `is_luna(hwnd)` -> True / False / None.
+    Never a window known to be another profile (your own VRChat): with Luna's closed, she sees nothing
+    rather than your screen. Unknown windows are only guessed (smallest) when 2+ VRChat windows exist.
+    """
+    unknown = []
     for win in wins:
-        if _is_luna_window(win[0]):
+        who = is_luna(win[0])
+        if who:
             return win
-    return wins[0] if wins else None
+        if who is None:
+            unknown.append(win)
+    return unknown[0] if unknown and len(wins) >= 2 else None
+
+
+def find_luna_window():
+    """Luna's VRChat window (the --profile=1 process), or None if it isn't open."""
+    return pick_luna_window(find_vrchat_windows(), _is_luna_window)
 
 
 def _capture_hwnd_printwindow(hwnd: int, width: int, height: int) -> Image.Image | None:
@@ -185,6 +198,20 @@ def _capture_hwnd_printwindow(hwnd: int, width: int, height: int) -> Image.Image
         user32.ReleaseDC(hwnd, hwnd_dc)
 
 
+_NO_WINDOW_WARN_S = 60.0
+_last_no_window_warn = 0.0
+
+
+def _warn_no_luna_window():
+    """Once a minute at most: her eyes are off because her VRChat (--profile=1) isn't open."""
+    global _last_no_window_warn
+    now = time.time()
+    if now - _last_no_window_warn >= _NO_WINDOW_WARN_S:
+        _last_no_window_warn = now
+        print("[eyes] Luna's VRChat window (--profile=1) isn't open: her eyes are off until it is "
+              "(start_vrchat.bat opens it)")
+
+
 def capture_luna_vrchat_frame(max_w: int = 384, max_h: int = 216, save_debug: bool = True) -> Image.Image | None:
     """
     Captures Luna's VRChat window (identified by its --profile=1 process, else the smaller window),
@@ -194,6 +221,7 @@ def capture_luna_vrchat_frame(max_w: int = 384, max_h: int = 216, save_debug: bo
     win = find_luna_window()
     if win is None:
         # Do NOT fall back to full-desktop grab (which captures VS Code / black terminal!)
+        _warn_no_luna_window()
         return None
 
     hwnd, (l, t, r, b), _ = win
@@ -478,7 +506,7 @@ def _parse_vision_json(raw: str) -> dict:
 class VRChatVision:
     """
     Gives Luna real-time visual perception of her VRChat window.
-    Uses Gemini 2.5 Flash Vision (when GEMINI_API_KEY is set) or Groq qwen3.8-27b,
+    Uses Gemini (GEMINI_VISION_MODEL, default gemini-flash-lite-latest) with Groq qwen3.8-27b as fallback,
     with an automatic <20 ms zero-token local YOLOv8-nano fallback so she always
     tracks real characters without locking onto walls or burning cloud tokens.
     """
@@ -491,7 +519,7 @@ class VRChatVision:
             self.gemini_key = ""          # keep Gemini's free quota for other uses
         elif self.provider == "local":
             self.gemini_key = ""
-        self.gemini_model = os.getenv("GEMINI_VISION_MODEL", "gemini-2.5-flash").strip()
+        self.gemini_model = (os.getenv("GEMINI_VISION_MODEL", "") or "gemini-flash-lite-latest").strip()
         self.api_key = os.getenv("GROQ_API_KEY", "").strip()
         self.model = os.getenv("VISION_MODEL", "qwen/qwen3.8-27b").strip()
         self.last_scene: str = ""
@@ -632,24 +660,46 @@ class VRChatVision:
         )
 
     def _call_gemini_vision_sync(self, b64: str, prompt: str) -> dict:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent?key={self.gemini_key}"
+        # Key in a header, never in the URL: URLs end up in httpx's INFO log and in error messages
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent"
         payload = {
             "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg", "data": b64}}]}],
             "generationConfig": {"temperature": 0.25, "maxOutputTokens": 180},
         }
-        r = httpx.post(url, json=payload, timeout=10.0)
+        r = httpx.post(url, json=payload, headers={"x-goog-api-key": self.gemini_key}, timeout=8.0)
         r.raise_for_status()
         data = r.json()
         raw = data["candidates"][0]["content"]["parts"][0]["text"]
         return _parse_vision_json(raw)
 
+    def _redact(self, text: str) -> str:
+        for secret in (self.gemini_key, self.api_key):
+            if secret:
+                text = text.replace(secret, "<key>")
+        return re.sub(r"([?&]key=)[^&\s']+", r"\1<key>", text)
+
     def _call_vision_sync(self, img: Image.Image, question: str | None = None) -> dict:
         b64 = self._encode_jpeg_b64(img)
         prompt = self._build_vision_prompt(question)
 
-        # Prefer Gemini 2.5 Flash when GEMINI_API_KEY is configured (1,500 free looks/day)
+        # Prefer Gemini when GEMINI_API_KEY is configured (free looks/day); on failure, Groq vision below
         if self.gemini_key:
-            return self._call_gemini_vision_sync(b64, prompt)
+            try:
+                return self._call_gemini_vision_sync(b64, prompt)
+            except Exception as e:
+                status = getattr(getattr(e, "response", None), "status_code", None)
+                if status in (400, 401, 403, 404):
+                    # Model retired / key refused: it won't fix itself mid-session, stop paying the round trip
+                    print(f"[vision] Gemini '{self.gemini_model}' unusable (HTTP {status}); using "
+                          f"{'Groq vision' if self.api_key else 'local eyes'} for this session. "
+                          f"Set GEMINI_VISION_MODEL in .env (e.g. gemini-flash-lite-latest).")
+                    self.gemini_key = ""
+                elif status == 429:
+                    raise  # quota: look() puts the cloud on cooldown
+                else:
+                    print(f"[vision] Gemini failed ({self._redact(str(e))[:120]}); trying Groq vision")
+                if not self.api_key or self.provider == "gemini":
+                    raise
 
         if not self.api_key or self.provider in ("local", "gemini"):
             # local: never call a cloud model; gemini chosen but no key: don't silently use Groq
@@ -726,7 +776,7 @@ class VRChatVision:
                     self._cloud_cooldown_until = time.time() + cooldown
                     print("[eyes] Cloud vision quota reached — switched to Local YOLOv8 Eyes (0ms lag)!")
                 else:
-                    print(f"[vision] {e}")
+                    print(f"[vision] {self._redact(str(e))[:200]}")
                 res = await asyncio.to_thread(self._analyze_local_opencv, img)
 
         steer = res.get("steer", "look_around")
@@ -918,6 +968,25 @@ def read_chatbox_bubbles(img: Image.Image, known_names: list[str] | None = None,
         _ocr_log.debug("OCR failed", exc_info=True)
         return []
     return parse_chatbox_ocr(result, gray, h, w, known_names, tags_out)
+
+
+# VRChat's own menus (Quick Menu, Launch Pad, world/instance pages, settings). When one is open in
+# her window, every label in it looks like a "bubble"; none of it is someone talking.
+MENU_BUBBLE_COUNT = 4  # real chatboxes almost never show 4+ separate bubbles in one frame
+_MENU_TEXT_RE = re.compile(
+    r"help\.vrchat\.com|don'?t\s*panic|things\s*not\s*working|sorted\s*by|create\s*new\s*instance|"
+    r"who\s*can\s*join|instance\s*name|about\s*this\s*world|\binstances\b|friends\+|"
+    r"\bquick\s*menu\b|\blaunch\s*pad\b",
+    re.IGNORECASE,
+)
+
+
+def looks_like_vrchat_menu(texts: list[str]) -> bool:
+    """True when the frame's text is VRChat UI (menu open), not chat bubbles."""
+    texts = [t for t in texts if t and t.strip()]
+    if len(texts) >= MENU_BUBBLE_COUNT:
+        return True
+    return any(_MENU_TEXT_RE.search(t) for t in texts)
 
 
 def is_visual_question(text: str) -> bool:

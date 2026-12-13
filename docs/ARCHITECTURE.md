@@ -74,8 +74,11 @@ Supporting modules:
 | `vr_tracker.py` | Procedural head + hand poses (and legs with `VRCHAT_FBT=true`) for every action: hug, wave, clap, dance, calibrate, ... |
 | `vision.py` | Window capture (Win32 `PrintWindow`), YOLOv8n detection, wall avoidance, cloud vision. |
 | `person_tracker.py` | Gives YOLO boxes IDs across frames so she stays locked on one person. |
+| `group_gaze.py` | On top of the tracker in a group: who gets her eyes (answering > addressed > heard), a minimum hold, listening glances, ignores far-away boxes (`VRCHAT_GROUP_GAZE`). |
+| `crowd.py` | With 2+ other players: decides whether an overheard line is answered or only remembered, and builds the short `[Room: ...]` note sent with her next reply (`VRCHAT_CROWD`). |
+| `voices.py` | Speaker fingerprints (small ONNX model on CPU, in memory only) so lines in a group get a name or a stable "voice A" label (`VRCHAT_VOICE_ID`). |
 | `motion.py` | Walking controller that learns its own stopping distance (saved to `data/luna_motion.json`). |
-| `skills.py` | Small async routines her autonomy can choose; cancelled when someone talks to her. |
+| `skills.py` | Small async routines her autonomy can choose; cancelled when someone talks to her. `engaged_skills` stops her wandering off while someone is in view or talked recently (`VRCHAT_STAY_ENGAGED`). |
 | `avatar_sense.py` | Listens on OSC 9003 for her avatar's parameters (contacts, Seated, Grounded, ...) and `/avatar/change`. |
 | `avatar_profile.py` | Reads VRChat's OSC config for her current avatar (`LocalLow/VRChat/VRChat/OSC/usr_*/Avatars/<id>.json`) so `osc.py` only sends parameters the avatar has, as the right type. Optional per-avatar faces/emotes in `data/avatars/<id>.json`. Reloads on avatar change. |
 | `touch.py` | Reacts to headpats, boops and slaps instantly (no LLM), then says one short line. |

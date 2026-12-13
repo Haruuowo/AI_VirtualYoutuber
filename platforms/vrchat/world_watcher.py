@@ -43,6 +43,8 @@ RE_INVITE_WORLD = re.compile(r"Received Notification: <Notification [^>]*type:\s
 RE_JOIN = re.compile(r"\[Behaviour\] OnPlayerJoined ([^\r\n(]+)")
 RE_LEFT = re.compile(r"\[Behaviour\] OnPlayerLeft ([^\r\n(]+)")
 RE_LOCAL = re.compile(r'Initialized PlayerAPI "([^"]+)" is local')
+# The mic her VRChat really uses (it falls back to device 0 = your real mic if the chosen one is missing)
+RE_MIC = re.compile(r"uSpeak: SetInputDevice \d+ \(\d+ total\) '([^']+)'")
 
 
 def _name_key(name: str) -> str:
@@ -341,6 +343,7 @@ async def watch_vrchat_logs(state: VRChatWorldState, on_event, log_dir: Path | N
                 except OSError:
                     state.luna_log_is_profile1 = False
                 file_obj = current_path.open("r", encoding="utf-8", errors="ignore")
+                mic = ""
                 # Pre-scan existing file for current world & players without firing old events
                 for line in file_obj:
                     m_room = RE_ROOM.search(line)
@@ -358,6 +361,11 @@ async def watch_vrchat_logs(state: VRChatWorldState, on_event, log_dir: Path | N
                     m_local = RE_LOCAL.search(line)
                     if m_local:
                         state.luna_account = m_local.group(1).strip()
+                    m_mic = RE_MIC.search(line)
+                    if m_mic:
+                        mic = m_mic.group(1).strip()
+                if state.luna_log_is_profile1 and mic:
+                    _fire_event(on_event, "mic_device", mic)  # what her VRChat is using right now
 
             if file_obj:
                 line = file_obj.readline()
@@ -385,6 +393,9 @@ async def watch_vrchat_logs(state: VRChatWorldState, on_event, log_dir: Path | N
                     m_local = RE_LOCAL.search(line)
                     if m_local:
                         state.luna_account = m_local.group(1).strip()
+                    m_mic = RE_MIC.search(line)
+                    if m_mic and state.luna_log_is_profile1:
+                        _fire_event(on_event, "mic_device", m_mic.group(1).strip())
                     line = file_obj.readline()
 
             await asyncio.sleep(1.0)

@@ -113,7 +113,7 @@ class SassyDatasetRetriever:
         examples = self.retrieve_examples(query, top_k=2, random_anchors=1)
         if not examples:
             return ""
-        lines = ["[STYLE EXAMPLES - copy the tone only, never the facts or events in them:]"]
+        lines = ["[STYLE EXAMPLES - copy the energy only (keep yours kinder), never their jokes, facts or events:]"]
         for ex in examples:
             act = ex.get("action", "stare_smug")
             lines.append(f"- User: \"{ex['instruction']}\" -> Luna: \"[action:{act}] {ex['output']}\"")

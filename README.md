@@ -109,7 +109,7 @@ Luna runs as an **independent player in her own VRChat window (`--profile=1`, OS
 ### 2. AI Eyes (YOLOv8-Nano Real-Time Tracking + Multimodal Vision)
 - [`platforms/vrchat/vision.py`](platforms/vrchat/vision.py) captures Luna's VRChat window in the background via Win32 `PrintWindow` (`PW_RENDERFULLCONTENT`).
 - **Local YOLOv8-nano (`yolov8n.pt`):** Detects nearby avatars in `~25 ms` on CPU (0 API tokens), filters out her own 3rd-person head, and smoothly turns her gaze and 3D VR head to face whoever is talking to her.
-- **OpenCV Wall Avoidance & Cloud Scene Vision:** Automatically turns away from blank walls while roaming, and uses **Gemini 2.5 Flash / Groq Qwen3.8 Vision** to inspect avatars, outfits, mirrors, and room details when asked (*"what do you see?"*, *"look at my avatar"*).
+- **OpenCV Wall Avoidance & Cloud Scene Vision:** Automatically turns away from blank walls while roaming, and uses **Gemini Flash-Lite (falls back to Groq Qwen3.8 Vision)** to inspect avatars, outfits, mirrors, and room details when asked (*"what do you see?"*, *"look at my avatar"*).
 
 ### 3. Quick Start (Two VRChat Windows on One PC)
 1. **Enable OSC in Luna's VRChat:** Open the in-game Action Menu (`R`) $\rightarrow$ **Options** $\rightarrow$ **OSC** $\rightarrow$ **Enabled**.

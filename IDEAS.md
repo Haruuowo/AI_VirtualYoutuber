@@ -17,7 +17,15 @@ A parking lot for ideas about Luna. Drop anything here, even half-baked. Move an
 ## 🔥 Next up
 Ideas we actually want to do soon.
 
-_(empty)_
+### Live-test and tune group mode
+- **Added:** 2026-12-12
+- **Area:** VRChat
+- **Why:** group handling (crowd rules, group gaze, voice fingerprints) is built and passes offline tests, but has not been tried with real people yet.
+- **Notes:** after a session with 2+ friends, read `data/logs/` for:
+  - `[voice-id]` lines: scores for the same person should sit well above `VRCHAT_VOICE_MATCH` (0.55) and different people below `VRCHAT_VOICE_NEW` (0.35). Only tested on synthetic voices so far.
+  - `[world-ears] (reason: "...")` lines: was anything said to her dropped, or side talk answered?
+  - `balance` values in the `[voice-id]` lines against where the speaker stood: if left/right is reliable, use it to bind voices to nametags and to aim her eyes at an unnamed speaker.
+  - Still open: VRChat's blue nametag glow while someone talks could confirm the speaker by sight (needs one screenshot of a talking player to get the colour).
 
 ---
 
@@ -46,6 +54,9 @@ Ideas that shipped. Add the commit or PR.
 - **Desktop "light mode"**: `start_vrchat_desktop.bat`, built-in emotes for every action, automatic fallback when SteamVR can't start
 - **Cheaper vision**: background looks skip the cloud when the view hasn't changed
 
+- **Calm in a crowd** (2026-12-12, not committed yet): with 2+ other players she answers what is said to her and only listens to the rest, remembers the room talk for her next reply, waits for a longer gap, keeps group replies to one sentence — `crowd.py`
+- **Knows where to look in a group** (2026-12-12): gaze priorities, minimum hold, listening glances, ignores far-away avatars — `group_gaze.py`
+- **Tells voices apart** (2026-12-12): voice fingerprints give group lines a name or a stable "voice A" label — `voices.py`
 - **Full-body tracking support** (off by default), calibrate command, leg moves — `8ed5866`
 - **Body awareness** (stuck / seated / falling) and voice mini-games — `623e6be`
 - **Fluid walk, reaching hands, seven new body moves** — `a4bb4a7`

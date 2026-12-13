@@ -352,12 +352,9 @@ class VoiceHandler:
 
     @staticmethod
     def _find_output_device(query: str) -> tuple[int | None, str | None]:
-        if not query:
-            return None, None
-        for i, device in enumerate(sd.query_devices()):
-            if query.lower() in device['name'].lower() and device['max_output_channels'] > 0:
-                return i, device['name']
-        return None, None
+        # Also finds VB-Cable after Windows renames it ("Speakers (2- VB-Audio Virtual Cable)")
+        from luna.audio_devices import find_output_device
+        return find_output_device(query, list(sd.query_devices()))
 
     def set_audio_device(self):
         if not self.tts_enabled:

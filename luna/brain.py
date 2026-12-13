@@ -8,6 +8,7 @@ from collections import deque
 from dotenv import load_dotenv
 from luna.filter import filter_response
 from luna.dataset_retriever import SassyDatasetRetriever, PersistentMemory
+from luna.variety import VarietyTracker
 
 load_dotenv()
 
@@ -50,9 +51,9 @@ EMOTION_TAG_INSTRUCTION = (
     "neutral, happy, excited, smug, teasing, annoyed, surprised, sad, soft, curious. "
     "It sets your tone of voice, so pick what you actually feel. You may switch emotion "
     "mid-reply by putting another [emo:X] before a later sentence. "
-    "Example: [emo:surprised] Wait, seriously?! [emo:smug] [action:point] Called it. "
+    "Example: [emo:surprised] Wait, seriously?! [emo:happy] [action:clap] That's so cool. "
     "WRITE LIKE YOU TALK OUT LOUD: open with a quick spoken reaction when it fits (Wait, Ugh, Hah, Hmm, "
-    "Ooh, Pfft, Hmph, Ehehe, Oh please), use '...' for a dramatic pause, '?!' for disbelief, and keep "
+    "Ooh, Hah, Aww, Ehehe, Whoa), a different one each time, use '...' for a dramatic pause, '?!' for disbelief, and keep "
     "sentences short so each one lands."
 )
 
@@ -169,11 +170,12 @@ class AIHandler:
         self.system_prompt = persona["system_prompt"]
 
         self.moods = [
-            "animated, playful, and a little smug",
-            "expressive, teasing, and warm",
-            "bouncy, witty, and cheeky",
-            "dramatic, funny, and roasting Kai affectionately",
+            "animated, playful, and warm",
+            "expressive, curious, and kind",
+            "bouncy, witty, and friendly",
+            "silly, funny, and affectionate",
         ]
+        self.variety = VarietyTracker()  # names the openers / jokes she has worn out (luna/variety.py)
         # One vibe per session (a new random mood every message made her personality jump around)
         self.session_mood = random.choice(self.moods)
 
@@ -334,6 +336,9 @@ class AIHandler:
         style_block = self.retriever.format_prompt_block(query)
         if style_block:
             prompt += f"\n\n{style_block}"
+        fresh = self.variety.prompt_block()
+        if fresh:
+            prompt += f"\n{fresh}"
         return prompt
 
     def _build_messages(self, system):
@@ -344,8 +349,10 @@ class AIHandler:
 
     # ── Core Synchronous Methods ──────────────────────────────────
 
-    def _prepare_messages(self, message, platform, username) -> list[dict]:
-        """Builds the LLM message list (and records the user turn in rolling memory)."""
+    def _prepare_messages(self, message, platform, username, context: str | None = None) -> list[dict]:
+        """Builds the LLM message list (and records the user turn in rolling memory).
+        `context` is a note for this turn only (e.g. what the room was saying): the model reads it
+        with the message, but it is not stored in memory, remembered as a fact, or used for retrieval."""
         query_str = str(message)
         full_system = self._build_system_prompt(self.session_mood, query=query_str)
 
@@ -370,9 +377,12 @@ class AIHandler:
                 speaker_tag = f"{username} (another VRChat player, not Kai, {platform})"
             self.memory.append({"role": "user", "content": f"{speaker_tag}: {message}"})
             messages = self._build_messages(full_system)
+        if context and messages and messages[-1].get("role") == "user":
+            messages[-1] = {**messages[-1], "content": f"{context}\n{messages[-1]['content']}"}
         return messages
 
-    def generate_response_stream(self, message, platform, username, on_sentence) -> str | None:
+    def generate_response_stream(self, message, platform, username, on_sentence,
+                                 context: str | None = None) -> str | None:
         """
         Streams the reply and calls on_sentence(text, emotion) for each finished, cleaned sentence
         as soon as it is complete, so TTS can start on sentence 1 while the LLM is still writing.
@@ -381,9 +391,30 @@ class AIHandler:
         """
         self.last_action = None
         self.last_emotion = None
-        messages = self._prepare_messages(message, platform, username)
+        messages = self._prepare_messages(message, platform, username, context)
+        spoken: list[str] = []
+        skipped: list[str] = []
+
+        def fresh_only(text: str, emotion: str):
+            # The prompt asks her not to repeat herself; this makes sure of it
+            if self.variety.is_repeat(text):
+                skipped.append(text)
+                return
+            spoken.append(text)
+            on_sentence(text, emotion)
+
         try:
-            full = self._stream_llm(messages, on_sentence, max_tokens=65, temperature=REPLY_TEMPERATURE)
+            full = self._stream_llm(messages, fresh_only, max_tokens=65, temperature=REPLY_TEMPERATURE)
+            if skipped:
+                print(f"[AI] skipped a line she already said: {skipped[0][:50]}")
+                if not spoken:  # the whole reply was a rerun: ask once more for something new
+                    retry = messages + [
+                        {"role": "assistant", "content": full or skipped[0]},
+                        {"role": "user", "content": "[System: you said exactly that a moment ago. Answer "
+                                                    "again with something new and different, one short line.]"}]
+                    self._stream_llm(retry, fresh_only, max_tokens=65,
+                                     temperature=min(1.0, REPLY_TEMPERATURE + 0.25))
+                full = " ".join(spoken)
         except Exception as e:
             print(f"AI generation error ({self.provider} / {self.model}): {e}")
             return None
@@ -397,6 +428,7 @@ class AIHandler:
         if username == "System" or str(message).strip().startswith("[System:"):
             self.memory.append({"role": "user", "content": "(no one spoke; you said this on your own)"})
         self.memory.append({"role": "assistant", "content": reply})
+        self.variety.note(reply)
 
     def _stream_llm(self, messages, on_sentence, max_tokens=65, temperature=REPLY_TEMPERATURE) -> str:
         """Groq streaming with failover (only before the first sentence is out). Ollama: emit after completion."""

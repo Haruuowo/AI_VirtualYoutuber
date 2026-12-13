@@ -116,6 +116,30 @@ SKILLS: dict[str, Skill] = {s.name: s for s in (
 )}
 
 
+ENGAGED_TALK_S = 120.0   # someone talked to her this recently: she's still in a conversation
+IN_VIEW_S = 3.0          # YOLO saw a person this recently: someone is right in front of her
+
+
+def stay_engaged_enabled() -> bool:
+    """VRCHAT_STAY_ENGAGED=false: her will may wander off mid-conversation again (old behaviour)."""
+    import os
+    return os.getenv("VRCHAT_STAY_ENGAGED", "true").lower() not in ("false", "0", "no")
+
+
+def engaged_skills(names: list[str], seen_ago_s: float, talked_ago_s: float) -> list[str]:
+    """
+    Drops goals that turn her away from someone she's hanging out with: no wandering off while a
+    person is in view or talked in the last 2 minutes, and no 'looking for people' with one in front of her.
+    """
+    in_view = seen_ago_s < IN_VIEW_S
+    out = list(names)
+    if in_view or talked_ago_s < ENGAGED_TALK_S:
+        out = [n for n in out if n != "explore"]
+    if in_view:
+        out = [n for n in out if n != "look_for_people"]
+    return out
+
+
 async def run_skill(luna, name: str, should_stop: Callable[[], bool]) -> str:
     """Runs a skill with its time limit; interruptible ones are cancelled as soon as `should_stop()`.
     Returns 'done', 'interrupted', 'timeout' or 'error'."""

@@ -151,3 +151,17 @@ for _friend in ("what are you doing later", "hi", "lol", "do you like cats?", "m
 _l._recent_self_ts = [(_time.time() - 120, n) for _, n in _l._recent_self_ts]
 assert not _l._is_own_chatbox_echo("sterywordpuzzle!"), "only her lines from the last 90 s count"
 print("own chatbox echo OK")
+
+
+# ── VRChat menu open in her window: its labels are not chat (frames from a real session) ──
+from platforms.vrchat.vision import looks_like_vrchat_menu  # noqa: E402
+
+for frame in (["Things notworking right? Don'tpanic!"], ["help.vrchat.com"],
+              ["Actions", "AboutThisWorld", "Instances SORTED BY", "#23937", "Active", "Public", "12/40"],
+              ["Create NewInstance", "Host(you or group)", "Who can join? Friends+", "Category", "Instance name"],
+              ["Who can join?"]):
+    assert looks_like_vrchat_menu(frame), frame
+for chat in (["hey luna"], ["Yesteryear?"], ["can you check your mic settings"], ["hi", "luna come here"],
+             ["what instance are we in"], []):
+    assert not looks_like_vrchat_menu(chat), chat
+print("VRChat menu text ignored OK")
