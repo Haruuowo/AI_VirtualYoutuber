@@ -9,8 +9,11 @@ Recording her own VRChat (process_audio.py) also records two things she must NOT
     on speakers), unless it calls her by name.
 
 Both are decided by TIME, not by text: we know when Kai's avatar was making sound (its Voice
-parameter over OSC) and when Luna was speaking. Pure logic, no audio. Used only when
-VRCHAT_WORLD_EARS=vrchat; turn the gate alone off with VRCHAT_EAR_GATE=false.
+parameter over OSC), when his microphone heard a sentence, and when Luna was speaking. Kai's voice
+reaches her VRChat up to a second late, so the Kai check also tries the span moved earlier. And when
+Kai is the only other player in the room, every voice her VRChat plays is his.
+Pure logic, no audio. Used only when VRCHAT_WORLD_EARS=vrchat; turn the gate alone off with
+VRCHAT_EAR_GATE=false.
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ from typing import Any, Callable
 KAI_COVERAGE = 0.45    # this much of the sentence had Kai's avatar making sound -> it's Kai's avatar
 SELF_COVERAGE = 0.45   # this much of it overlapped Luna's own speech -> her echo
 SELF_TAIL_S = 1.2      # her voice takes a moment to come back through VRChat after she stops
+KAI_MAX_LAG_S = 0.75   # VRChat plays a voice in another client later; with the 0.3 s pad this covers ~1 s
 MIC_DUP_WINDOW_S = 10.0
 MIC_DUP_OVERLAP = 0.6
 
@@ -76,6 +80,27 @@ class ActivityLog:
             self._marks.append(ts)
             while self._marks and ts - self._marks[0] > self.keep_s:
                 self._marks.popleft()
+
+    def mark_span(self, start: float, end: float, step: float = 0.1):
+        """Mark a whole stretch at once (a sentence the microphone just finished hearing)."""
+        t = start
+        while t <= end:
+            self.mark(t)
+            t += step
+
+    def coverage_lagged(self, start: float, end: float, max_lag_s: float = KAI_MAX_LAG_S,
+                        step_s: float = 0.25) -> float:
+        """
+        Coverage of [start, end] when the sound was made up to max_lag_s BEFORE it was heard.
+        The second half of the span has to be covered as well: someone answering right after the
+        marked voice stopped overlaps its tail once shifted, but only at their start.
+        """
+        best, lag = 0.0, 0.0
+        while lag <= max_lag_s + 1e-9:
+            s, e = start - lag, end - lag
+            best = max(best, min(self.coverage(s, e), self.coverage((s + e) / 2.0, e)))
+            lag += step_s
+        return best
 
     def last(self) -> float:
         """When it was last 'on' (0.0 = never)."""
@@ -190,17 +215,24 @@ def same_sentence(words: set[str], other: set[str]) -> bool:
     return len(small & big) / len(small) >= MIC_DUP_OVERLAP
 
 
+def is_kai(start: float, end: float, *logs: ActivityLog | None) -> bool:
+    """Kai was speaking for this span, going by any of the logs (his avatar's Voice, his microphone)."""
+    return any(lg is not None and lg.coverage_lagged(start, end) >= KAI_COVERAGE for lg in logs)
+
+
 def verdict(start: float, end: float, kai: ActivityLog, own: ActivityLog, called_luna: bool,
-            words: set[str] | None = None, mic_heard: list[tuple[float, set[str]]] | None = None) -> str:
+            words: set[str] | None = None, mic_heard: list[tuple[float, set[str]]] | None = None,
+            *, kai_mic: ActivityLog | None = None, only_kai_here: bool = False) -> str:
     """
     'ok'   answer it (another player talking to her)
     'kai'  Kai's avatar was the one making sound (his voice comes in by microphone instead)
     'self' it overlapped her own speech: her echo
     'dup'  the microphone already heard this same sentence
+    kai_mic: when Kai's microphone heard a sentence. only_kai_here: he is the only other player.
     """
     if not ear_gate_enabled():
         return "ok"
-    if kai.coverage(start, end) >= KAI_COVERAGE:
+    if only_kai_here or is_kai(start, end, kai, kai_mic):
         return "kai"
     if not called_luna and own.coverage(start, end) >= SELF_COVERAGE:
         return "self"

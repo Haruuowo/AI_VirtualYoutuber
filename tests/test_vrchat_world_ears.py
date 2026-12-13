@@ -237,4 +237,48 @@ os.environ["VRCHAT_KAI_VOICE_MIN"] = "0.4"
 assert not eg.VoiceLevel().is_talking(0.3, T) and eg.VoiceLevel().is_talking(0.45, T)
 os.environ.pop("VRCHAT_KAI_VOICE_MIN")
 print("friends are heard OK")
+
+# 12. Kai is heard ONCE: his avatar's voice reaches her VRChat late, and alone with him it is always him
+short = log_with([(0.0, 0.5)])                   # "Is it?" on his avatar's Voice signal
+assert short.coverage(T + 0.8, T + 1.3) == 0.0, "the old check: 0.8 s late = missed completely"
+assert short.coverage_lagged(T + 0.8, T + 1.3) >= 0.45
+assert eg.is_kai(T + 0.8, T + 1.3, short) and eg.verdict(T + 0.8, T + 1.3, short, nobody, False) == "kai"
+assert eg.verdict(T + 0.8, T + 1.3, short, nobody, True) == "kai", "saying 'Luna' doesn't make it someone else"
+long_kai = log_with([(0.0, 3.0)])
+assert eg.is_kai(T + 0.6, T + 3.6, long_kai)
+# a friend answering after Kai stopped is not Kai, even though the delay window reaches back
+assert not eg.is_kai(T + 3.5, T + 4.5, long_kai), "a quick 1 s reply half a second later"
+assert not eg.is_kai(T + 3.3, T + 5.3, long_kai), "a longer reply right away"
+assert eg.verdict(T + 3.5, T + 4.5, long_kai, nobody, False) == "ok"
+assert not eg.is_kai(T + 10.0, T + 12.0, long_kai) and not eg.is_kai(T, T + 2.0, None, eg.ActivityLog())
+# his microphone is a second witness: no OSC signal at all (or he spoke too softly for it)
+mic_log = eg.ActivityLog()
+mic_log.mark_span(T + 20.0, T + 21.4)            # the mic heard a sentence from 20.0 to 21.4
+assert not eg.is_kai(T + 20.6, T + 22.0, nobody) and eg.is_kai(T + 20.6, T + 22.0, nobody, mic_log)
+assert eg.verdict(T + 20.6, T + 22.0, nobody, nobody, False, kai_mic=mic_log) == "kai"
+assert eg.verdict(T + 30.0, T + 32.0, nobody, nobody, False, kai_mic=mic_log) == "ok"
+mic_log.mark_span(T + 19.0, T + 19.5)            # an out-of-order span is ignored, not a crash
+assert list(mic_log._marks) == sorted(mic_log._marks)
+# nobody else in the room: whatever her VRChat plays is Kai (already heard by the mic)
+assert eg.verdict(T + 40.0, T + 42.0, nobody, nobody, False, only_kai_here=True) == "kai"
+assert eg.verdict(T + 40.0, T + 42.0, nobody, nobody, True, {"luna"}, [], only_kai_here=True) == "kai"
+os.environ["VRCHAT_EAR_GATE"] = "false"
+assert eg.verdict(T + 40.0, T + 42.0, nobody, nobody, False, only_kai_here=True) == "ok", "off switch"
+os.environ.pop("VRCHAT_EAR_GATE")
+
+from platforms.vrchat import vrchat_luna as vl  # noqa: E402
+from platforms.vrchat.world_watcher import VRChatWorldState  # noqa: E402
+
+os.environ["VRCHAT_MAIN_USER"] = "KaiMain"
+agent = object.__new__(vl.LunaInVRChat)
+agent.world = VRChatWorldState(self_name="Luna")
+assert not agent._only_kai_here(), "room not known yet: never assume"
+agent.world.player_joined("KaiMain")
+assert agent._only_kai_here()
+agent.world.player_joined("Mika")
+assert not agent._only_kai_here(), "a friend is here: use the timing checks"
+agent.world.player_left("Mika")
+assert agent._only_kai_here()
+os.environ.pop("VRCHAT_MAIN_USER")
+print("Kai heard once OK")
 print("\nALL WORLD-EARS / VARIETY CHECKS PASSED")

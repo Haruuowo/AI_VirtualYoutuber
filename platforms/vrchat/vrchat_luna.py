@@ -551,6 +551,7 @@ class LunaInVRChat:
         # For her VRChat-only ears (ear_gate.py): when Kai's avatar made sound, when she spoke, what the mic heard
         self._kai_voice_log = ear_gate.ActivityLog()
         self._kai_voice_level = ear_gate.VoiceLevel()   # really talking vs. his mic hearing the room
+        self._kai_mic_log = ear_gate.ActivityLog()      # when his microphone heard a sentence
         self._self_voice_log = ear_gate.ActivityLog()
         self._mic_heard: list[tuple[float, set[str]]] = []
         self._world_heard: list[tuple[float, set[str]]] = []
@@ -717,6 +718,11 @@ class LunaInVRChat:
         """
         others = self.world.other_players()
         return others[0] if len(others) == 1 else self.UNKNOWN_SPEAKER
+
+    def _only_kai_here(self) -> bool:
+        """Kai is the only other player in the room: any voice her VRChat plays is his (the mic has it)."""
+        players = self.world.snapshot()["players"]
+        return bool(players) and all(self.world.is_host_account(p) for p in players)
 
     def _room_size(self, now: float | None = None) -> str:
         """'pair' (old one-on-one rules), 'group' or 'crowd' (crowd.py)."""
@@ -1049,6 +1055,8 @@ class LunaInVRChat:
                         if text and tag == "mic":
                             # so her VRChat ears don't answer the same sentence again
                             self._mic_heard = (self._mic_heard + [(t_heard, _word_set(text))])[-6:]
+                            spoke_s = len(audio.frame_data) / float(audio.sample_rate * audio.sample_width)
+                            self._kai_mic_log.mark_span(t_heard - spoke_s, t_heard - rec.pause_threshold)
                             self._mic_joiner.feed(text, timing)  # -> _emit_mic_line (waits if cut off mid-sentence)
                             continue
                         if text:
@@ -1210,8 +1218,9 @@ class LunaInVRChat:
                 while True:
                     pcm, t_spoke_end, t_heard, t_spoke_start, pan = utt_q.get()
                     try:
-                        if (ears == "vrchat" and ear_gate.ear_gate_enabled()
-                                and self._kai_voice_log.coverage(t_spoke_start, t_spoke_end) >= ear_gate.KAI_COVERAGE):
+                        only_kai = ears == "vrchat" and self._only_kai_here()
+                        if (ears == "vrchat" and ear_gate.ear_gate_enabled() and (only_kai or ear_gate.is_kai(
+                                t_spoke_start, t_spoke_end, self._kai_voice_log, self._kai_mic_log))):
                             log.debug("[world-ears] that was Kai's avatar (he's heard by mic): skipped")
                             continue  # before paying for speech-to-text
                         # Whose voice is it? Worked out next to speech-to-text, so it adds no delay (voices.py)
@@ -1232,7 +1241,8 @@ class LunaInVRChat:
                         if ears == "vrchat":
                             why = ear_gate.verdict(t_spoke_start, t_spoke_end, self._kai_voice_log,
                                                    self._self_voice_log, called_luna,
-                                                   _word_set(text), list(self._mic_heard))
+                                                   _word_set(text), list(self._mic_heard),
+                                                   kai_mic=self._kai_mic_log, only_kai_here=only_kai)
                             if why != "ok":
                                 log.info("[world-ears] ignored (%s): %s", why, text[:60])
                                 continue
