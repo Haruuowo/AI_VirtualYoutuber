@@ -13,6 +13,8 @@ import shutil
 from math import gcd
 from dotenv import load_dotenv
 
+from luna import speech_split
+
 load_dotenv()
 
 FFMPEG = shutil.which("ffmpeg") or r"C:\Users\Worldwide\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe"
@@ -404,7 +406,8 @@ class VoiceHandler:
         """Edge TTS decoded fully in memory (no ffmpeg, no temp files)."""
         import edge_tts
         buf = bytearray()
-        async for chunk in edge_tts.Communicate(text, self.edge_voice, pitch=pitch, rate=rate).stream():
+        voice = speech_split.edge_voice_for(text) or self.edge_voice   # Japanese etc.: a voice that can read it
+        async for chunk in edge_tts.Communicate(text, voice, pitch=pitch, rate=rate).stream():
             if chunk["type"] == "audio":
                 buf.extend(chunk["data"])
         if not buf:
@@ -454,27 +457,55 @@ class VoiceHandler:
         """
         if not self.tts_enabled or not text or not text.strip():
             return None
+        pieces = speech_split.split_long(text)   # a very long sentence goes through in clause-sized pieces
+        if len(pieces) > 1:
+            segs = [await self._synth_piece(p, emotion) for p in pieces]
+            segs = [s for s in segs if s is not None and len(s)]
+            out = np.concatenate(segs) if segs else None
+        else:
+            out = await self._synth_piece(text, emotion)
+        if out is None or len(out) == 0:
+            return None
+        return _pad_silence(out, lead_s, tail_s)
+
+    async def _engine_audio(self, text: str, emotion: str | None) -> np.ndarray | None:
+        """`text` through the configured engine: 48 kHz stereo, None if it has nothing, raises on failure."""
+        e_pitch, e_rate = emotion_style(emotion)[:2]
+        eng = self.tts_engine
+        if eng == 'azure' and AZURE_SPEECH_KEY:
+            mono, sr = await self._azure_pcm(text, emotion)
+            return _normalize(_to_48k_stereo(mono, sr), 0.16 * emotion_loudness(emotion))
+        if eng in RVC_ENGINES:
+            pcm = await self._edge_pcm(text, e_pitch, e_rate)
+            return None if pcm is None else await self._rvc_convert(eng, pcm[0], pcm[1], emotion, text)
+        if eng == 'kokoro':
+            k = await asyncio.to_thread(_get_kokoro)
+            speed = 1.0 + int(e_rate.strip('%+') or 0) / 100.0 if e_rate[0] in '+-' else 1.0
+            s24, sr = await asyncio.to_thread(
+                k.create, text, voice=self.kokoro_voice, speed=max(0.8, min(1.3, speed)), lang="en-us"
+            )
+            return _normalize(_to_48k_stereo(s24, sr), 0.16 * emotion_loudness(emotion))
+        return None
+
+    async def _synth_piece(self, text: str, emotion: str | None) -> np.ndarray | None:
+        """One piece in her voice; if the engine chokes, once more as two halves; then plain Edge."""
         e_pitch, e_rate = emotion_style(emotion)[:2]
         eng = self.tts_engine
         out = None
         try:
-            if eng == 'azure' and AZURE_SPEECH_KEY:
-                mono, sr = await self._azure_pcm(text, emotion)
-                out = _normalize(_to_48k_stereo(mono, sr), 0.16 * emotion_loudness(emotion))
-            elif eng in RVC_ENGINES:
-                pcm = await self._edge_pcm(text, e_pitch, e_rate)
-                if pcm is not None:
-                    out = await self._rvc_convert(eng, pcm[0], pcm[1], emotion, text)
-            elif eng == 'kokoro':
-                k = await asyncio.to_thread(_get_kokoro)
-                speed = 1.0 + int(e_rate.strip('%+') or 0) / 100.0 if e_rate[0] in '+-' else 1.0
-                s24, sr = await asyncio.to_thread(
-                    k.create, text, voice=self.kokoro_voice, speed=max(0.8, min(1.3, speed)), lang="en-us"
-                )
-                out = _normalize(_to_48k_stereo(s24, sr), 0.16 * emotion_loudness(emotion))
+            out = await self._engine_audio(text, emotion)
         except Exception as e:
-            print(f"[TTS] {eng} failed on {text[:40]!r}: {e}; falling back to Edge")
-            out = None
+            two = speech_split.halves(text)
+            if two:
+                print(f"[TTS] {eng} failed on {text[:40]!r}: {e}; trying it in two halves")
+                try:
+                    parts = [await self._engine_audio(h, emotion) for h in two]
+                    if all(p is not None and len(p) for p in parts):
+                        out = np.concatenate(parts)
+                except Exception as e2:
+                    e = e2
+            if out is None:
+                print(f"[TTS] {eng} failed on {text[:40]!r}: {e}; falling back to Edge")
         if out is None or len(out) == 0:
             try:
                 pcm = await self._edge_pcm(text, e_pitch, e_rate)
@@ -483,9 +514,7 @@ class VoiceHandler:
             except Exception as e:
                 print(f"[TTS] Edge fallback failed: {e}")
                 return None
-        if out is None or len(out) == 0:
-            return None
-        return _pad_silence(out, lead_s, tail_s)
+        return out
 
     async def prepare_audio(self, text: str, emotion: str | None = None) -> tuple[np.ndarray, int] | None:
         """Pre-synthesizes full continuous audio buffer before opening VRChat PTT (/input/Voice=1)."""
