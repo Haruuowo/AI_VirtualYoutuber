@@ -16,7 +16,7 @@ description: >-
 - **Main User (`DumAlcoholicPa3`)**: `--profile=0 --no-vr`, OSC `9000 -> 9001`. **NEVER** close, mute, or modify `--profile=0`.
 - **Luna (`kairu!`)**: `--profile=1`, SteamVR 6-DOF 3-point mode, `854x480`, OSC `9002 -> 9003`, avatar `Colibri Blind` (`avtr_9b48413e-07f7-493e-9e34-85a3ce1f4079`).
 - **Auto-Mute**: `vrchat_luna.py` automatically mutes ONLY `--profile=1` in Windows Volume Mixer via `pycaw` (`comtypes.CoInitialize()`).
-- **World-Ears & Chatbox OCR**: Uses non-blocking Windows WASAPI Loopback (`pyaudiowpatch`) on default audio output with `1.6s` self-echo suppression, plus `RapidOCR` (`rapidocr-onnxruntime`) for reading floating VRChat chatbox bubbles.
+- **World-Ears & Chatbox OCR**: Records only Luna's own VRChat process (`process_audio.py`, Windows process loopback; never Discord or the rest of the PC), with Kai's avatar voice and her own echo sorted out by `ear_gate.py`, plus `RapidOCR` (`rapidocr-onnxruntime`) for reading floating VRChat chatbox bubbles.
 - **EAC Note**: Easy Anti-Cheat blocks scripts from force-closing `VRChat.exe`. If Luna's VRChat window needs a full client restart (e.g., after registry changes), ask the user to click **X** on Luna's `854x480` window first.
 
 ## Launching & Verifying Luna

@@ -11,8 +11,8 @@ Capabilities:
 
   2. Dual Ears (Your Mic + Other VRChat Players):
      * Listens to your microphone (`VRCHAT_LISTEN_DEVICE` / default mic).
-     * Also listens to nearby players talking in VRChat if `VRCHAT_WORLD_LISTEN_DEVICE`
-       (e.g. Stereo Mix / Voicemeeter / Secondary Virtual Cable) is set or auto-detected.
+     * Hears nearby players through what her own VRChat plays (process_audio.py), never
+       Discord or the rest of the PC. Off: VRCHAT_WORLD_EARS=off.
 
   3. Autonomous Mind & Body:
      * Tails VRChat's local log file for world changes and player joins/leaves.
@@ -485,7 +485,7 @@ def parse_args():
     p.add_argument("--resume", action="store_true",
                    help="Brain-only restart: leave SteamVR + her VRChat as they are, say a short 'I'm back'")
     p.add_argument("--vr", action="store_true", help="Launch Luna in SteamVR 6-DOF Virtual Headset + Hands mode (driver_luna)")
-    p.add_argument("--world-ears", type=str, default=None, help="Audio input device substring for hearing other VRChat players (e.g. 'CABLE-B Output')")
+    p.add_argument("--world-ears", type=str, default=None, help="No longer used (kept so old saved launch flags still start): she hears players through her own VRChat")
     p.add_argument("--always-listen", action="store_true", help="Start in Always-Listen (Open Mic) mode instead of VRChat Talk-Only (Hold V) mode")
     p.add_argument("--list-devices", action="store_true", help="Print audio device names and exit")
     return p.parse_args()
@@ -499,7 +499,7 @@ def list_devices():
             print("   ", d["name"])
     try:
         import speech_recognition as sr
-        print("\nINPUT devices (use for VRCHAT_LISTEN_DEVICE or VRCHAT_WORLD_LISTEN_DEVICE):")
+        print("\nINPUT devices (use for VRCHAT_LISTEN_DEVICE):")
         for name in sr.Microphone.list_microphone_names():
             print("   ", name)
     except Exception as e:
@@ -525,7 +525,6 @@ class LunaInVRChat:
         self.speaking = False
         self.busy = False  # True while the conductor is thinking OR speaking
         self.thinking = False  # working out a reply (thinking glance), cleared at first sound
-        self._world_speech_ts = 0.0  # last time friends' voices were heard (listening nods)
         # For her VRChat-only ears (ear_gate.py): when Kai's avatar made sound, when she spoke, what the mic heard
         self._kai_voice_log = ear_gate.ActivityLog()
         self._kai_voice_level = ear_gate.VoiceLevel()   # really talking vs. his mic hearing the room
@@ -714,7 +713,7 @@ class LunaInVRChat:
         return crowd.room_size(len(self.world.other_players()),
                                self._world_voice_log.coverage(now - 10.0, now))
 
-    def _voice_label(self, voice_fut, text: str, fallback: str, pan: float | None = None) -> str:
+    def _voice_label(self, voice_fut, text: str, fallback: str) -> str:
         """Who said a line heard in the room, going by their voice (voices.py). Listener thread."""
         if voice_fut is None:
             return fallback
@@ -731,8 +730,7 @@ class LunaInVRChat:
             print(f"[voice-id] that voice is {named} (they said so)")
         elif heard.how == "named":
             print(f"[voice-id] new voice, and {label} is the only one not heard yet: that's them")
-        log.info("[voice-id] %s (%s, score %.2f, %.1fs of voice%s)", label, heard.how, heard.score, voiced,
-                 "" if pan is None else f", balance {pan:+.2f}")
+        log.info("[voice-id] %s (%s, score %.2f, %.1fs of voice)", label, heard.how, heard.score, voiced)
         return label
 
     def _glance_at(self, who: str):
@@ -987,7 +985,8 @@ class LunaInVRChat:
             return ""
 
     def _start_stt_listener(self, device_query: str, speaker_label: str, tag: str):
-        """Runs a background Speech-to-Text listener on a specific input device."""
+        """Runs the background Speech-to-Text listener on your microphone (the only device she listens to;
+        other players are heard through her own VRChat's sound, see _start_world_ears_listener)."""
         import speech_recognition as sr
         index = None
         names = sr.Microphone.list_microphone_names()
@@ -1035,21 +1034,12 @@ class LunaInVRChat:
                             # Her own voice leaking from speakers into this input
                             log.debug("[%s] ignored Luna's own echo: %s", tag, text)
                             text = ""
-                        if text and tag == "mic":
+                        if text:
                             # so her VRChat ears don't answer the same sentence again
                             self._mic_heard = (self._mic_heard + [(t_heard, _word_set(text))])[-6:]
                             spoke_s = len(audio.frame_data) / float(audio.sample_rate * audio.sample_width)
                             self._kai_mic_log.mark_span(t_heard - spoke_s, t_heard - rec.pause_threshold)
                             self._mic_joiner.feed(text, timing)  # -> _emit_mic_line (waits if cut off mid-sentence)
-                            continue
-                        if text:
-                            who = speaker_label
-                            if tag == "world-ears":
-                                who = self._world_speaker_label()
-                            print(f"\n[{tag} heard {who}] {text}")
-                            # Instant visual feedback in VRChat that she heard you
-                            self.osc.typing(True)
-                            self.push(who, text, True, timing=timing)
                     except sr.UnknownValueError:
                         pass
                     except Exception as e:
@@ -1080,7 +1070,7 @@ class LunaInVRChat:
         self.push(HOST_NAME, text, True, timing=timing)
 
     def start_all_ears(self):
-        """Starts listening to your microphone (and optional VRCHAT_WORLD_LISTEN_DEVICE if explicitly configured)."""
+        """Starts listening to your microphone and to what her own VRChat plays (the players around her)."""
         self._start_vrc_talk_and_hotkey_monitor()
         mic_dev = os.getenv("VRCHAT_LISTEN_DEVICE", "").strip()
         threading.Thread(
@@ -1089,32 +1079,21 @@ class LunaInVRChat:
             daemon=True,
         ).start()
 
-        # Only open a 2nd SpeechRecognition listener if VRCHAT_WORLD_LISTEN_DEVICE or --world-ears is explicitly set;
-        # otherwise use non-blocking Windows WASAPI Loopback (`pyaudiowpatch`) on your default output automatically!
-        world_dev = (getattr(self.args, "world_ears", None) or os.getenv("VRCHAT_WORLD_LISTEN_DEVICE", "")).strip()
-        if world_dev:
-            threading.Thread(
-                target=self._start_stt_listener,
-                args=(world_dev, "VRChat Player", "world-ears"),
-                daemon=True,
-            ).start()
-        elif sys.platform == "win32":
-            threading.Thread(
-                target=self._start_wasapi_loopback_listener,
-                daemon=True,
-            ).start()
+        if (getattr(self.args, "world_ears", None) or os.getenv("VRCHAT_WORLD_LISTEN_DEVICE", "").strip()):
+            print("[world-ears] --world-ears / VRCHAT_WORLD_LISTEN_DEVICE is no longer used: she hears other "
+                  "players through her own VRChat's sound.")
+        if sys.platform == "win32":
+            threading.Thread(target=self._start_world_ears_listener, daemon=True).start()
 
-    def _start_wasapi_loopback_listener(self):
+    def _start_world_ears_listener(self):
         """
-        Automatically captures friends' voices from your default Windows output (Headphones/Speakers)
-        via non-blocking WASAPI Loopback (`pyaudiowpatch`) — no Voicemeeter or extra cables needed!
-        Keeps listening while Luna talks (friends' lines queue up for their turn); her own voice coming
-        back through the speakers is filtered out by text (`_is_own_echo`) instead of muting the ears.
+        Hears the players around her: records what HER VRChat plays (process_audio.py), never Discord,
+        videos or the rest of the PC. Keeps listening while Luna talks (friends' lines queue up for
+        their turn); Kai's avatar voice and her own echo are sorted out by ear_gate.py.
         """
         try:
             import queue
             import numpy as np
-            import pyaudiowpatch as pyaudio
             import speech_recognition as sr
 
             from platforms.vrchat import process_audio
@@ -1123,156 +1102,113 @@ class LunaInVRChat:
             if ears == "off":
                 print("[world-ears] OFF (VRCHAT_WORLD_EARS=off): she hears your mic and the chatbox only.")
                 return
-            pa = pyaudio.PyAudio()
-            try:
-                loopback = None
-                if ears == "vrchat":
-                    # Only what HER VRChat plays (the players around her), never Discord / videos / music
-                    rate, channels = process_audio.RATE, process_audio.CHANNELS
-                else:
-                    wasapi_info = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
-                    default_out = pa.get_device_info_by_index(wasapi_info["defaultOutputDevice"])
-                    for lb in pa.get_loopback_device_info_generator():
-                        if default_out["name"] in lb["name"]:
-                            loopback = lb
-                            break
-                    if loopback is None:
-                        print("[world-ears] No WASAPI loopback device found; skipping auto world-ears.")
-                        return
-                    rate = int(loopback["defaultSampleRate"])
-                    channels = min(2, max(1, int(loopback["maxInputChannels"])))
-                # (pcm, speech_end_ts, endpoint_fired_ts, speech_start_ts, left/right balance)
-                utt_q: queue.Queue[tuple[bytes, float, float, float, float | None]] = queue.Queue(maxsize=8)
-                from concurrent.futures import ThreadPoolExecutor
-                voice_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-id")
-                pan_meter = voices.PanMeter()
-                buf: list[np.ndarray] = []
-                in_speech = False
-                last_voice_ts = 0.0
-                speech_start_ts = 0.0
+            rate, channels = process_audio.RATE, process_audio.CHANNELS
+            # (pcm, speech_end_ts, endpoint_fired_ts, speech_start_ts)
+            utt_q: queue.Queue[tuple[bytes, float, float, float]] = queue.Queue(maxsize=8)
+            from concurrent.futures import ThreadPoolExecutor
+            voice_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-id")
+            buf: list[np.ndarray] = []
+            in_speech = False
+            last_voice_ts = 0.0
+            speech_start_ts = 0.0
 
-                def _cb(in_data, _frame_count, _time_info, _status):
-                    nonlocal buf, in_speech, last_voice_ts, speech_start_ts
-                    now = time.time()
-                    if self.speaking or now - self._last_speak_end_ts < ear_gate.SELF_TAIL_S:
-                        self._self_voice_log.mark(now)
-                    arr = np.frombuffer(in_data, dtype=np.int16)
-                    stereo = None
-                    if channels > 1:
-                        stereo = arr.reshape(-1, channels)
-                        arr = stereo.mean(axis=1).astype(np.int16)
-                    rms = float(np.sqrt(np.mean((arr.astype(np.float32) / 32768.0) ** 2))) if len(arr) else 0.0
-                    if rms > 0.009:
-                        if not self.speaking:
-                            self._world_speech_ts = now
-                            self._world_voice_log.mark(now)
-                        if not in_speech:
-                            in_speech = True
-                            speech_start_ts = now
-                            buf.clear()
-                            pan_meter.reset()
-                        last_voice_ts = now
-                        buf.append(arr)
-                        if stereo is not None:
-                            pan_meter.add(stereo)
-                    elif in_speech:
-                        buf.append(arr)
-                        # 0.7s of silence = end of their sentence (short enough to feel responsive)
-                        if (now - last_voice_ts >= 0.7) or (now - speech_start_ts >= 7.5):
-                            if len(buf) >= 5:
-                                pcm = np.concatenate(buf).tobytes()
-                                try:
-                                    utt_q.put_nowait((pcm, last_voice_ts, now, speech_start_ts, pan_meter.value()))
-                                except queue.Full:
-                                    pass
-                            buf.clear()
-                            in_speech = False
-                    return (None, pyaudio.paContinue)
+            def _on_audio(in_data: bytes):
+                nonlocal buf, in_speech, last_voice_ts, speech_start_ts
+                now = time.time()
+                if self.speaking or now - self._last_speak_end_ts < ear_gate.SELF_TAIL_S:
+                    self._self_voice_log.mark(now)
+                arr = np.frombuffer(in_data, dtype=np.int16)
+                if channels > 1:
+                    arr = arr.reshape(-1, channels).mean(axis=1).astype(np.int16)
+                rms = float(np.sqrt(np.mean((arr.astype(np.float32) / 32768.0) ** 2))) if len(arr) else 0.0
+                if rms > 0.009:
+                    if not self.speaking:
+                        self._world_voice_log.mark(now)
+                    if not in_speech:
+                        in_speech = True
+                        speech_start_ts = now
+                        buf.clear()
+                    last_voice_ts = now
+                    buf.append(arr)
+                elif in_speech:
+                    buf.append(arr)
+                    # 0.7s of silence = end of their sentence (short enough to feel responsive)
+                    if (now - last_voice_ts >= 0.7) or (now - speech_start_ts >= 7.5):
+                        if len(buf) >= 5:
+                            pcm = np.concatenate(buf).tobytes()
+                            try:
+                                utt_q.put_nowait((pcm, last_voice_ts, now, speech_start_ts))
+                            except queue.Full:
+                                pass
+                        buf.clear()
+                        in_speech = False
 
-                if loopback is None:
-                    threading.Thread(target=process_audio.feed_luna_vrchat,
-                                     args=(lambda pcm: _cb(pcm, 0, None, 0),), daemon=True).start()
-                else:
-                    stream = pa.open(
-                        format=pyaudio.paInt16,
-                        channels=channels,
-                        rate=rate,
-                        frames_per_buffer=2048,
-                        input=True,
-                        input_device_index=loopback["index"],
-                        stream_callback=_cb,
-                    )
-                    stream.start_stream()
-                    print(f"[world-ears] Listening to EVERYTHING your PC plays ('{loopback['name']}'), "
-                          "Discord and videos included (VRCHAT_WORLD_EARS=all)")
+            threading.Thread(target=process_audio.feed_luna_vrchat, args=(_on_audio,), daemon=True).start()
 
-                last_world_reply_ts = 0.0
-                while True:
-                    pcm, t_spoke_end, t_heard, t_spoke_start, pan = utt_q.get()
-                    try:
-                        only_kai = ears == "vrchat" and self._only_kai_here()
-                        if (ears == "vrchat" and ear_gate.ear_gate_enabled() and (only_kai or ear_gate.is_kai(
-                                t_spoke_start, t_spoke_end, self._kai_voice_log, self._kai_mic_log))):
-                            log.debug("[world-ears] that was Kai's avatar (he's heard by mic): skipped")
-                            continue  # before paying for speech-to-text
-                        # Whose voice is it? Worked out next to speech-to-text, so it adds no delay (voices.py)
-                        voice_fut = (voice_pool.submit(self.voice_embedder.embed, pcm, rate)
-                                     if self.voice_embedder.available() and self.world.other_players() else None)
-                        audio_data = sr.AudioData(pcm, sample_rate=rate, sample_width=2)
-                        text = self._transcribe_audio(None, audio_data)
-                        timing = {"src": "world", "spoke_end": t_spoke_end, "heard": t_heard, "stt": time.time()}
-                        if not text:
-                            continue
-                        if self._is_own_echo(text):
-                            log.debug("[world-ears] ignored Luna's own echo: %s", text)
-                            continue
+            last_world_reply_ts = 0.0
+            while True:
+                pcm, t_spoke_end, t_heard, t_spoke_start = utt_q.get()
+                try:
+                    only_kai = self._only_kai_here()
+                    if (ear_gate.ear_gate_enabled() and (only_kai or ear_gate.is_kai(
+                            t_spoke_start, t_spoke_end, self._kai_voice_log, self._kai_mic_log))):
+                        log.debug("[world-ears] that was Kai's avatar (he's heard by mic): skipped")
+                        continue  # before paying for speech-to-text
+                    # Whose voice is it? Worked out next to speech-to-text, so it adds no delay (voices.py)
+                    voice_fut = (voice_pool.submit(self.voice_embedder.embed, pcm, rate)
+                                 if self.voice_embedder.available() and self.world.other_players() else None)
+                    audio_data = sr.AudioData(pcm, sample_rate=rate, sample_width=2)
+                    text = self._transcribe_audio(None, audio_data)
+                    timing = {"src": "world", "spoke_end": t_spoke_end, "heard": t_heard, "stt": time.time()}
+                    if not text:
+                        continue
+                    if self._is_own_echo(text):
+                        log.debug("[world-ears] ignored Luna's own echo: %s", text)
+                        continue
 
-                        low = text.lower().strip()
-                        words = low.split()
-                        called_luna = any(w in low for w in ("luna", "kairu", "hey ai", "ai bot", "vtuber"))
-                        if ears == "vrchat":
-                            why = ear_gate.verdict(t_spoke_start, t_spoke_end, self._kai_voice_log,
-                                                   self._self_voice_log, called_luna,
-                                                   _word_set(text), list(self._mic_heard),
-                                                   kai_mic=self._kai_mic_log, only_kai_here=only_kai,
-                                                   own_said=[s for s, _ in self._recent_self[-4:]])
-                            if why != "ok":
-                                log.info("[world-ears] ignored (%s): %s", why, text[:60])
-                                continue
-                        self._others_spoke_ts = t_spoke_end   # someone other than Kai (crowd.mic_for_luna)
-                        who = self._voice_label(voice_fut, text, self._world_speaker_label(), pan)
-                        now_t = time.time()
-                        size = self._room_size(now_t)
-                        if size == "pair":
-                            # One other player (or VRCHAT_CROWD=false): lines aimed at her (name / question /
-                            # greeting) are answered, side chatter only now and then after 15s of quiet.
-                            since_spoke = 0.0 if self.speaking else (
-                                now_t - max(self._last_speak_end_ts, last_world_reply_ts))
-                            d = crowd.legacy_decide(text, called_luna, since_spoke)
-                        else:
-                            # A group: answer what is said to her, remember the rest as room talk (crowd.py)
-                            gg = self.group_gaze
-                            d = self.crowd.hear(who, text, now_t, named=called_luna, size=size,
-                                                players=self.world.other_players(),
-                                                busy=self._world_voice_log.coverage(now_t - 10.0, now_t),
-                                                near=bool(gg is not None and gg.someone_in_front(now_t)))
-                        if not d.speak:
-                            log.info("[world-ears] (%s: \"%s\")", d.reason, text[:60])
-                            if size != "pair" and self.loop is not None:   # a glance at whoever is talking
-                                self.loop.call_soon_threadsafe(self._glance_at, who)
-                            continue
-                        timing["why"], timing["hard"] = d.reason, d.hard
-                        last_world_reply_ts = time.time()
-                        self._world_heard = (self._world_heard + [(last_world_reply_ts, _word_set(text))])[-6:]
-                        print(f"\n[world-ears heard {who}] {text}")
-                        self.osc.typing(True)
-                        self.push(who, text, True, timing=timing)
-                    except Exception as e:
-                        log.warning("[world-ears] failed to process utterance: %s", e)
-            finally:
-                pa.terminate()
+                    low = text.lower().strip()
+                    words = low.split()
+                    called_luna = any(w in low for w in ("luna", "kairu", "hey ai", "ai bot", "vtuber"))
+                    why = ear_gate.verdict(t_spoke_start, t_spoke_end, self._kai_voice_log,
+                                           self._self_voice_log, called_luna,
+                                           _word_set(text), list(self._mic_heard),
+                                           kai_mic=self._kai_mic_log, only_kai_here=only_kai,
+                                           own_said=[s for s, _ in self._recent_self[-4:]])
+                    if why != "ok":
+                        log.info("[world-ears] ignored (%s): %s", why, text[:60])
+                        continue
+                    self._others_spoke_ts = t_spoke_end   # someone other than Kai (crowd.mic_for_luna)
+                    who = self._voice_label(voice_fut, text, self._world_speaker_label())
+                    now_t = time.time()
+                    size = self._room_size(now_t)
+                    if size == "pair":
+                        # One other player (or VRCHAT_CROWD=false): lines aimed at her (name / question /
+                        # greeting) are answered, side chatter only now and then after 15s of quiet.
+                        since_spoke = 0.0 if self.speaking else (
+                            now_t - max(self._last_speak_end_ts, last_world_reply_ts))
+                        d = crowd.legacy_decide(text, called_luna, since_spoke)
+                    else:
+                        # A group: answer what is said to her, remember the rest as room talk (crowd.py)
+                        gg = self.group_gaze
+                        d = self.crowd.hear(who, text, now_t, named=called_luna, size=size,
+                                            players=self.world.other_players(),
+                                            busy=self._world_voice_log.coverage(now_t - 10.0, now_t),
+                                            near=bool(gg is not None and gg.someone_in_front(now_t)))
+                    if not d.speak:
+                        log.info("[world-ears] (%s: \"%s\")", d.reason, text[:60])
+                        if size != "pair" and self.loop is not None:   # a glance at whoever is talking
+                            self.loop.call_soon_threadsafe(self._glance_at, who)
+                        continue
+                    timing["why"], timing["hard"] = d.reason, d.hard
+                    last_world_reply_ts = time.time()
+                    self._world_heard = (self._world_heard + [(last_world_reply_ts, _word_set(text))])[-6:]
+                    print(f"\n[world-ears heard {who}] {text}")
+                    self.osc.typing(True)
+                    self.push(who, text, True, timing=timing)
+                except Exception as e:
+                    log.warning("[world-ears] failed to process utterance: %s", e)
         except Exception as e:
-            print(f"[world-ears] WASAPI loopback unavailable: {e}")
+            print(f"[world-ears] unavailable: {e}")
 
     # ── Core Speech + Body Coordinator ─────────────────────────────────────
 
@@ -1846,7 +1782,7 @@ class LunaInVRChat:
                     await self.osc.trigger_colibri_blink()
                 except Exception:
                     log.debug("blink failed", exc_info=True)
-            others_talking_ts = max(self.last_vrc_talk_ts, self._world_speech_ts)
+            others_talking_ts = max(self.last_vrc_talk_ts, self._world_voice_log.last())
             listening = (
                 not self.speaking
                 and not self.thinking
@@ -2424,7 +2360,7 @@ class LunaInVRChat:
         if getattr(self, "crowd", None) is None:
             return True
         now = time.time()
-        return self.crowd.idle_ok(now, self._world_speech_ts, self._room_size(now),
+        return self.crowd.idle_ok(now, self._world_voice_log.last(), self._room_size(now),
                                   self._world_voice_log.coverage(now - 10.0, now))
 
     def _note_reply(self, ev: LunaEvent, since: float):
@@ -2476,11 +2412,11 @@ class LunaInVRChat:
                     now = time.time()
                     size = self._room_size(now)  # in a group she waits for a longer gap (crowd.py)
                     waited = await turn_taking.wait_for_floor(   # what her own VRChat is playing
-                        lambda: self._world_speech_ts, self.events.qsize,
+                        self._world_voice_log.last, self.events.qsize,
                         noisy_share=self._world_voice_log.coverage(now - 10.0, now),
                         line_end_ts=ev.timing.get("spoke_end"),
                         quiet_s=crowd.quiet_s(size), max_wait_s=crowd.max_wait_s(size))
-                    still_talking = time.time() - self._world_speech_ts < crowd.quiet_s(size)
+                    still_talking = time.time() - self._world_voice_log.last() < crowd.quiet_s(size)
                     if size != "pair" and not self.crowd.still_wanted(
                             ev.timing.get("hard", True), ev.timing.get("heard", ev.created), still_talking, size):
                         log.info("[turn] let \"%s\" pass: the moment is gone", ev.text[:40])
@@ -2552,15 +2488,11 @@ class LunaInVRChat:
         print(f"  PTT       : {'ON (/input/Voice held while speaking)' if self.use_ptt else 'OFF (--no-ptt / VRCHAT_PTT=false)'}")
         ear_mode_lbl = "VRC TALK ONLY (Hold V in VRChat | Press F8 to toggle)" if self.vrc_talk_only else "ALWAYS LISTEN (Open Mic | Press F8 to toggle)"
         print(f"  Ears      : {'ON [' + ear_mode_lbl + ']' if self.args.listen else 'OFF (use --listen)'}")
-        world_dev = (getattr(self.args, "world_ears", None) or os.getenv("VRCHAT_WORLD_LISTEN_DEVICE", "")).strip()
         if not self.args.listen:
             we_lbl = "OFF (use --listen)"
-        elif world_dev:
-            we_lbl = f"ON ({world_dev})"
         else:
             from platforms.vrchat.process_audio import world_ears_mode
             we_lbl = {"vrchat": "ON (only Luna's VRChat: no Discord / PC sounds)",
-                      "all": "ON (everything your PC plays, VRCHAT_WORLD_EARS=all)",
                       "off": "OFF (VRCHAT_WORLD_EARS=off)"}[world_ears_mode()]
         print(f"  World Ears: {we_lbl}")
         print(f"  Groups    : crowd rules {'ON' if self.crowd else 'OFF'} | group gaze "

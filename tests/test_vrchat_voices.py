@@ -138,22 +138,6 @@ assert voices.windows(feats[:70]).shape == (1, 200, 80), "a short clip is repeat
 assert abs(float(w.mean())) < 1e-3
 print("audio front end OK")
 
-# 9. Left/right balance of an utterance
-pan = voices.PanMeter()
-assert pan.value() is None
-right = np.zeros((480, 2), np.int16)
-right[:, 1] = 4000
-right[:, 0] = 1000
-pan.add(right)
-assert pan.value() > 0.8
-pan.reset()
-pan.add(right[:, ::-1])
-assert pan.value() < -0.8
-pan.reset()
-pan.add(np.full((480, 2), 3000, np.int16))
-assert abs(pan.value()) < 1e-6
-print("left/right balance OK")
-
 # 10. Off switch, missing model, and (when the model file is here) a real fingerprint
 os.environ["VRCHAT_VOICE_ID"] = "false"
 assert not voices.voice_id_enabled() and voices.VoiceEmbedder().embed(tone.tobytes(), 48000) == (None, 0.0)

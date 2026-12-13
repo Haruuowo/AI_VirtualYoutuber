@@ -372,30 +372,6 @@ class VoiceBook:
             return [v.label for v in self._active(others)]
 
 
-class PanMeter:
-    """Left/right loudness of an utterance (-1 = all left, +1 = all right) from the stereo chunks,
-    measured before they are mixed to mono. A rough hint of which side the speaker is on."""
-
-    def __init__(self):
-        self.left = 0.0
-        self.right = 0.0
-
-    def reset(self):
-        self.left = self.right = 0.0
-
-    def add(self, stereo: np.ndarray):
-        if stereo.ndim == 2 and stereo.shape[1] >= 2 and len(stereo):
-            f = stereo.astype(np.float32)
-            self.left += float(np.sum(f[:, 0] ** 2))
-            self.right += float(np.sum(f[:, 1] ** 2))
-
-    def value(self) -> float | None:
-        total = self.left + self.right
-        if total <= 0.0:
-            return None
-        return (self.right - self.left) / total
-
-
 def download_model(say=print) -> bool:
     """Fetches the fingerprint model (29 MB, public, Apache-2.0) into luna/models/voice_id/."""
     import urllib.request

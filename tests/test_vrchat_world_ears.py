@@ -11,7 +11,7 @@ from platforms.vrchat import process_audio as pa  # noqa: E402
 # 1. Mode switch: only her VRChat by default
 os.environ.pop("VRCHAT_WORLD_EARS", None)
 assert pa.world_ears_mode() == "vrchat"
-for raw, want in (("all", "all"), ("PC", "all"), ("off", "off"), ("false", "off"), ("vrchat", "vrchat"), ("?", "vrchat")):
+for raw, want in (("all", "vrchat"), ("PC", "vrchat"), ("off", "off"), ("false", "off"), ("vrchat", "vrchat"), ("?", "vrchat")):
     assert pa.world_ears_mode(raw) == want, raw
 print("ears mode OK")
 
@@ -40,9 +40,8 @@ assert pa.keep_quiet(v, "vrchat") and (v.level, v.mute) == (pa.QUIET_VOLUME, 0)
 assert not pa.keep_quiet(v, "vrchat"), "nothing to do the second time"
 v = Vol(1.0, 1)  # left muted by an older brain: a muted program records as silence
 assert pa.keep_quiet(v, "vrchat") and v.mute == 0 and v.level == pa.QUIET_VOLUME
-for mode in ("all", "off"):
-    v = Vol(1.0, 0)
-    assert pa.keep_quiet(v, mode) and v.mute == 1 and not pa.keep_quiet(v, mode)
+v = Vol(1.0, 0)   # ears off: nothing to record, so her VRChat is simply muted
+assert pa.keep_quiet(v, "off") and v.mute == 1 and not pa.keep_quiet(v, "off")
 assert 0.25 <= pa.QUIET_GAIN * pa.QUIET_VOLUME <= 1.0 and pa.QUIET_VOLUME <= 0.02
 assert pa.QUIET_VOLUME <= 0.002, "1% was still audible: Kai heard his own voice back"
 v = Vol(0.01, 0)   # left at the old 1% by an older brain

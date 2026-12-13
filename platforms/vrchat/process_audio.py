@@ -7,8 +7,8 @@ players around her avatar, nothing else on the PC. The tap sits AFTER the Volume
 muted program records as silence: her VRChat is turned down to 0.1% instead (inaudible to you) and
 the recording is turned back up. VRCHAT_QUIET_VOLUME=0.001 sets that level (0.0002 to 0.02).
 
-Switch (read in vrchat_luna.py): VRCHAT_WORLD_EARS=vrchat (default) | all (old: everything the PC
-plays) | off (no world-ears at all).
+Switch (read in vrchat_luna.py): VRCHAT_WORLD_EARS=vrchat (default) | off (no world-ears at all).
+The old "all" mode (everything the PC plays, Discord included) is gone; "all" now means "vrchat".
 
 `world_ears_mode()` and `silence_fill()` are pure; the capture itself needs Windows + comtypes.
 """
@@ -43,12 +43,10 @@ CHUNK_S = 0.04  # one chunk every 40 ms, silence included
 
 
 def world_ears_mode(value: str | None = None) -> str:
-    """'vrchat' (only Luna's VRChat), 'all' (whole PC, the old behaviour) or 'off'."""
+    """'vrchat' (only Luna's VRChat) or 'off'. Anything else, the removed 'all' included, is 'vrchat'."""
     v = (value if value is not None else os.getenv("VRCHAT_WORLD_EARS", "vrchat")).strip().lower()
     if v in ("off", "false", "0", "no", "none"):
         return "off"
-    if v in ("all", "pc", "system", "everything"):
-        return "all"
     return "vrchat"
 
 
@@ -98,8 +96,8 @@ def feed_luna_vrchat(on_audio: Callable[[bytes], None], say: Callable[[str], Non
                     on_audio(pcm)
                 msg = "[world-ears] Luna's VRChat closed: waiting for it to come back."
             except Exception as e:  # old Windows, driver hiccup...
-                msg = (f"[world-ears] Couldn't record Luna's VRChat on its own ({e}). She can't hear other "
-                       "players' voices; VRCHAT_WORLD_EARS=all goes back to hearing your whole PC.")
+                msg = (f"[world-ears] Couldn't record Luna's VRChat ({e}). She can't hear other players' "
+                       "voices right now; your microphone and the chatbox still work. Trying again.")
         if msg and msg != told:
             say(msg)
             told = msg
