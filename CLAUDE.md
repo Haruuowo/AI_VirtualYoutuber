@@ -32,7 +32,7 @@ python platforms/vrchat/vrchat_luna.py --list-devices  # audio device names
 ## Rules
 
 - **Never touch the user's own VRChat** (`--profile=0`, OSC 9000→9001). Luna is `--profile=1`, OSC 9002→9003. Don't close, mute or send OSC to profile 0.
-- **New features ship behind an env flag**, read with `os.getenv(...)`, and say in the module docstring how to turn them off. Risky ones default **off**; safe ones default on (`VRCHAT_TOUCH`, `VRCHAT_GAMES`, `VRCHAT_LOCK_ON`, ...). Add new keys to `.env.example` when users need to set them.
+- **New features ship behind an env flag**, read with `os.getenv(...)`, and say in the module docstring how to turn them off. Risky ones default **off**; safe ones default on (`VRCHAT_TOUCH`, `VRCHAT_GAMES`, `VRCHAT_CROWD`, ...). Add new keys to `.env.example` when users need to set them.
 - **Brain→body tags:** adding an `[action:x]` means updating `VALID_ACTIONS` in `luna/brain.py`, the system prompt, and every body that runs it (`vr_tracker.py`, `osc.py`, web stage). Unknown tags must be a no-op, never spoken or crash.
 - **Keep logic testable without VRChat.** Pure logic goes in its own module (see `motion.py`, `games.py`, `person_tracker.py`) with a `tests/test_vrchat_*.py` suite; the runner picks up new `test_vrchat_*.py` files automatically.
 - Game/state that must not drift (scores, secrets, counters) lives in Python, not in the LLM prompt.

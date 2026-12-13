@@ -46,7 +46,7 @@ import luna  # noqa: E402,F401  (loads project .env)
 from luna.brain import AIHandler  # noqa: E402
 from luna.core.intent import is_luna_mentioned  # noqa: E402
 from platforms.vrchat.motion import FOLLOW_STOP_HR, MotionLearner, compute_approach  # noqa: E402
-from platforms.vrchat.person_tracker import PersonTracker, lock_on_enabled  # noqa: E402
+from platforms.vrchat.person_tracker import PersonTracker  # noqa: E402
 from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_request  # noqa: E402
 from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_engaged_enabled  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
@@ -68,7 +68,6 @@ from platforms.vrchat.vision import (  # noqa: E402
     is_visual_question,
     looks_like_vrchat_menu,
     read_chatbox_bubbles,
-    track_target_person_2d,
 )
 from platforms.vrchat.world_watcher import (  # noqa: E402
     VRChatWorldState,
@@ -551,15 +550,15 @@ class LunaInVRChat:
         self._lost_wake_sent = False
         # Her own avatar's parameters (127.0.0.1:9003): feel touch (touch.py), later body awareness
         self.avatar = AvatarSense(self_set_ts=self.osc.recent_self_sets)
-        # Eyes lock onto one person (track IDs across frames); VRCHAT_LOCK_ON=false -> biggest box
-        self.person_tracker = PersonTracker() if lock_on_enabled() else None
+        # Eyes lock onto one person (track IDs across frames)
+        self.person_tracker = PersonTracker()
         self._trk_last_yaw: float | None = None
         self._body_turn_ts = 0.0   # when her body last turned (the tracker allows bigger jumps then)
         self._lock_since = 0.0     # when her eyes last locked onto a new person
         # In a group: who gets her eyes and for how long (group_gaze.py), when she answers or just
         # listens (crowd.py), and whose voice is whose (voices.py). Each has its own off switch.
         self.group_gaze = (GroupGaze(self.person_tracker)
-                           if self.person_tracker is not None and group_gaze_enabled() else None)
+                           if group_gaze_enabled() else None)
         self.crowd = crowd.Crowd() if crowd.enabled() else None
         self.quiet = quiet_mode.QuietMode()   # "stop talking" works (quiet_mode.py)
         self._others_spoke_ts = 0.0           # last time a player other than Kai was heard in the room
@@ -1524,7 +1523,6 @@ class LunaInVRChat:
         self._hr_rate = 0.0
         self._approaching = False
         self._cap_head_yaw, self._cap_head_extra = 0.0, (0.0, 0.0)
-        last_raw_ox, last_raw_yaw = None, 0.0
         tracker = self.osc.vr_tracker
         while True:
             await asyncio.sleep(self.PERCEPTION_PERIOD_S)
@@ -1534,16 +1532,9 @@ class LunaInVRChat:
                 frame = await asyncio.to_thread(capture_luna_vrchat_frame, 640, 360, False)
                 found, new_lock = False, False
                 if frame is not None:
-                    if getattr(self, "person_tracker", None) is not None:
-                        found, raw_ox, raw_oy, raw_hr, new_lock = await self._locate_locked(frame, head_yaw)
-                    else:
-                        prefer = None
-                        if last_raw_ox is not None and time.time() - self._last_person_seen_ts < 1.0:
-                            prefer = last_raw_ox + (head_yaw - last_raw_yaw) / 34.0  # same person, head moved
-                        found, raw_ox, raw_oy, raw_hr = await asyncio.to_thread(track_target_person_2d, frame, prefer)
+                    found, raw_ox, raw_oy, raw_hr, new_lock = await self._locate_locked(frame, head_yaw)
                 now = time.time()
                 if found:
-                    last_raw_ox, last_raw_yaw = raw_ox, head_yaw
                     self._cap_head_yaw, self._cap_head_extra = head_yaw, head_extra
                     # Exponential moving average removes single-frame YOLO/nametag box jitter
                     if new_lock:

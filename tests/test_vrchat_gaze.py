@@ -3,10 +3,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import platforms.vrchat.vision as vision  # noqa: E402
 from platforms.vrchat.vr_tracker import VirtualVRPoseController  # noqa: E402
 
 PERSON_YAW, PERSON_PITCH = -20.0, 4.0  # person stands still, to her right and a bit up
@@ -48,18 +46,4 @@ assert new["after_think"] < 2.5 and new["after_look"] < 2.5, new
 assert abs(vr.gaze_yaw_deg - PERSON_YAW) < 4.0
 print("eye contact kept through gestures OK")
 
-# Multiple people: keep tracking the one she was looking at, not whoever is biggest
-orig = vision.detect_avatars_yolo
-vision.detect_avatars_yolo = lambda img: [(400, 40, 560, 340, 0.9), (60, 80, 180, 320, 0.8)]  # big right, left
-try:
-    img = Image.fromarray(np.zeros((360, 640, 3), dtype=np.uint8))
-    _, ox_big, _, _ = vision.track_target_person_2d(img)
-    _, ox_kept, _, _ = vision.track_target_person_2d(img, prefer_x=-0.6)
-    assert ox_big > 0.3 and ox_kept < -0.3, (ox_big, ox_kept)
-    vision.detect_avatars_yolo = lambda img: [(400, 40, 560, 340, 0.9), (60, 300, 90, 330, 0.8)]  # far tiny
-    _, ox_far, _, _ = vision.track_target_person_2d(img, prefer_x=-0.75)
-    assert ox_far > 0.3, "a tiny far-away box doesn't steal focus from someone right in front of her"
-finally:
-    vision.detect_avatars_yolo = orig
-print("target continuity OK")
 print("\nALL GAZE CHECKS PASSED")

@@ -11,18 +11,14 @@ Her own BODY turning slides the whole scene too, by more than a head turn and wi
 angle. Two rules keep the lock through it: while she is turning (`turning=True`) a box may move
 much further between frames, and when she knows of one person and sees one box, it is that person.
 
-VRCHAT_LOCK_ON=false  -> old behaviour (biggest box each frame).
+Always on (the old biggest-box-each-frame mode and VRCHAT_LOCK_ON were removed). Group gaze on
+top of it has its own switch: VRCHAT_GROUP_GAZE=false.
 """
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 
 Box = tuple[float, float, float, float]  # x1, y1, x2, y2 (pixels)
-
-
-def lock_on_enabled() -> bool:
-    return os.getenv("VRCHAT_LOCK_ON", "true").lower() not in ("false", "0", "no")
 
 
 def _iou(a: Box, b: Box) -> float:

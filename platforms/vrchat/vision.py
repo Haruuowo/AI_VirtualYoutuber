@@ -381,45 +381,6 @@ def detect_nametag_2d(img: Image.Image) -> tuple[bool, float, float, float]:
     return _detect_vrchat_nametag_2d(img)
 
 
-def track_target_person_2d(img: Image.Image, prefer_x: float | None = None) -> tuple[bool, float, float, float]:
-    """
-    Finds the closest avatar/person in Luna's VRChat camera view using YOLOv8-nano,
-    with a VRChat glowing nametag pill fallback for dark/stylized anime avatars.
-    Returns (found, offset_x, offset_y, height_ratio):
-        found:        True only when an actual character/person is visible (never walls/posters!)
-        offset_x:     [-1.0 left .. 0.0 center .. +1.0 right]
-        offset_y:     [-1.0 top (look up) .. 0.0 eye-level .. +1.0 bottom (look down)]
-        height_ratio: fraction of frame height [0.0 .. 1.0] occupied by the avatar
-    """
-    try:
-        boxes = detect_avatars_yolo(img)
-    except Exception:
-        boxes = []
-    if not boxes:
-        return _detect_vrchat_nametag_2d(img)
-
-    w, h = img.size
-    x1, y1, x2, y2, _ = boxes[0]
-    if prefer_x is not None and len(boxes) > 1:
-        # Keep looking at the person she was already tracking (not whoever is biggest this frame),
-        # unless they're now much smaller than the closest avatar
-        big = (x2 - x1) * (y2 - y1)
-        near = [b for b in boxes if (b[2] - b[0]) * (b[3] - b[1]) >= 0.35 * big]
-        x1, y1, x2, y2, _ = min(near, key=lambda b: abs(((b[0] + b[2]) / 2.0 - w / 2.0) / (w / 2.0) - prefer_x))
-    cx = (x1 + x2) / 2.0
-    # Aim at the upper ~22% of the avatar bounding box (face / eyes, not chest/legs!)
-    cy = y1 + (y2 - y1) * 0.22
-    offset_x = (cx - (w / 2.0)) / (w / 2.0)
-    offset_y = (cy - (h / 2.0)) / (h / 2.0)
-    height_ratio = (y2 - y1) / float(h)
-    return (
-        True,
-        float(max(-1.0, min(1.0, offset_x))),
-        float(max(-1.0, min(1.0, offset_y))),
-        float(max(0.0, min(1.0, height_ratio))),
-    )
-
-
 def vision_change_skip_enabled() -> bool:
     """VRCHAT_VISION_CHANGE_SKIP=true (default): background looks skip the cloud when nothing changed."""
     return os.getenv("VRCHAT_VISION_CHANGE_SKIP", "true").lower() not in ("false", "0", "no")
