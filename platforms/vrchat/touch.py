@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 
 from platforms.vrchat.avatar_sense import contact_active
+from platforms.vrchat.crowd import sole
 from platforms.vrchat.osc import EMOTION_FACE
 from platforms.vrchat.flags import env_flag
 
@@ -93,10 +94,10 @@ class TouchReactor:
     def who(self) -> tuple[str | None, str | None]:
         """(spoken name, account name), only when it can only be one person: exactly one other player here."""
         w = self.luna.world
-        players = [p for p in w.snapshot().get("players", []) if not w.is_self(p)]
-        if len(players) != 1:
+        only = sole(p for p in w.snapshot().get("players", []) if not w.is_self(p))   # Kai counts here
+        if only is None:
             return None, None
-        return w.display_name(players[0]), players[0]
+        return w.display_name(only), only
 
     def on_start(self, param: str, now: float | None = None):
         now = time.time() if now is None else now

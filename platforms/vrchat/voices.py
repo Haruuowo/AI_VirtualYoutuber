@@ -32,9 +32,9 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import numpy as np
+from platforms.vrchat.crowd import UNKNOWN, sole
 from platforms.vrchat.flags import env_flag
 
-UNKNOWN = "Someone nearby"
 MODEL_PATH = Path(__file__).resolve().parents[2] / "luna" / "models" / "voice_id" / "campplus.onnx"
 MODEL_URL = ("https://huggingface.co/Wespeaker/wespeaker-voxceleb-campplus-LM/resolve/main/"
              "voxceleb_CAM%2B%2B_LM.onnx")
@@ -303,8 +303,8 @@ class VoiceBook:
         with self._lock:
             if not others:
                 return Heard(None, "off")
-            if len(others) == 1:
-                name = others[0]
+            name = sole(others)
+            if name is not None:
                 if emb is not None and voiced_s >= MIN_LEARN_S:
                     known = self._by_name(name)
                     if known is None:

@@ -92,8 +92,16 @@ async def _show_off(luna):
     await luna.osc.perform(random.choice(options))
 
 
+GAME_OFFER_PROMPT = ("[System: It's been quiet. Ask whoever is here if they want to play a quick game with you: "
+                     "20 Questions, Would You Rather, or trivia. One short, playful line.]")
+
+
 async def _offer_game(luna):
-    luna.offer_game()
+    """Suggests a game out loud (at most every 10 minutes, see GameManager.may_offer)."""
+    now = time.time()
+    luna.games.last_offer_ts = now
+    luna._will_spoke_ts = now
+    luna.enqueue_prompt(GAME_OFFER_PROMPT, ttl=8.0, tag="luna (game offer)", priority=luna.IDLE_PRIORITY)
 
 
 async def _greet_newcomer(luna):

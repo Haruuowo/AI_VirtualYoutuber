@@ -65,6 +65,8 @@ assert mika.startswith("[CONTEXT#speaker]: Mika is another VRChat player") and "
 assert "person on Web" in prompter.speaker_note("Mika", "Kai", platform="Web")
 unknown = prompter.speaker_note("Someone nearby", "Kai")
 assert "Don't guess a name" in unknown and "Someone nearby" not in unknown
+from platforms.vrchat import crowd, voices  # noqa: E402
+assert crowd.UNKNOWN.lower() == prompter.UNKNOWN_PREFIX and voices.UNKNOWN is crowd.UNKNOWN, "one name for an unknown speaker"
 print("lines and notes OK")
 
 # 6. A label the model writes in front of its own words is never spoken

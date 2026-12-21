@@ -15,7 +15,7 @@ players around, this module decides for each line she overhears:
   * One reply per lull: a "maybe" line that had to wait is dropped if she already spoke meanwhile.
   * In a group she waits for a longer quiet gap before talking, and keeps the reply to one sentence.
 
-With one other player (or with this off) the old rules run unchanged (`legacy_decide`).
+With one other player (or with this off) the old rules run unchanged (`Crowd.hear` with size "pair").
 
 VRCHAT_CROWD=false           -> off, old behaviour everywhere.
 VRCHAT_CROWD_CONTEXT=false   -> no [Room: ...] note (she still stays quiet for side talk).
@@ -30,6 +30,7 @@ import re
 import threading
 from collections import deque
 from dataclasses import dataclass
+from platforms.vrchat import turn_taking
 from platforms.vrchat.flags import env_flag
 
 UNKNOWN = "Someone nearby"
@@ -51,8 +52,9 @@ REPEAT_S = 15.0            # someone repeating a line she ignored wants an answe
 BUSY_BLOCK = 0.8           # voices this much of the last 10 s: only her name gets through
 CHIME_S = {"group": 25.0, "crowd": 45.0}   # listening this long -> she may join in once
 IDLE_S = {"group": 20.0, "crowd": 30.0}    # room silence needed before she talks to herself
-QUIET_S = {"pair": 0.45, "group": 1.1, "crowd": 1.4}     # gap she waits for before replying
-MAX_WAIT_S = {"pair": 4.0, "group": 5.0, "crowd": 6.0}
+# Gap she waits for before replying. One-on-one uses the turn-taking values (one place to tune them)
+QUIET_S = {"pair": turn_taking.QUIET_S, "group": 1.1, "crowd": 1.4}
+MAX_WAIT_S = {"pair": turn_taking.MAX_WAIT_S, "group": 5.0, "crowd": 6.0}
 
 _WORDS_RE = re.compile(r"[a-z0-9']+")
 _DIRECT_WORDS = frozenset("you your you're youre yours yourself".split())
@@ -84,6 +86,12 @@ def min_others() -> int:
         return max(2, int(os.getenv("VRCHAT_CROWD_MIN", "2") or 2))
     except ValueError:
         return 2
+
+
+def sole(names) -> str | None:
+    """The one name in `names`, or None when there are none or several ("it can only be them")."""
+    names = list(names)
+    return names[0] if len(names) == 1 else None
 
 
 def _words(text: str) -> list[str]:
@@ -180,8 +188,8 @@ def mic_for_luna(text: str, called_luna: bool, players, other_spoke_ago_s: float
     return Decision(True, "addressed", True)
 
 
-def legacy_decide(text: str, called_luna: bool, since_spoke: float, rng=random.random) -> Decision:
-    """The one-on-one rules, exactly as they were before group mode existed."""
+def _pair_decide(text: str, called_luna: bool, since_spoke: float, rng=random.random) -> Decision:
+    """The one-on-one rules, exactly as they were before group mode existed (Crowd.hear, size "pair")."""
     words = (text or "").lower().strip().split()
     addressed = called_luna or ("?" in (text or "")) or any(w in words for w in _LEGACY_WORDS)
     if not called_luna and len(words) < 3:
@@ -221,8 +229,13 @@ class Crowd:
             self._lines.append((now, speaker, text, False))
 
     def hear(self, speaker: str, text: str, now: float, *, named: bool, size: str,
-             players=(), busy: float = 0.0, near: bool = False) -> Decision:
-        """One line heard in the room. Always remembered; the Decision says whether she answers."""
+             players=(), busy: float = 0.0, near: bool = False,
+             since_spoke: float = 0.0, rng=random.random) -> Decision:
+        """One line heard in the room; the Decision says whether she answers.
+        One-on-one (size "pair", or VRCHAT_CROWD=false): the old rules, and nothing is remembered.
+        `since_spoke` = seconds since she last spoke. In a group the line is always remembered."""
+        if size == "pair":
+            return _pair_decide(text, named, since_spoke, rng)
         with self._lock:
             d = self._decide(speaker, text, now, named, size, players, busy, near)
             self._lines.append((now, speaker, text, d.speak))
@@ -350,3 +363,8 @@ class Crowd:
         if size == "pair" or busy >= BUSY_BLOCK:
             return True
         return now - last_voice_ts >= IDLE_S.get(size, IDLE_S["group"])
+
+
+# Used when group mode is off (VRCHAT_CROWD=false): the room size is then always "pair", so this
+# only ever applies the one-on-one rules and never remembers anything.
+ONE_ON_ONE = Crowd()

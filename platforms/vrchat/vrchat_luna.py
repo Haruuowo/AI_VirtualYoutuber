@@ -74,7 +74,6 @@ from platforms.vrchat.vision import (  # noqa: E402
 )
 from platforms.vrchat.world_watcher import (  # noqa: E402
     VRChatWorldState,
-    default_vrc_log_dir,
     get_target_instance_for_luna,
     watch_vrchat_logs,
 )
@@ -289,7 +288,7 @@ class LunaInVRChat:
         self.autonomy_enabled = not getattr(args, "no_autonomy", False)
         self._muted_luna_pids: set[int] = set()
         # Luna's recently spoken sentences as (word set, normalized text), for echo filtering
-        self._recent_self: list[tuple[set[str], str]] = []
+        self._recent_self: list[tuple[float, set[str], str]] = []   # (when, words, squashed text) of her lines
         self._seen_chatboxes: dict[str, float] = {}
         self._scenery_texts: set[str] = set()  # world text (signs) mistaken for chat; reset per world
         self._last_speak_end_ts: float = 0.0
@@ -387,15 +386,14 @@ class LunaInVRChat:
 
         threading.Thread(target=_key_watcher, daemon=True).start()
 
-    UNKNOWN_SPEAKER = "Someone nearby"
+    UNKNOWN_SPEAKER = crowd.UNKNOWN
 
     def _world_speaker_label(self) -> str:
         """
         Who probably spoke, for audio heard through the speakers (Kai's own voice never comes through
         there). Exactly one other player in the room -> them; otherwise admit we don't know.
         """
-        others = self.world.other_players()
-        return others[0] if len(others) == 1 else self.UNKNOWN_SPEAKER
+        return crowd.sole(self.world.other_players()) or self.UNKNOWN_SPEAKER
 
     def _only_kai_here(self) -> bool:
         """Kai is the only other player in the room: any voice her VRChat plays is his (the mic has it)."""
@@ -440,10 +438,7 @@ class LunaInVRChat:
         if norm and text.strip().endswith("?"):
             self._last_question_ts = time.time()
         if norm:
-            self._recent_self.append((_word_set(text), norm))
-            self._recent_self = self._recent_self[-12:]
-            stamped = getattr(self, "_recent_self_ts", [])
-            self._recent_self_ts = (stamped + [(time.time(), norm)])[-12:]
+            self._recent_self = (self._recent_self + [(time.time(), _word_set(text), norm)])[-12:]
 
     def _is_own_chatbox_echo(self, text: str, window_s: float = 90.0) -> bool:
         """Her own chatbox bubble read back by OCR: often cut off mid-word, spaces lost, spanning two
@@ -455,7 +450,7 @@ class LunaInVRChat:
         if len(norm) < 10:
             return False  # a friend repeating one of her words ("mystery") is not an echo
         now = time.time()
-        recent = [n for ts, n in getattr(self, "_recent_self_ts", []) if now - ts < window_s]
+        recent = [n for ts, _w, n in self._recent_self if now - ts < window_s]
         if not recent:
             return False
         joined = "".join(recent)
@@ -475,19 +470,21 @@ class LunaInVRChat:
         if not norm or not self._recent_self:
             return False
         if len(words) < 3:
-            return any(norm == s_norm for _, s_norm in self._recent_self)
-        for s_words, _ in self._recent_self:
+            return any(norm == s_norm for _ts, _w, s_norm in self._recent_self)
+        for _ts, s_words, _n in self._recent_self:
             if len(words & s_words) / len(words) >= 0.6:
                 return True
-        recent_union = set().union(*(s for s, _ in self._recent_self[-3:]))
+        recent_union = set().union(*(s for _ts, s, _n in self._recent_self[-3:]))
         return len(words & recent_union) / len(words) >= 0.7
 
     def enqueue(self, ev: LunaEvent):
         """Adds an event to the conductor queue. Must be called on the event loop thread."""
         self.events.put_nowait(ev)
 
+    IDLE_PRIORITY = P_IDLE   # for modules that queue a line of her own and can't import this file
+
     def enqueue_prompt(self, text: str, ttl: float = 6.0, tag: str = "luna", priority: int = P_EVENT):
-        """Queues an internal prompt (used by touch.py, which can't import LunaEvent)."""
+        """Queues an internal prompt (used by touch.py and skills.py, which can't import LunaEvent)."""
         self.enqueue(LunaEvent(priority=priority, kind="prompt", ttl=ttl, tag=tag, text=text))
 
     def push(self, user: str, text: str, heard: bool, timing: dict | None = None):
@@ -870,7 +867,7 @@ class LunaInVRChat:
                                            self._self_voice_log, called_luna,
                                            _word_set(text), list(self._mic_heard),
                                            kai_mic=self._kai_mic_log, only_kai_here=only_kai,
-                                           own_said=[s for s, _ in self._recent_self[-4:]])
+                                           own_said=[s for _ts, s, _n in self._recent_self[-4:]])
                     if why != "ok":
                         log.info("[world-ears] ignored (%s): %s", why, text[:60])
                         continue
@@ -878,19 +875,18 @@ class LunaInVRChat:
                     who = self._voice_label(voice_fut, text, self._world_speaker_label())
                     now_t = time.time()
                     size = self._room_size(now_t)
-                    if size == "pair":
-                        # One other player (or VRCHAT_CROWD=false): lines aimed at her (name / question /
-                        # greeting) are answered, side chatter only now and then after 15s of quiet.
-                        since_spoke = 0.0 if self.speaking else (
-                            now_t - max(self._last_speak_end_ts, last_world_reply_ts))
-                        d = crowd.legacy_decide(text, called_luna, since_spoke)
-                    else:
-                        # A group: answer what is said to her, remember the rest as room talk (crowd.py)
-                        gg = self.group_gaze
-                        d = self.crowd.hear(who, text, now_t, named=called_luna, size=size,
-                                            players=self.world.other_players(),
-                                            busy=self._world_voice_log.coverage(now_t - 10.0, now_t),
-                                            near=bool(gg is not None and gg.someone_in_front(now_t)))
+                    # One other player (or VRCHAT_CROWD=false): lines aimed at her (name / question /
+                    # greeting) are answered, side chatter only now and then after 15s of quiet.
+                    # A group: answer what is said to her, remember the rest as room talk (crowd.py).
+                    since_spoke = 0.0 if self.speaking else (
+                        now_t - max(self._last_speak_end_ts, last_world_reply_ts))
+                    gg = self.group_gaze
+                    d = (self.crowd or crowd.ONE_ON_ONE).hear(
+                        who, text, now_t, named=called_luna, size=size,
+                        players=self.world.other_players(),
+                        busy=self._world_voice_log.coverage(now_t - 10.0, now_t),
+                        near=bool(gg is not None and gg.someone_in_front(now_t)),
+                        since_spoke=since_spoke)
                     if not d.speak:
                         log.info("[world-ears] (%s: \"%s\")", d.reason, text[:60])
                         if size != "pair" and self.loop is not None:   # a glance at whoever is talking
@@ -1581,11 +1577,10 @@ class LunaInVRChat:
 
     async def body_loop(self):
         """
-        Keeps Luna's avatar standing smoothly right after you speak, then actively
-        roams, turns away from walls, and walks toward detected players:
-          - Only pauses walking for 15s after a user/player speaks to her.
-          - When in ROAM mode, avoids walls with OpenCV and walks/approaches players
-            spotted by YOLOv8-nano instead of staying locked in place.
+        Small idle body language between replies: a relaxed pose while someone is around or she
+        is told to chill, a look around when she loses the person she follows. Where she walks
+        when nobody is around is her will's job (autonomy_loop, skills.py); with VRCHAT_WILL=false
+        she simply stays where she is.
         """
         self.osc.apply_cutesy_smug_face(blush=0.4, happy=True, sleepy_smug=True)
         while True:
@@ -1610,19 +1605,8 @@ class LunaInVRChat:
                 # If a player is visible (or was just being followed), stay focused on them instead of wandering away!
                 if seen_recently < 8.0:
                     action = random.choices(["cutesy_idle", "stare_smug"], weights=[70, 30], k=1)[0]
-                elif self.will_enabled:
-                    continue  # autonomy_loop() decides where she goes when nobody is around
                 else:
-                    frame = await asyncio.to_thread(capture_luna_vrchat_frame)
-                    if frame is not None and await asyncio.to_thread(is_facing_blank_wall, frame):
-                        action = random.choice(["turn_left", "turn_right"])
-                        print(f"[eyes] wall ahead (OpenCV) -> {action}")
-                    else:
-                        action = random.choices(
-                            ["turn_left", "turn_right", "wander_step", "look_around"],
-                            weights=[30, 30, 25, 15],
-                            k=1,
-                        )[0]
+                    continue  # autonomy_loop() decides where she goes when nobody is around
 
             self.world.record_action(action)
             try:
@@ -1659,15 +1643,6 @@ class LunaInVRChat:
             names = engaged_skills(names, seen_ago_s=now - getattr(self, "_last_person_seen_ts", 0.0),
                                    talked_ago_s=now - getattr(self, "last_user_activity", 0.0))
         return names
-
-    def offer_game(self):
-        """Her will decided to suggest a game (at most every 10 minutes, see GameManager.may_offer)."""
-        self.games.last_offer_ts = time.time()
-        self._will_spoke_ts = time.time()
-        self.enqueue_prompt(
-            "[System: It's been quiet. Ask whoever is here if they want to play a quick game with you: "
-            "20 Questions, Would You Rather, or trivia. One short, playful line.]",
-            ttl=8.0, tag="luna (game offer)", priority=P_IDLE)
 
     def _will_context(self, mode: str, now: float) -> str:
         seen_ago = now - getattr(self, "_last_person_seen_ts", 0.0)
@@ -2056,7 +2031,7 @@ class LunaInVRChat:
         """After a turn: tell the crowd logic who she just answered and whether she asked something."""
         if getattr(self, "crowd", None) is None:
             return
-        if not any(ts >= since for ts, _n in getattr(self, "_recent_self_ts", [])[-4:]):
+        if not any(ts >= since for ts, _w, _n in self._recent_self[-4:]):
             return  # she didn't actually say anything (empty reply, model error)
         chat = ev.kind == "chat"
         self.crowd.replied(ev.user if chat else None, self._last_speak_end_ts,

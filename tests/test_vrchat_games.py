@@ -139,7 +139,7 @@ luna._last_person_seen_ts = time.time() - 30
 assert "offer_game" not in luna._allowed_skills("chill", time.time())
 luna._last_person_seen_ts = time.time()
 luna.events, luna._will_spoke_ts = asyncio.PriorityQueue(), 0.0
-luna.offer_game()
+asyncio.run(SKILLS["offer_game"].run(luna))
 ev = luna.events.get_nowait()
 assert ev.priority == vl.P_IDLE and "20 Questions" in ev.text
 assert "offer_game" not in luna._allowed_skills("chill", time.time()), "not again for 10 minutes"

@@ -149,7 +149,7 @@ for _ocr in ("aying Kai feels likea", "sterywordpuzzle!", "puzzle! Want me to", 
     assert _l._is_own_chatbox_echo(_ocr), _ocr
 for _friend in ("what are you doing later", "hi", "lol", "do you like cats?", "mystery"):
     assert not _l._is_own_chatbox_echo(_friend), _friend
-_l._recent_self_ts = [(_time.time() - 120, n) for _, n in _l._recent_self_ts]
+_l._recent_self = [(ts - 120, w, n) for ts, w, n in _l._recent_self]
 assert not _l._is_own_chatbox_echo("sterywordpuzzle!"), "only her lines from the last 90 s count"
 print("own chatbox echo OK")
 

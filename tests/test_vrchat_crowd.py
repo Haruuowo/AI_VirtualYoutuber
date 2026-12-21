@@ -31,8 +31,15 @@ for text, named, since, roll, want in [
     ("that boss fight was so hard", False, 20.0, 0.1, True),      # side talk after quiet: 1 in 4
     ("that boss fight was so hard", False, 20.0, 0.5, False),
 ]:
-    d = crowd.legacy_decide(text, named, since, rng=lambda r=roll: r)
+    pair = crowd.Crowd()
+    d = pair.hear(UNKNOWN, text, 0.0, named=named, size="pair", since_spoke=since, rng=lambda r=roll: r)
     assert d.speak == want, (text, since, roll, d)
+    assert not pair._lines and not pair._dropped, "one-on-one: nothing is remembered as room talk"
+# Group mode off (VRCHAT_CROWD=false) leaves her with no Crowd object: the listener must still decide
+assert crowd.ONE_ON_ONE.hear(UNKNOWN, "luna", 0.0, named=True, size="pair").speak
+assert not crowd.ONE_ON_ONE._lines
+_src = (Path(__file__).resolve().parents[1] / "platforms" / "vrchat" / "vrchat_luna.py").read_text(encoding="utf-8")
+assert "(self.crowd or crowd.ONE_ON_ONE).hear(" in _src and "self.crowd.hear(" not in _src
 print("one-on-one rules unchanged OK")
 
 # 2. Room size
@@ -221,6 +228,9 @@ print("one reply per lull OK")
 
 # 14. Timings: one-on-one matches turn_taking; groups wait for a longer gap
 assert crowd.quiet_s("pair") == tt.QUIET_S and crowd.max_wait_s("pair") == tt.MAX_WAIT_S
+assert crowd.QUIET_S["pair"] is tt.QUIET_S or crowd.QUIET_S["pair"] == 0.45
+assert crowd.sole(["Mika"]) == "Mika" and crowd.sole([]) is None and crowd.sole(["Mika", "Zed"]) is None
+assert crowd.sole(n for n in ("Mika",)) == "Mika", "works on any iterable"
 assert crowd.quiet_s("group") > crowd.quiet_s("pair") and crowd.quiet_s("crowd") > crowd.quiet_s("group")
 c = crowd.Crowd()
 assert c.idle_ok(100.0, 99.0, "pair")
@@ -269,15 +279,15 @@ assert "dance" in merged.text and "funny" in merged.text and merged.timing["hard
 
 luna.crowd = crowd.Crowd()
 luna._last_speak_end_ts = 500.0
-luna._recent_self_ts = [(400.0, "an old line")]
+luna._recent_self = [(400.0, set(), "an old line")]
 luna._last_question_ts = 0.0
 luna._note_reply(first, since=450.0)
 assert luna.crowd.last_reply_ts == 0.0, "the model returned nothing: no reply happened"
-luna._recent_self_ts.append((460.0, "sure watch this"))
+luna._recent_self.append((460.0, set(), "sure watch this"))
 luna._note_reply(first, since=450.0)
 assert luna.crowd.last_reply_ts == 500.0 and luna.crowd.partner == UNKNOWN
 own = vl.LunaEvent(priority=vl.P_IDLE, kind="prompt", tag="luna (autonomous)")
-luna._recent_self_ts.append((520.0, "nice world"))
+luna._recent_self.append((520.0, set(), "nice world"))
 luna._last_speak_end_ts = 525.0
 luna._note_reply(own, since=510.0)
 assert luna.crowd.partner is None, "a line of her own doesn't give her a conversation partner"
