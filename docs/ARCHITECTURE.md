@@ -27,7 +27,8 @@ Every platform imports the same `luna` package (`from luna import AIHandler, Voi
 | File | What it does |
 | --- | --- |
 | `brain.py` | `AIHandler`. Builds the prompt (persona + recent memory + retrieved examples + facts about the speaker), calls Groq (model pool failover) or local Ollama, and streams the reply sentence by sentence. Parses `[emo:X]` and `[action:Y]` tags out of the text. |
-| `persona.json` | Luna's character, rules and allowed body tags. |
+| `prompter.py` + `prompts/` | Luna's personality as three text files: `instructions/` (rules, allowed body tags), `characters/` (who she is, how she talks), `scenes/` (where she is). What people say is written as script lines, `[Kai]: hello`. Layout borrowed from Project J.A.I.son (jaison-core). Off: `LUNA_PROMPT_FILES=false`. |
+| `persona.json` | Her name and her creator's name. |
 | `dataset_retriever.py` | Zero-VRAM BM25 search over `datasets/sassy_neuro_dataset.jsonl` for example replies in her style, plus `PersistentMemory` (facts about people that survive restarts). |
 | `filter.py` | Cleans replies before TTS: speaker labels, stage directions, banned words. |
 | `voice.py` | `VoiceHandler`. TTS (Edge, Azure, ElevenLabs) optionally run through RVC voice conversion (`rvc_infer/`), with emotion-based prosody. Resamples to 48 kHz stereo and plays to a chosen device (VB-Cable for VRChat). |

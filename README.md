@@ -17,7 +17,9 @@ AI_VirtualYoutuber/
 │   │   └── sassy_neuro_dataset.jsonl
 │   ├── voice.py                  # Neural TTS (Edge-TTS / ElevenLabs / GPT-SoVITS) + 48kHz stereo resampling
 │   ├── filter.py                 # Output moderation & TTS sanitization
-│   ├── persona.json              # Sassy & smug character bio, rules & [action:...] body tags
+│   ├── prompter.py               # Builds her personality prompt from the text files in prompts/
+│   ├── prompts/                  # instructions/, characters/, scenes/: her personality, editable text
+│   ├── persona.json              # Her name and her creator's name
 │   └── core/                     # StreamDirector, Priority+TTL SpeechQueue, Intent Router
 │
 ├── platforms/                    # BODIES & INTEGRATIONS (Each powered by luna/)

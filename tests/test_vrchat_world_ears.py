@@ -1,5 +1,4 @@
 """World-ears hear only Luna's VRChat (not Discord / the PC); kinder, less repetitive Luna (no audio, no API)."""
-import json
 import os
 import sys
 from pathlib import Path
@@ -103,13 +102,15 @@ assert "oh please" not in old.prompt_block(), "old lines are forgotten"
 print("variety OK")
 
 # 6. Persona: statements not questions, sass for Kai only, no running gags
-persona = json.loads((Path(__file__).resolve().parents[1] / "luna" / "persona.json").read_text(encoding="utf-8"))
-sp = persona["system_prompt"].lower()
+from luna import prompter  # noqa: E402
+os.environ.pop("LUNA_PROMPT_FILES", None)
+full_prompt = prompter.system_prompt()
+sp = full_prompt.lower()
 assert "end on a statement" in sp and "not a chatbot" in sp and "no running gags" in sp
-assert "sass is for kai" in sp and "never roast or belittle them" in sp, "friends still get the friendly version"
+assert "roast kai" in sp and "never roast or belittle them" in sp, "friends still get the friendly version"
 assert "ask things" not in sp and "mix questions" not in sp, "the lines that made her end on a question"
 assert "tease kai as your tired programmer" not in sp
-assert len(persona["system_prompt"]) < 2900, "every character is paid for on every turn"
+assert len(full_prompt) < 2900, "every character is paid for on every turn"
 from luna import brain  # noqa: E402
 src = Path(brain.__file__).read_text(encoding="utf-8")
 assert "roasting Kai" not in src and "self.variety.note(reply)" in src

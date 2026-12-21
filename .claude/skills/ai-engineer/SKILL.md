@@ -20,7 +20,7 @@ For launching, the OpenVR driver, OSC and VRChat-specific guardrails, also follo
 
 ## Use this skill when
 
-- Editing `luna/brain.py`, `luna/persona.json`, `luna/dataset_retriever.py`, `luna/filter.py`,
+- Editing `luna/brain.py`, `luna/prompter.py`, `luna/prompts/`, `luna/dataset_retriever.py`, `luna/filter.py`,
   `luna/voice.py`, `luna/rvc_infer/`, or `luna/core/` (director, intent, speech queue, world state)
 - Changing how a platform feeds events into the brain or acts on its output
   (`platforms/*/`, especially `platforms/vrchat/vrchat_luna.py`, `vision.py`, `world_watcher.py`)
@@ -72,9 +72,10 @@ Key contracts — **do not break these**:
    Measure with `platforms/vrchat/latency_log.jsonl` (stt → llm first sentence → tts → rvc → play)
    before and after any change. Prefer: streaming, parallel per-clause TTS, a single continuous RVC
    pass, local YOLO over cloud vision, CPU BM25 over embeddings/vector DBs.
-2. **Stays in character.** Sassy, smug, warm to friends, strictly platonic Vedal/Neuro-sama style
-   banter — no flirting, no pet names. Short, spoken-sounding sentences. Persona lives in
-   `persona.json` + the system prompt in `brain.py`; few-shot style comes from the retriever.
+2. **Stays in character.** Casual, funny, a little sarcastic, warm to friends, strictly platonic
+   creator-and-creation banter with Kai — no flirting, no pet names. Short, spoken-sounding
+   sentences that end on a statement. Persona lives in three text files under `luna/prompts/`
+   (instructions, characters, scenes; joined by `luna/prompter.py`); few-shot style comes from the retriever.
 3. **Free-tier token budget.** Rolling memory is capped (last ~6 messages), retrieval injects only
    top-2 + 1 curated example, autonomous/idle chatter is rate-limited. Any feature that adds an
    LLM call per event (vision, world events, idle loops) needs a cooldown and a "skip if busy" path.
@@ -86,7 +87,7 @@ Key contracts — **do not break these**:
 
 ## Subsystem notes
 
-### Brain & prompting (`luna/brain.py`, `luna/persona.json`)
+### Brain & prompting (`luna/brain.py`, `luna/prompter.py`, `luna/prompts/`)
 - Keep the system prompt compact; every token is paid on every turn across all four pools.
 - Model quirks differ (`_groq_kwargs` handles per-model params, e.g. reasoning models). Test a
   prompt change against each model in `GROQ_CHAT_POOL` and the Ollama fallback, not just the primary.

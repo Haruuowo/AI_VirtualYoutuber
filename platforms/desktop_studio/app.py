@@ -26,7 +26,8 @@ if str(_ROOT) not in _sys.path:
     _sys.path.insert(0, str(_ROOT))
 
 from luna import ROOT, ENV_PATH
-from luna.brain import AIHandler, DEFAULT_SYSTEM_PROMPT, PERSONA_FILE, load_persona_config
+from luna import prompter
+from luna.brain import AIHandler, PERSONA_FILE, load_persona_config
 from luna.core.intent import is_luna_mentioned, parse_minecraft_intent
 from luna.voice import VoiceHandler
 
@@ -470,20 +471,21 @@ class VTuberStudioApp(ctk.CTk):
         sp_hdr.grid(row=0, column=0, sticky="ew", padx=14, pady=(8, 4))
         ctk.CTkLabel(
             sp_hdr,
-            text="Personality & System Prompt (Tell your AI VTuber how to act)",
+            text="Personality (who she is and how she talks: luna/prompts/characters)",
             font=ctk.CTkFont(size=13, weight="bold"),
         ).pack(side="left")
         ctk.CTkButton(
             sp_hdr,
-            text="Reset to Default Luna Prompt",
+            text="Reload saved personality",
             height=24,
             fg_color="gray30",
-            command=lambda: (self.prompt_box.delete("1.0", "end"), self.prompt_box.insert("1.0", DEFAULT_SYSTEM_PROMPT)),
+            command=lambda: (self.prompt_box.delete("1.0", "end"),
+                             self.prompt_box.insert("1.0", prompter.load("characters") or "")),
         ).pack(side="right")
 
         self.prompt_box = ctk.CTkTextbox(sp_frame, font=ctk.CTkFont(size=12))
         self.prompt_box.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 12))
-        self.prompt_box.insert("1.0", self.persona["system_prompt"])
+        self.prompt_box.insert("1.0", prompter.load("characters") or "")
 
     # ── Tab 3: Voice & Audio ────────────────────────────────────────────────
 
@@ -754,13 +756,15 @@ class VTuberStudioApp(ctk.CTk):
     # ── Actions & Logic ─────────────────────────────────────────────────────
 
     def save_all(self, silent: bool = False):
-        # Save persona.json
+        # Save persona.json (name, creator) and the personality file (luna/prompter.py)
         os.makedirs(os.path.dirname(PERSONA_FILE), exist_ok=True)
         persona_data = {
             "name": self.char_name_var.get().strip() or "Luna",
             "creator": self.creator_var.get().strip() or "Kai",
-            "system_prompt": self.prompt_box.get("1.0", "end").strip() or DEFAULT_SYSTEM_PROMPT,
         }
+        personality = self.prompt_box.get("1.0", "end").strip()
+        if personality:      # an empty box never wipes the file
+            prompter.save("characters", personality)
         with open(PERSONA_FILE, "w", encoding="utf-8") as f:
             json.dump(persona_data, f, indent=2)
         self.persona = persona_data

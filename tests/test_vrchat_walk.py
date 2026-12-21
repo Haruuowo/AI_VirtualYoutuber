@@ -1,5 +1,4 @@
 """Fluid body: walk cycle (arm swing, bob, lean), hands that reach for the person, new moves (no VRChat)."""
-import json
 import sys
 from pathlib import Path
 
@@ -88,9 +87,9 @@ for act in NEW_BODY_MOVES:
     assert act in VALID_ACTIONS and act in POSE_SECONDS, act
     assert float(np.abs(pose(act, at=1.0) - idle).max()) > 0.08, f"{act} has no pose"
 assert all(g in VALID_ACTIONS for opts in EMOTION_GESTURE.values() for g in opts)
-persona = json.loads((Path(__file__).resolve().parents[1] / "luna" / "persona.json").read_text(encoding="utf-8"))
 import re  # noqa: E402
-told = set(re.findall(r"\[action:(\w+)\]", persona["system_prompt"]))
+from luna import prompter  # noqa: E402
+told = set(re.findall(r"\[action:(\w+)\]", prompter.system_prompt()))
 assert told <= VALID_ACTIONS and {"high_five", "crouch"} <= told, told - VALID_ACTIONS
 print("new moves registered OK")
 

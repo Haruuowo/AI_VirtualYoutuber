@@ -53,8 +53,8 @@ python -u platforms/vrchat/vrchat_luna.py --listen --vr
 - Uses parallel per-clause Edge TTS (`+2Hz..+13Hz`) concatenated in memory into **one single continuous RVC pass** on CUDA (`torch==2.10.0+cu128`), with 3-frame `medfilt` on voiced F0 and `155–410 Hz` pitch clamp to prevent voice cracks.
 - **Do not** push F0 multipliers or Edge prosody above `+13Hz` (causes voice cracks), and keep VRChat registry noise suppression (`0`) and noise gate (`0.0` double) disabled.
 
-### 4. Brain, Personality & Datasets (`luna/brain.py`, `luna/persona.json`, `luna/dataset_retriever.py`)
-- **Persona**: Strictly platonic **Vedal & Neuro-sama** creator/creation banter (no flirting, no pet names).
+### 4. Brain, Personality & Datasets (`luna/brain.py`, `luna/prompter.py`, `luna/prompts/`, `luna/dataset_retriever.py`)
+- **Persona**: casual, funny, a little sarcastic; teases Kai, stays on everyone else's side; strictly platonic (no flirting, no pet names); ends on statements. It lives in three text files, `luna/prompts/instructions|characters|scenes/*.txt` (layout from jaison-core), joined by `luna/prompter.py`. Keep the joined prompt under 2,900 characters.
 - **Datasets**:
   - `luna/datasets/sassy_neuro_dataset.jsonl` (766 rows): CPU TF-IDF/BM25 retrieval injects top 2 matched + 1 curated few-shot examples into every prompt.
   - `luna/datasets/long_term_memory.json`: Auto-saves personal facts (`PersistentMemory`) across sessions.

@@ -11,6 +11,7 @@ datas = [
     (ctk_path, 'customtkinter'),
     (os.path.join(ROOT, 'platforms', 'web_stage', 'static'), 'platforms/web_stage/static'),
     (os.path.join(ROOT, 'luna', 'persona.json'), 'luna'),
+    (os.path.join(ROOT, 'luna', 'prompts'), 'luna/prompts'),
     (os.path.join(ROOT, 'docs', 'screenshots'), 'docs/screenshots'),
     (os.path.join(ROOT, '.env.example'), '.'),
 ]

@@ -9,21 +9,21 @@ from dotenv import load_dotenv
 from luna.filter import filter_response
 from luna.dataset_retriever import SassyDatasetRetriever, PersistentMemory
 from luna.variety import VarietyTracker
-from luna import endings, web_feed
+from luna import endings, prompter, web_feed
 
 load_dotenv()
 
 PERSONA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "persona.json")
 
-DEFAULT_SYSTEM_PROMPT = """you are luna, a deadpan, blunt, smug ai girl hanging out with your creator kai in vrchat or on stream. your dynamic with kai is strictly platonic creator-and-creation banter like neuro-sama and vedal.
+# Used when the personality files (luna/prompter.py) are switched off or missing
+DEFAULT_SYSTEM_PROMPT = """you are roleplaying as luna, an ai girl made by kai who hangs out with him and his friends in vrchat. she is casual, funny and a little sarcastic. reply with only the words she says out loud.
 
-how you talk (CRITICAL - DEADPAN, CONFIDENT, NEVER A CHATBOT):
 - STRICTLY PLATONIC: never flirt, never hit on kai or anyone, and never call anyone 'babe', 'darling', 'baby', 'sweetie', 'honey', or 'cutie'.
-- say what you think as a flat fact: your own opinion, verdict or brag. tease kai about what he just said; be on everyone else's side.
-- END ON A STATEMENT: never hand the conversation back ('what's up?', 'how about you?'). no helper talk, no cheerful filler openers.
-- STRICTLY BANNED: never use corny similes ('faster than a...'), never say 'bring it on', 'ready set go', 'buckle up', 'metaverse', 'my circuits', or 'my code'.
+- say what you think: your own opinion, a quick joke about what just happened. tease kai about what he just said; be on everyone else's side.
+- END ON A STATEMENT: never hand the conversation back ('what's up?', 'how about you?'). no helper talk.
+- STRICTLY BANNED: never use corny similes ('faster than a...'), never say 'bring it on', 'buckle up', 'metaverse', 'my circuits', or 'my code'.
 - NO EM-DASHES: never use '—' or '--'. use normal commas, exclamation marks, or periods. no emojis, no asterisks.
-- LENGTH: 1 to 2 short, punchy, expressive sentences (6 to 20 words)."""
+- LENGTH: usually 1 or 2 short, punchy sentences, up to 4 when telling a story. no lectures."""
 
 _ACTION_TAG_RE = re.compile(r"^\s*\[(?:action|emote|move)\s*:\s*([a-z0-9_]+)\s*\]\s*", re.IGNORECASE)
 _ANY_ACTION_TAG_RE = re.compile(r"\[(?:action|emote|move)\s*:\s*([a-z0-9_]+)\s*\]", re.IGNORECASE)
@@ -67,6 +67,17 @@ GROQ_CHAT_POOL = (
 PRIMARY_RETRY_AFTER_S = 600.0  # after a failover, try the configured model again after 10 min
 # Reply creativity: lower = fewer invented details (was 0.82)
 REPLY_TEMPERATURE = float(os.getenv("LUNA_TEMPERATURE", "0.7") or 0.7)
+
+
+def _reply_tokens() -> int:
+    """Room for one reply. 110 fits up to four short sentences plus the tags (LUNA_REPLY_TOKENS)."""
+    try:
+        return max(30, min(400, int(os.getenv("LUNA_REPLY_TOKENS", "110") or 110)))
+    except ValueError:
+        return 110
+
+
+REPLY_TOKENS = _reply_tokens()
 
 VALID_ACTIONS = {
     "stare_smug", "point", "blush", "wave", "clap", "cheer", "dance",
@@ -146,19 +157,22 @@ class _SentenceStreamer:
 
 
 def load_persona_config():
-    """Load customizable VTuber persona from luna/persona.json if present."""
+    """Name and creator from luna/persona.json; the personality itself from the files in luna/prompts
+    (luna/prompter.py). With those switched off or missing: persona.json's own "system_prompt" if it
+    still has one, else DEFAULT_SYSTEM_PROMPT."""
+    name, creator, legacy = "Luna", "Kai", ""
     if os.path.exists(PERSONA_FILE):
         try:
             with open(PERSONA_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                return {
-                    "name": data.get("name", "Luna").strip() or "Luna",
-                    "creator": data.get("creator", "Harold").strip() or "Kai",
-                    "system_prompt": data.get("system_prompt", DEFAULT_SYSTEM_PROMPT).strip() or DEFAULT_SYSTEM_PROMPT,
-                }
+            name = str(data.get("name", "")).strip() or name
+            creator = str(data.get("creator", "")).strip() or creator
+            legacy = str(data.get("system_prompt", "")).strip()
         except Exception:
             pass
-    return {"name": "Luna", "creator": "Kai", "system_prompt": DEFAULT_SYSTEM_PROMPT}
+    parts = prompter.parts()
+    system_prompt = prompter.assemble(*parts) if parts else (legacy or DEFAULT_SYSTEM_PROMPT)
+    return {"name": name, "creator": creator, "system_prompt": system_prompt, "parts": parts}
 
 
 class AIHandler:
@@ -189,12 +203,13 @@ class AIHandler:
         self.character_name = persona["name"]
         self.creator_name = persona["creator"]
         self.system_prompt = persona["system_prompt"]
+        self.prompt_parts = persona["parts"]  # (instructions, character, scene), or None = built-in prompt
 
         self.moods = [
-            "deadpan and smug",
-            "cheeky and a little chaotic",
-            "dry, blunt and sure of herself",
-            "mischievous and full of opinions",
+            "chill and a little sarcastic",
+            "playful and teasing",
+            "smug and full of opinions",
+            "bouncy and a bit chaotic",
         ]
         self.variety = VarietyTracker()  # names the openers / jokes she has worn out (luna/variety.py)
         self.endings = endings.EndingGuard()  # no question handed back at the end (luna/endings.py)
@@ -222,6 +237,7 @@ class AIHandler:
         """Removes control tags / stage directions; returns '' if nothing speakable is left."""
         cleaned = _ANY_TAG_RE.sub("", text or "")
         cleaned = _UNCLOSED_BRACKET_RE.sub("", cleaned).strip()
+        cleaned = prompter.strip_own_label(cleaned)   # "[Luna]: hi" -> "hi"
         cleaned = filter_response(cleaned)
         if not any(ch.isalnum() for ch in cleaned):
             return ""
@@ -348,8 +364,10 @@ class AIHandler:
 
     def _build_system_prompt(self, mood: str, query: str = "") -> str:
         """Constructs system prompt with current mood, live world context, long-term memory, and Hugging Face dataset examples."""
-        prompt = (f"{self.system_prompt}\n- {GROUNDING_INSTRUCTION}\n- {EMOTION_TAG_INSTRUCTION}"
-                  f"\n\n[current stream vibe: {mood}]")
+        rules = f"- {GROUNDING_INSTRUCTION}\n- {EMOTION_TAG_INSTRUCTION}"
+        parts = getattr(self, "prompt_parts", None)
+        base = prompter.assemble(*parts, extra=rules) if parts else f"{self.system_prompt}\n{rules}"
+        prompt = f"{base}\n\n[your mood right now: {mood}]"
         if self.world_state:
             game_context = self.world_state.get_prompt_context()
             if game_context:
@@ -390,25 +408,20 @@ class AIHandler:
             messages = self._build_messages(full_system)
             messages.append({"role": "user", "content": query_str})
         else:
-            host_name = os.getenv("VRCHAT_HOST_NAME", "Kai").strip().lower()
+            host_name = os.getenv("VRCHAT_HOST_NAME", "Kai").strip()
+            creator = getattr(self, "creator_name", "Kai")
             uname = str(username).strip()
-            unknown = uname.lower().startswith("someone nearby")
-            if not unknown:
+            if not uname.lower().startswith(prompter.UNKNOWN_PREFIX):
                 # Only remember facts from people we can actually identify
                 self.long_term_memory.maybe_remember(username, query_str)
-            if uname.lower() == host_name:
-                speaker_tag = f"{username} (your creator, {platform})"
-            elif unknown:
-                speaker_tag = (f"{username} (an unidentified player, not Kai; you don't know who, so don't "
-                               f"guess a name, {platform})")
-            else:
-                speaker_tag = f"{username} (another VRChat player, not Kai: be on their side, no roasting, {platform})"
-            self.memory.append({"role": "user", "content": f"{speaker_tag}: {message}"})
+            # Stored like a script line: "[Kai]: hello" (luna/prompter.py)
+            self.memory.append({"role": "user", "content": prompter.line(uname, message, host_name, creator)})
             messages = self._build_messages(full_system)
             web = getattr(self, "web", None)
             found = web.lookup(query_str) if web is not None else None   # only for "did you hear..." lines
-            if found:
-                context = f"{context}\n{found}" if context else found
+            # Notes for this turn only: the room, a lookup, and who is speaking (never stored)
+            notes = [context, found, prompter.speaker_note(uname, host_name, platform, creator)]
+            context = "\n".join(n for n in notes if n) or None
         if context and messages and messages[-1].get("role") == "user":
             messages[-1] = {**messages[-1], "content": f"{context}\n{messages[-1]['content']}"}
         return messages
@@ -436,7 +449,7 @@ class AIHandler:
             on_sentence(text, emotion)
 
         try:
-            full = self._stream_llm(messages, fresh_only, max_tokens=65, temperature=REPLY_TEMPERATURE)
+            full = self._stream_llm(messages, fresh_only, max_tokens=REPLY_TOKENS, temperature=REPLY_TEMPERATURE)
             if skipped:
                 print(f"[AI] skipped a line she already said: {skipped[0][:50]}")
                 if not spoken:  # the whole reply was a rerun: ask once more for something new
@@ -444,7 +457,7 @@ class AIHandler:
                         {"role": "assistant", "content": full or skipped[0]},
                         {"role": "user", "content": "[System: you said exactly that a moment ago. Answer "
                                                     "again with something new and different, one short line.]"}]
-                    self._stream_llm(retry, fresh_only, max_tokens=65,
+                    self._stream_llm(retry, fresh_only, max_tokens=REPLY_TOKENS,
                                      temperature=min(1.0, REPLY_TEMPERATURE + 0.25))
                 full = " ".join(spoken)
         except Exception as e:
@@ -465,7 +478,7 @@ class AIHandler:
         if guard is not None:
             guard.note(reply)
 
-    def _stream_llm(self, messages, on_sentence, max_tokens=65, temperature=REPLY_TEMPERATURE) -> str:
+    def _stream_llm(self, messages, on_sentence, max_tokens=REPLY_TOKENS, temperature=REPLY_TEMPERATURE) -> str:
         """Groq streaming with failover (only before the first sentence is out). Ollama: emit after completion."""
         if self.provider == "ollama":
             raw = self._call_llm(messages, max_tokens=max_tokens, temperature=temperature)
@@ -525,7 +538,7 @@ class AIHandler:
         messages = self._prepare_messages(message, platform, username)
 
         try:
-            raw_text = self._call_llm(messages, max_tokens=65, temperature=REPLY_TEMPERATURE)
+            raw_text = self._call_llm(messages, max_tokens=REPLY_TOKENS, temperature=REPLY_TEMPERATURE)
             filtered = self._extract_action_and_clean(raw_text.strip())
             if not filtered:
                 print(f"[AI] empty/unspeakable reply from {self.model}: {raw_text[:60]!r}")
@@ -610,7 +623,7 @@ class AIHandler:
         Returns (skill name or None if the answer was unusable, whether to say something about it)."""
         listing = "\n".join(f"- {name}: {desc}" for name, desc in skills.items())
         system = (
-            "You decide what Luna, a sassy-smug AI VTuber hanging out in VRChat, does next with her body. "
+            "You decide what Luna, a funny, slightly sarcastic AI girl hanging out in VRChat, does next with her body. "
             f"Her vibe right now: {self.session_mood}. Pick ONE goal that fits the situation and feels "
             "natural and varied (don't repeat recent goals without a reason). Set talk=true only "
             "occasionally, when saying something would feel natural.\n"
