@@ -18,10 +18,10 @@ Pure logic: all time comes in through `now`, all randomness through `rng`.
 """
 from __future__ import annotations
 
-import os
 import random
 
 from platforms.vrchat.person_tracker import PersonTracker, Track
+from platforms.vrchat.flags import env_flag
 
 ROLES = {"heard": 1, "addressed": 2, "answering": 3}
 HOLD_S = {"heard": 1.5, "addressed": 4.0, "answering": 20.0}  # answering: safety cap, see reply_done()
@@ -35,7 +35,7 @@ FRONT_HEIGHT, FRONT_OFFSET, FRONT_FOR_S = 0.45, 0.35, 1.0
 
 
 def group_gaze_enabled() -> bool:
-    return os.getenv("VRCHAT_GROUP_GAZE", "true").lower() not in ("false", "0", "no")
+    return env_flag("VRCHAT_GROUP_GAZE")
 
 
 def _area(t: Track) -> float:

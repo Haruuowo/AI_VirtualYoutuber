@@ -13,6 +13,7 @@ LUNA_STT_CONTEXT=false to send no context. Pure logic, no audio or API calls.
 from __future__ import annotations
 
 import os
+from platforms.vrchat.flags import env_flag
 
 DEFAULT_MODEL = "whisper-large-v3"
 FAST_MODEL = "whisper-large-v3-turbo"
@@ -26,7 +27,7 @@ def stt_models() -> list[str]:
 
 
 def context_enabled() -> bool:
-    return os.getenv("LUNA_STT_CONTEXT", "true").lower() not in ("0", "false", "no", "off")
+    return env_flag("LUNA_STT_CONTEXT")
 
 
 def stt_prompt(names, last_line: str | None = None) -> str:

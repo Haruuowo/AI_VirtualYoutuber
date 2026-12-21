@@ -30,6 +30,7 @@ import re
 import threading
 from collections import deque
 from dataclasses import dataclass
+from platforms.vrchat.flags import env_flag
 
 UNKNOWN = "Someone nearby"
 
@@ -67,7 +68,7 @@ _LEGACY_WORDS = ("you", "your", "you're", "hello", "hi", "hey", "follow", "dance
 
 
 def _flag(name: str) -> bool:
-    return os.getenv(name, "true").strip().lower() not in ("0", "false", "no", "off")
+    return env_flag(name)
 
 
 def enabled() -> bool:

@@ -16,6 +16,7 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from platforms.vrchat.flags import env_flag
 
 FOLLOW_STOP_HR = 0.50
 HUG_STOP_HR = float(os.getenv("VRCHAT_HUG_STOP_HR", "0.70"))
@@ -82,7 +83,7 @@ class MotionLearner:
     def __init__(self, path: Path | None = MOTION_PATH, enabled: bool | None = None):
         self.path = path
         if enabled is None:
-            enabled = os.getenv("VRCHAT_MOTION_LEARN", "true").lower() not in ("false", "0", "no")
+            enabled = env_flag("VRCHAT_MOTION_LEARN")
         self.enabled = enabled
         self.lookahead_s = DEFAULT_LOOKAHEAD_S
         self.samples = 0

@@ -32,6 +32,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import numpy as np
+from platforms.vrchat.flags import env_flag
 
 UNKNOWN = "Someone nearby"
 MODEL_PATH = Path(__file__).resolve().parents[2] / "luna" / "models" / "voice_id" / "campplus.onnx"
@@ -47,7 +48,7 @@ STRAY_FORGET_S = 90.0  # ...and one heard only once (a cough, two people at once
 
 
 def voice_id_enabled() -> bool:
-    return os.getenv("VRCHAT_VOICE_ID", "true").strip().lower() not in ("false", "0", "no", "off")
+    return env_flag("VRCHAT_VOICE_ID")
 
 
 def _env_float(key: str, default: float) -> float:

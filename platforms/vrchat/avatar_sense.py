@@ -20,6 +20,7 @@ import os
 import threading
 import time
 from typing import Any, Callable
+from platforms.vrchat.flags import env_flag
 
 log = logging.getLogger("luna.avatar_sense")
 
@@ -49,7 +50,7 @@ class AvatarSense:
         self.port = int(port or os.getenv("VRCHAT_LUNA_OSC_OUT_PORT", "9003") or 9003)
         self.self_set_ts = self_set_ts if self_set_ts is not None else {}
         if debug is None:
-            debug = os.getenv("VRCHAT_AVATAR_DEBUG", "false").lower() in ("1", "true", "yes")
+            debug = env_flag("VRCHAT_AVATAR_DEBUG", False)
         self.debug = debug
         self.params: dict[str, tuple[Any, float]] = {}
         self.last_rx_ts = 0.0

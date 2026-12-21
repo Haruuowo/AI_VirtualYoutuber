@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from platforms.vrchat.world_watcher import default_vrc_log_dir
+from platforms.vrchat.flags import env_flag
 
 log = logging.getLogger("luna.avatar_profile")
 
@@ -35,7 +36,7 @@ LUNA_PARAMS = ("VRCEmote", "DoingEmote", "Blush", "BlushLock", "Happy", "Sleepy"
 
 
 def avatar_profile_enabled() -> bool:
-    return os.getenv("VRCHAT_AVATAR_PROFILE", "true").lower() not in ("false", "0", "no")
+    return env_flag("VRCHAT_AVATAR_PROFILE")
 
 
 def startup_avatar_id() -> str:

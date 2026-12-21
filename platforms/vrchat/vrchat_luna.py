@@ -49,6 +49,7 @@ from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_reque
 from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_engaged_enabled  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, quiet_mode, turn_taking, voices  # noqa: E402
+from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat.launcher import (  # noqa: E402
     LUNA_H, LUNA_W, configure_vrchat_registry_for_luna, ensure_luna_vrchat_window, kill_other_luna_brains,
@@ -205,7 +206,7 @@ def list_devices():
 class LunaInVRChat:
     def __init__(self, args):
         self.args = args
-        self.use_vr = getattr(args, "vr", False) or os.getenv("VRCHAT_VR_MODE", "false").lower() in ("true", "1", "yes")
+        self.use_vr = getattr(args, "vr", False) or env_flag("VRCHAT_VR_MODE", False)
         self.osc = VRChatOSC(
             host=getattr(args, "host", None),
             port=getattr(args, "port", None),
@@ -239,7 +240,7 @@ class LunaInVRChat:
         self._hr_rate = 0.0
         self.osc.approach_hook = self.approach_until
         # Her "will": an LLM picks body goals from skills.py (VRCHAT_WILL=false -> old random idling)
-        self.will_enabled = os.getenv("VRCHAT_WILL", "true").lower() not in ("false", "0", "no")
+        self.will_enabled = env_flag("VRCHAT_WILL")
         self._will_wake: asyncio.Event | None = None
         self._recent_goals: list[str] = []
         self._last_join: tuple[str, float] = ("", 0.0)
@@ -262,10 +263,10 @@ class LunaInVRChat:
         self.voice_book = voices.VoiceBook()
         self.voice_embedder = voices.VoiceEmbedder()
         # Face whoever is talking: nametags seen by the chatbox OCR -> name: (body-relative bearing, ts)
-        self.face_speaker_enabled = os.getenv("VRCHAT_FACE_SPEAKER", "true").lower() not in ("false", "0", "no")
+        self.face_speaker_enabled = env_flag("VRCHAT_FACE_SPEAKER")
         # Mini-games (games.py) and body awareness from her avatar's own parameters (stuck / seated / falling)
         self.games = GameManager() if games_enabled() else None
-        self.body_sense_enabled = os.getenv("VRCHAT_BODY_SENSE", "true").lower() not in ("false", "0", "no")
+        self.body_sense_enabled = env_flag("VRCHAT_BODY_SENSE")
         self.is_seated = False
         self._stuck_until = 0.0
         self._push_since: float | None = None
@@ -280,7 +281,7 @@ class LunaInVRChat:
         elif getattr(args, "ptt", False):
             self.use_ptt = True
         else:
-            self.use_ptt = os.getenv("VRCHAT_PTT", "true").lower() not in ("false", "0", "no")
+            self.use_ptt = env_flag("VRCHAT_PTT")
         self.last_activity = time.time()
         self.last_user_activity = 0.0
         self.last_join_greet = 0.0
@@ -301,7 +302,7 @@ class LunaInVRChat:
         if not getattr(args, "no_voice", False):
             from luna.voice import VoiceHandler
             vrc_cable = os.getenv("VRCHAT_AUDIO_DEVICE", "CABLE Input").strip()
-            if os.getenv("VRCHAT_MONITOR", "true").lower() in ("false", "0", "no"):
+            if not env_flag("VRCHAT_MONITOR"):
                 self.voice = VoiceHandler()
                 self.voice.audio_device = vrc_cable
             else:
@@ -2298,7 +2299,7 @@ def main():
     kill_other_luna_brains()
     if console_log_path:
         print(f"[log] saving this session to {console_log_path}")
-    use_vr = getattr(args, "vr", False) or os.getenv("VRCHAT_VR_MODE", "false").lower() in ("true", "1", "yes")
+    use_vr = getattr(args, "vr", False) or env_flag("VRCHAT_VR_MODE", False)
     if getattr(args, "resume", False):
         print("[brain] resuming: SteamVR and Luna's VRChat are left as they are")
         configure_vrchat_registry_for_luna()  # right mic name saved for her next VRChat start

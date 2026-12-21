@@ -10,12 +10,12 @@ VRCHAT_TOUCH=false  turns all of this off.
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from dataclasses import dataclass
 
 from platforms.vrchat.avatar_sense import contact_active
 from platforms.vrchat.osc import EMOTION_FACE
+from platforms.vrchat.flags import env_flag
 
 
 @dataclass(frozen=True)
@@ -49,7 +49,7 @@ UNKNOWN = "Someone (you can't tell who)"
 
 
 def touch_enabled() -> bool:
-    return os.getenv("VRCHAT_TOUCH", "true").lower() not in ("false", "0", "no")
+    return env_flag("VRCHAT_TOUCH")
 
 
 class TouchReactor:

@@ -16,10 +16,10 @@ Off: VRCHAT_WAIT_TURN=false, VRCHAT_SKIP_FILLERS=false. Pure logic (clock and sl
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import time
 from typing import Awaitable, Callable
+from platforms.vrchat.flags import env_flag
 
 QUIET_S = 0.45        # no voice for this long = they've stopped (the mic's own pause is the same)
 MAX_WAIT_S = 4.0      # never hold a reply longer than this
@@ -35,7 +35,7 @@ _WORDS_RE = re.compile(r"[a-z']+")
 
 
 def _flag(name: str) -> bool:
-    return os.getenv(name, "true").lower() not in ("0", "false", "no", "off")
+    return env_flag(name)
 
 
 def wait_turn_enabled() -> bool:

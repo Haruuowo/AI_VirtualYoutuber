@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable
 
 from platforms.vrchat.motion import FOLLOW_STOP_HR
+from platforms.vrchat.flags import env_flag
 
 
 @dataclass
@@ -122,8 +123,7 @@ IN_VIEW_S = 3.0          # YOLO saw a person this recently: someone is right in 
 
 def stay_engaged_enabled() -> bool:
     """VRCHAT_STAY_ENGAGED=false: her will may wander off mid-conversation again (old behaviour)."""
-    import os
-    return os.getenv("VRCHAT_STAY_ENGAGED", "true").lower() not in ("false", "0", "no")
+    return env_flag("VRCHAT_STAY_ENGAGED")
 
 
 def engaged_skills(names: list[str], seen_ago_s: float, talked_ago_s: float) -> list[str]:

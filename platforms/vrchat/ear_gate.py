@@ -22,6 +22,7 @@ import re
 import threading
 from collections import deque
 from typing import Any, Callable
+from platforms.vrchat.flags import env_flag
 
 KAI_COVERAGE = 0.45    # this much of the sentence had Kai's avatar making sound -> it's Kai's avatar
 SELF_COVERAGE = 0.45   # this much of it overlapped Luna's own speech -> her echo
@@ -62,7 +63,7 @@ class VoiceLevel:
 
 
 def ear_gate_enabled() -> bool:
-    return os.getenv("VRCHAT_EAR_GATE", "true").lower() not in ("0", "false", "no", "off")
+    return env_flag("VRCHAT_EAR_GATE")
 
 
 class ActivityLog:

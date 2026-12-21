@@ -19,6 +19,7 @@ import cv2
 import httpx
 import numpy as np
 from PIL import Image, ImageGrab
+from platforms.vrchat.flags import env_flag
 
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
@@ -383,7 +384,7 @@ def detect_nametag_2d(img: Image.Image) -> tuple[bool, float, float, float]:
 
 def vision_change_skip_enabled() -> bool:
     """VRCHAT_VISION_CHANGE_SKIP=true (default): background looks skip the cloud when nothing changed."""
-    return os.getenv("VRCHAT_VISION_CHANGE_SKIP", "true").lower() not in ("false", "0", "no")
+    return env_flag("VRCHAT_VISION_CHANGE_SKIP")
 
 
 def frame_signature(img: Image.Image) -> np.ndarray:

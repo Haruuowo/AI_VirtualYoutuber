@@ -11,11 +11,11 @@ VRCHAT_GAMES=false turns games off.
 """
 from __future__ import annotations
 
-import os
 import random
 import re
 import time
 from dataclasses import dataclass, field
+from platforms.vrchat.flags import env_flag
 
 SECRETS = [
     "a lighthouse", "a pineapple", "a skateboard", "the moon", "a penguin", "a toaster", "a volcano",
@@ -55,7 +55,7 @@ _PLAY_ANY = re.compile(r"\b(let'?s|wanna|want to|can we|shall we)\s+play\s+(a|so
 
 
 def games_enabled() -> bool:
-    return os.getenv("VRCHAT_GAMES", "true").lower() not in ("false", "0", "no")
+    return env_flag("VRCHAT_GAMES")
 
 
 def detect_game_request(text: str) -> str | None:

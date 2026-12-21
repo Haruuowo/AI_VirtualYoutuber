@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import random
 import re
+from platforms.vrchat.flags import env_flag
 
 _HUSH_RE = re.compile(
     r"\b(stop (talking|speaking|yapping|chatting|it luna)|be quiet|quiet (please|down|luna)|shut up|shush|"
@@ -39,7 +40,7 @@ ACKS = ("Fine.", "Okay, okay.", "Rude. Fine.", "Going quiet.")
 
 
 def enabled() -> bool:
-    return os.getenv("VRCHAT_QUIET_MODE", "true").strip().lower() not in ("0", "false", "no", "off")
+    return env_flag("VRCHAT_QUIET_MODE")
 
 
 def quiet_seconds() -> float:

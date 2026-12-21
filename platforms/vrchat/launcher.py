@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from platforms.vrchat.world_watcher import get_target_instance_for_luna
+from platforms.vrchat.flags import env_flag
 
 log = logging.getLogger("luna.vrchat")
 
@@ -106,7 +107,7 @@ def _steamvr_running() -> bool:
 
 def vr_fallback_enabled() -> bool:
     """VRCHAT_VR_FALLBACK=true (default): if SteamVR can't start, run Luna in Desktop mode instead."""
-    return os.getenv("VRCHAT_VR_FALLBACK", "true").lower() not in ("false", "0", "no")
+    return env_flag("VRCHAT_VR_FALLBACK")
 
 
 def _ensure_steamvr_running(wait_s: float = 25.0) -> bool:
