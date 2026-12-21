@@ -49,8 +49,8 @@ The main body. Luna runs as her own VRChat player on the same PC as the user:
  User's VRChat  --profile=0  OSC 9000→9001   (never touched)
  Luna's VRChat  --profile=1  OSC 9002→9003   ◄── osc.py sends, avatar_sense.py listens
                     ▲
-           SteamVR + driver_luna.dll (virtual headset, 2 hands, optional waist + feet)
-                    ▲  UDP 127.0.0.1:27015 (25 floats, 48 with full-body tracking)
+           SteamVR + driver_luna.dll (virtual headset + 2 hands)
+                    ▲  UDP 127.0.0.1:27015 (25 floats; VR mode only)
                vr_tracker.py (60 Hz poses)
 ```
 
@@ -58,25 +58,30 @@ The main body. Luna runs as her own VRChat player on the same PC as the user:
 
 | Loop | Role |
 | --- | --- |
-| Ears: `start_all_ears`, `_start_stt_listener`, WASAPI loopback | Mic + other players' audio → Groq Whisper (Google STT fallback). Filters out her own voice coming back. |
+| Ears: `start_all_ears`, `_start_stt_listener` (your mic), `_start_world_ears_listener` (her own VRChat's sound) | Mic + other players' audio → Groq Whisper (Google STT fallback). `ear_gate.py` drops her own voice and yours coming back. |
 | `chatbox_watch_loop` | Reads other players' chatbox bubbles with OCR, ignoring her own. |
 | `perception_loop` / `vision_refresh_loop` | Screenshots her window: YOLO for people (fast, local), cloud VLM (Gemini / Qwen) for "what do you see?". |
-| `mind_loop` | Takes heard/seen events, asks the brain, sends speech to the queue and actions to the body. |
+| `conductor_loop` | The only place that speaks: takes one `LunaEvent` at a time from the queue (chat first, then events, then idle lines; each with a time limit), asks the brain, plays the voice and the action. |
+| `mind_loop` | Queues a thought of her own when it has been quiet. |
 | `body_loop` / `life_loop` | Idle motion, gestures while talking, playing actions. |
 | `autonomy_loop` | Her "will": picks skills (roam, approach, follow, chill) when nobody is talking to her. |
 | `body_sense_loop` | Notices being stuck, seated or falling from her own avatar parameters. |
-| `conductor_loop`, `account_guard_loop`, `_auto_mute_luna_tab_loop` | Housekeeping: keep the right windows and accounts, mute her own VRChat tab. |
+| `account_guard_loop`, `_auto_mute_luna_tab_loop` | Housekeeping: keep the right accounts, keep her own VRChat's sound turned down. |
 
 Supporting modules:
 
 | Module | What it does |
 | --- | --- |
+| `launcher.py` | Starts SteamVR and her VRChat (Profile 1), sets VRChat's saved settings, finds her process. `is_luna_cmdline` is the one check that keeps everything away from the user's Profile 0. |
+| `flags.py` | `env_flag(name, default)`: every on/off switch reads its value the same way. |
+| `quiet_mode.py` | "Stop talking" makes her go quiet until her name is said or a few minutes pass (`VRCHAT_QUIET_MODE`). |
+| `ear_gate.py`, `turn_taking.py`, `hearing.py` | Whose voice a heard line was, waiting until people stop talking, and hints for speech-to-text. |
 | `osc.py` | OSC out: walking/turning sticks with eased movement, chatbox, push-to-talk, avatar parameters (faces). |
 | `vr_tracker.py` | Procedural head + hand poses for every action: hug, wave, clap, dance, ... (no leg trackers) |
 | `vision.py` | Window capture (Win32 `PrintWindow`), YOLOv8n detection, wall avoidance, cloud vision. |
 | `person_tracker.py` | Gives YOLO boxes IDs across frames so she stays locked on one person. |
 | `group_gaze.py` | On top of the tracker in a group: who gets her eyes (answering > addressed > heard), a minimum hold, listening glances, ignores far-away boxes (`VRCHAT_GROUP_GAZE`). |
-| `crowd.py` | With 2+ other players: decides whether an overheard line is answered or only remembered, and builds the short `[Room: ...]` note sent with her next reply (`VRCHAT_CROWD`). |
+| `crowd.py` | Decides whether a line is hers to answer. One-on-one: the simple rules. With 2+ other players: decides whether an overheard line is answered or only remembered, and builds the short `[Room: ...]` note sent with her next reply (`VRCHAT_CROWD`). |
 | `voices.py` | Speaker fingerprints (small ONNX model on CPU, in memory only) so lines in a group get a name or a stable "voice A" label (`VRCHAT_VOICE_ID`). |
 | `motion.py` | Walking controller that learns its own stopping distance (saved to `data/luna_motion.json`). |
 | `skills.py` | Small async routines her autonomy can choose; cancelled when someone talks to her. `engaged_skills` stops her wandering off while someone is in view or talked recently (`VRCHAT_STAY_ENGAGED`). |

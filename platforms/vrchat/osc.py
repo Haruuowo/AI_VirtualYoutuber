@@ -1,8 +1,9 @@
 """
 VRChat OSC Controller — Chatbox + Autonomous Locomotion & Body Language.
 
-VRChat listens for OSC on 127.0.0.1:9000 (enable it in-game:
-Action Menu -> Options -> OSC -> Enabled). No mods required.
+Luna's VRChat (--profile=1) listens for OSC on 127.0.0.1:9002 (enable it in-game:
+Action Menu -> Options -> OSC -> Enabled). No mods required. Port 9000 is the user's own VRChat
+and is never the default here.
 
 Supported native VRChat OSC endpoints used here:
     /chatbox/input          [text, True, notify]
@@ -32,6 +33,8 @@ from platforms.vrchat.vr_tracker import VirtualVRPoseController
 
 log = logging.getLogger("luna.osc")
 
+LUNA_OSC_PORT = 9002         # her VRChat is started with --osc=9002:127.0.0.1:9003 (launcher.py)
+USER_OSC_PORT = 9000         # VRChat's standard port = the user's own VRChat: never hers
 CHATBOX_LIMIT = 144          # VRChat hard limit per chatbox message
 PAGE_DELAY = 2.2             # VRChat rate-limits the chatbox; ~2s between pages is safe
 
@@ -139,7 +142,10 @@ class VRChatOSC:
 
     def __init__(self, host: str | None = None, port: int | None = None, use_vr: bool = True):
         self.host = host or os.getenv("VRCHAT_OSC_HOST", "127.0.0.1")
-        self.port = int(port or os.getenv("VRCHAT_OSC_PORT", "9000"))
+        self.port = int(port or os.getenv("VRCHAT_OSC_PORT") or LUNA_OSC_PORT)
+        if self.port == USER_OSC_PORT:
+            print(f"[osc] WARNING: sending to port {USER_OSC_PORT}, which is YOUR OWN VRChat. "
+                  f"Luna's is {LUNA_OSC_PORT}: set VRCHAT_OSC_PORT={LUNA_OSC_PORT} in .env.")
         self.use_vr = bool(use_vr)
         self.enabled = True  # False = wrong account logged in: send nothing at all
         self.client = _GatedClient(SimpleUDPClient(self.host, self.port), lambda: self.enabled)

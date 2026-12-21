@@ -9,7 +9,7 @@ if str(_ROOT) not in _sys.path:
     _sys.path.insert(0, str(_ROOT))
 
 
-from luna.brain import AIHandler
+from luna.brain import AIHandler, groq_model
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Luna VTuber - Fast Terminal Chat (Text-Only Mode)")
@@ -29,7 +29,7 @@ async def main():
     elif provider == 'ollama':
         model = os.getenv('OLLAMA_MODEL', 'qwen2.5:7b')
     else:
-        model = os.getenv('GROQ_MODEL', 'qwen/qwen3.8-27b')
+        model = groq_model()
 
     print("=" * 60)
     print("        LUNA AI VTUBER - TERMINAL CHAT (TEXT ONLY)")

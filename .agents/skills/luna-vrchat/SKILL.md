@@ -44,7 +44,7 @@ python -u platforms/vrchat/vrchat_luna.py --listen --vr
 - **Rebuild Driver** (only when editing `driver_luna.cpp`): run `platforms/vrchat/openvr_driver/build_and_install.bat` (Visual Studio 2022 x64).
 
 ### 2. Natural 6-DOF Motion, Gaze & Facial Expressions
-- **`platforms/vrchat/vr_tracker.py`**: 60 Hz UDP streamer (`127.0.0.1:27015`, 46 floats). Uses `_organic()` 3-frequency non-harmonic idle waves, 2D head gaze (`set_gaze_target(offset_x, offset_y)`), and per-frame exponential smoothing across all 18 head/hand channels so poses never snap in 1 frame.
+- **`platforms/vrchat/vr_tracker.py`**: 60 Hz UDP pose stream (`127.0.0.1:27015`, 25 floats; started in VR mode only). Uses `_organic()` 3-frequency non-harmonic idle waves, 2D head gaze (`set_gaze_target(offset_x, offset_y)`), and per-frame exponential smoothing across all 18 head/hand channels so poses never snap in 1 frame.
 - **`platforms/vrchat/vision.py`**: Local RTX 4060 CUDA YOLOv8-nano (`conf=0.12`, `imgsz=480`) + VRChat glowing nametag pill fallback returning `(found, offset_x, offset_y, height_ratio)` via `track_target_person_2d()`.
 - **`platforms/vrchat/osc.py`**: Sends **both** SteamVR Touch thumbsticks and OSC `/input/*` axes/buttons. `trigger_colibri_blink()` and `apply_cutesy_smug_face()` preserve `_last_eye_pitch` / `_last_eye_yaw` and avoid random facial parameter scrambling.
 

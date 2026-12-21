@@ -32,12 +32,13 @@ python platforms/vrchat/vrchat_luna.py --list-devices  # audio device names
 ## Rules
 
 - **Never touch the user's own VRChat** (`--profile=0`, OSC 9000→9001). Luna is `--profile=1`, OSC 9002→9003. Don't close, mute or send OSC to profile 0.
-- **New features ship behind an env flag**, read with `os.getenv(...)`, and say in the module docstring how to turn them off. Risky ones default **off**; safe ones default on (`VRCHAT_TOUCH`, `VRCHAT_GAMES`, `VRCHAT_CROWD`, ...). Add new keys to `.env.example` when users need to set them.
-- **Brain→body tags:** adding an `[action:x]` means updating `VALID_ACTIONS` in `luna/brain.py`, the system prompt, and every body that runs it (`vr_tracker.py`, `osc.py`, web stage). Unknown tags must be a no-op, never spoken or crash.
+- **New features ship behind an env flag**, read with `env_flag(...)` from `platforms/vrchat/flags.py` (plain `os.getenv` for values), and say in the module docstring how to turn them off. Risky ones default **off**; safe ones default on (`VRCHAT_TOUCH`, `VRCHAT_GAMES`, `VRCHAT_CROWD`, ...). Add new keys to `.env.example` when users need to set them.
+- **Brain→body tags:** adding an `[action:x]` means updating `VALID_ACTIONS` in `luna/brain.py`, the tag list in `luna/prompts/instructions/default.txt`, and every body that runs it (`vr_tracker.py`, `osc.py`, web stage). Unknown tags must be a no-op, never spoken or crash.
 - **Keep logic testable without VRChat.** Pure logic goes in its own module (see `motion.py`, `games.py`, `person_tracker.py`) with a `tests/test_vrchat_*.py` suite; the runner picks up new `test_vrchat_*.py` files automatically.
 - Game/state that must not drift (scores, secrets, counters) lives in Python, not in the LLM prompt.
-- Speech goes through the priority queue (`luna/core/speech_queue.py`) with a TTL, so late lines are dropped rather than interrupting.
-- `vrchat_luna.py` is already ~2,300 lines. Put new behaviour in a new module and wire it in, rather than growing that file.
+- In VRChat everything she says goes through one conductor queue in `vrchat_luna.py` (`LunaEvent` with `P_CHAT` / `P_EVENT` / `P_IDLE` and a TTL; only `conductor_loop` speaks), so late lines are dropped rather than interrupting. The web stage and Minecraft use `luna/core/speech_queue.py` for the same job.
+- Her personality is text, not code: `luna/prompts/` (instructions, characters, scenes), joined by `luna/prompter.py`. Keep the joined prompt under 2,900 characters; her long-term memory is `luna/datasets/long_term_memory.json`.
+- `vrchat_luna.py` is still ~2,300 lines. Put new behaviour in a new module and wire it in, rather than growing that file. Starting SteamVR / her VRChat lives in `launcher.py`.
 - Secrets live in `.env` (gitignored). Never commit it or print keys.
 - Persistent runtime data goes in `data/` (`luna_motion.json`, `luna_trends.json`, ...).
 

@@ -119,9 +119,9 @@ class InstrumentedAI(AIHandler):
             self.model = "scripted fallback"
         self.last_mood = None
 
-    def _build_system_prompt(self, mood):
+    def _build_system_prompt(self, mood, query=""):
         self.last_mood = mood
-        return super()._build_system_prompt(mood)
+        return super()._build_system_prompt(mood, query)
 
     def _call_llm(self, messages, max_tokens=45, temperature=0.75):
         bus.emit("brain", stage="llm_start", provider=self.provider, model=self.model, mood=self.last_mood)

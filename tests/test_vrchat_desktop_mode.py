@@ -85,6 +85,16 @@ try:
     assert started == [] and desk.vr_tracker is not None, "the tracker object still holds her speaking state"
     vr = VRChatOSC(port=59999, use_vr=True)
     assert started == [vr.vr_tracker]
+    # With no port set anywhere she talks to HER VRChat (9002), never to the user's own (9000)
+    _saved_port = os.environ.pop("VRCHAT_OSC_PORT", None)
+    try:
+        assert VRChatOSC(use_vr=False).port == osc_mod.LUNA_OSC_PORT == 9002
+        os.environ["VRCHAT_OSC_PORT"] = ""
+        assert VRChatOSC(use_vr=False).port == 9002, "an empty setting is not port 9000 either"
+    finally:
+        os.environ.pop("VRCHAT_OSC_PORT", None)
+        if _saved_port is not None:
+            os.environ["VRCHAT_OSC_PORT"] = _saved_port
 finally:
     osc_mod.VirtualVRPoseController.start = _real_start
 assert set(osc_mod.ARM_GESTURES) | set(osc_mod.EMOTE_ONLY) <= set(osc_mod.DESKTOP_EMOTE), "every emote has a clip"

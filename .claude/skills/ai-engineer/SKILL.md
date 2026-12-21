@@ -37,7 +37,7 @@ For launching, the OpenVR driver, OSC and VRChat-specific guardrails, also follo
 ```
  Ears                     Mind (luna/)                                   Body (platforms/)
  ─────                    ────────────                                   ─────────────────
- Mic / WASAPI loopback ─► Groq whisper-large-v3-turbo (→ Google STT)
+ Mic / her VRChat's sound ► Groq whisper-large-v3-turbo (→ Google STT)
  Chatbox OCR (RapidOCR)   │
  world_watcher (log tail) ▼
  Web stage chat ───────► intent.py ─► director.py ─► brain.py ─────────► [action:x] → vr_tracker / osc

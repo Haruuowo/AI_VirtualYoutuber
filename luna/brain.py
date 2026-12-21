@@ -59,6 +59,13 @@ EMOTION_TAG_INSTRUCTION = (
 )
 
 # Fallback order when the active Groq model is rate-limited (chat-capable models only).
+DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
+
+
+def groq_model() -> str:
+    return os.getenv("GROQ_MODEL", "").strip() or DEFAULT_GROQ_MODEL
+
+
 GROQ_CHAT_POOL = (
     "qwen/qwen3.8-27b",
     "openai/gpt-oss-120b",
@@ -183,7 +190,7 @@ class AIHandler:
         if self.provider == 'ollama':
             self.model = model or os.getenv('OLLAMA_MODEL', 'dolphin-llama3:8b')
         else:
-            self.model = model or os.getenv('GROQ_MODEL', 'qwen/qwen3.8-27b')
+            self.model = model or groq_model()
             self.primary_model = self.model
             self._primary_retry_at = 0.0
             from groq import Groq
@@ -298,9 +305,9 @@ class AIHandler:
                     print(f"[AI Fallback] Ollama not accessible ({e}). Seamlessly switching to Groq API...")
                     from groq import Groq
                     groq_client = Groq(api_key=groq_key)
-                    groq_model = os.getenv('GROQ_MODEL', 'openai/gpt-oss-120b')
+                    fallback_model = groq_model()
                     resp = groq_client.chat.completions.create(
-                        model=groq_model,
+                        model=fallback_model,
                         max_tokens=max(max_tokens, 200),
                         temperature=temperature,
                         messages=messages
