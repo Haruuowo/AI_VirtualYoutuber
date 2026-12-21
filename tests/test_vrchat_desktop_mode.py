@@ -76,6 +76,22 @@ for action in ("wave", "hug", "kick", "flex"):
 assert not emotes(sent), emotes(sent)
 print("VR mode unchanged OK")
 
+# 4b. The 60 Hz pose stream only starts when there is a VR body to drive (nothing listens in Desktop mode)
+started = []
+_real_start = osc_mod.VirtualVRPoseController.start
+osc_mod.VirtualVRPoseController.start = lambda self: started.append(self)
+try:
+    desk = VRChatOSC(port=59999, use_vr=False)     # an unused local port: nothing is sent anywhere
+    assert started == [] and desk.vr_tracker is not None, "the tracker object still holds her speaking state"
+    vr = VRChatOSC(port=59999, use_vr=True)
+    assert started == [vr.vr_tracker]
+finally:
+    osc_mod.VirtualVRPoseController.start = _real_start
+assert set(osc_mod.ARM_GESTURES) | set(osc_mod.EMOTE_ONLY) <= set(osc_mod.DESKTOP_EMOTE), "every emote has a clip"
+for name, (method, kwargs) in osc_mod.FIXED_STEPS.items():
+    assert callable(getattr(VRChatOSC, method)), name
+print("pose stream only in VR OK")
+
 # 5. SteamVR fallback: VR asked for, SteamVR won't start -> Desktop (unless the fallback is off)
 from platforms.vrchat import launcher  # noqa: E402
 launcher.configure_vrchat_registry_for_luna = lambda: None
@@ -97,11 +113,10 @@ assert launcher.is_luna_cmdline(r"C:\VRChat\VRChat.exe --profile=1 --no-vr")
 assert not launcher.is_luna_cmdline(r"C:\VRChat\VRChat.exe --profile=0")
 assert not launcher.is_luna_cmdline(r"C:\VRChat\VRChat.exe") and not launcher.is_luna_cmdline("")
 assert not launcher.is_luna_cmdline("VRChat.exe --profile=1 --profile=0"), "anything naming profile 0 is left alone"
-from pathlib import Path as _P  # noqa: E402
-args = launcher.luna_launch_args(_P("X:/VRChat"), use_vr=False, url="vrchat://launch?id=wrld_1")
+args = launcher.luna_launch_args(Path("X:/VRChat"), use_vr=False, url="vrchat://launch?id=wrld_1")
 assert args[1] == "--profile=1" and "--no-vr" in args and args[-1] == "vrchat://launch?id=wrld_1"
 assert "--osc=9002:127.0.0.1:9003" in args and not any("9000" in a or "profile=0" in a for a in args)
-vr_args = launcher.luna_launch_args(_P("X:/VRChat"), use_vr=True)
+vr_args = launcher.luna_launch_args(Path("X:/VRChat"), use_vr=True)
 assert "--no-vr" not in vr_args and not vr_args[-1].startswith("vrchat://")
 print("profile and launch args OK")
 

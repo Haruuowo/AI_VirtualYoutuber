@@ -84,6 +84,31 @@ EMOTION_GESTURE = {
 }
 
 
+# Gestures her arms do. VR: the pose stream moves her arms, so here she only makes the face and
+# waits. Desktop: the avatar's built-in emote plays instead.
+#   action: (face in VR, seconds in VR, emote settings in Desktop)
+ARM_GESTURES = {
+    "wave": (dict(blush=0.45, happy=True, emotion_idx=1), 2.4, dict(duration=2.6, happy=True)),
+    "clap": (dict(blush=0.45, happy=True, emotion_idx=1), 2.4, dict(duration=2.6, happy=True)),
+    "point": (dict(blush=0.45, happy=True, sleepy_smug=True, emotion_idx=1), 2.2, dict(duration=2.4)),
+    "cheer": (dict(blush=0.50, happy=True, sleepy_smug=False, emotion_idx=2), 2.6, dict(duration=2.8, happy=True)),
+    "dance": (dict(blush=0.55, happy=True, sleepy_smug=False, emotion_idx=2), 5.2, dict(duration=5.5, happy=True)),
+}
+# Built-in emotes played the same way in VR and Desktop
+EMOTE_ONLY = {"backflip": dict(duration=2.8, happy=True), "sad_kick": dict(duration=2.6),
+              "play_dead": dict(duration=3.5)}
+# Fixed steps and turns: action -> (VRChatOSC method, its arguments)
+FIXED_STEPS = {
+    "walk_forward": ("move", dict(vertical=0.85, duration=1.6)),
+    "walk_back": ("move", dict(vertical=-0.8, duration=1.3)),
+    "strafe_left": ("move", dict(horizontal=-0.8, duration=1.1)),
+    "strafe_right": ("move", dict(horizontal=0.8, duration=1.1)),
+    "turn_left": ("turn", dict(speed=-0.65, duration=0.75)),
+    "turn_right": ("turn", dict(speed=0.65, duration=0.75)),
+    "spin": ("turn", dict(speed=0.95, duration=1.7)),
+}
+
+
 def _ease_scale(progress: float, duration: float) -> float:
     """Cosine/sine ease-in/ease-out envelope in [0.0, 1.0] for natural analog stick motion."""
     p = max(0.0, min(1.0, progress))
@@ -134,9 +159,12 @@ class VRChatOSC:
         self.current_emotion = "smug"  # face to return to after a gesture (smug = her resting look)
         # What her avatar actually has (avatar_profile.py); None = unknown, send everything as before
         self.set_avatar(None)
-        # 60 Hz 6-DOF Virtual VR Head + Left/Right Hands + Joystick streamer (UDP 127.0.0.1:27015 -> driver_luna.dll)
+        # 60 Hz 6-DOF Virtual VR Head + Left/Right Hands + Joystick stream (UDP 127.0.0.1:27015 -> driver_luna.dll).
+        # Desktop mode has no driver listening, so the stream is not started there; the object still
+        # keeps her speaking / emotion state for the rest of the code.
         self.vr_tracker = VirtualVRPoseController()
-        self.vr_tracker.start()
+        if self.use_vr:
+            self.vr_tracker.start()
 
     # ── Chatbox ────────────────────────────────────────────────────────────
 
@@ -448,6 +476,16 @@ class VRChatOSC:
             return
         await self.emote(emote_id, **kw)
 
+    async def _face_or_emote(self, action: str, face: dict | None, vr_seconds: float, **emote_kw):
+        """VR: (optionally) make the face and wait while the pose stream moves her arms.
+        Desktop: play the avatar's built-in emote for this action."""
+        if self.use_vr:
+            if face:
+                self.apply_cutesy_smug_face(**face)
+            await asyncio.sleep(vr_seconds)
+        else:
+            await self._emote_action(action, **emote_kw)
+
     # ── High-Level Expressive Actions & Autonomous Body Language ───────────
 
     async def perform(self, action: str):
@@ -465,43 +503,16 @@ class VRChatOSC:
             self.set_param("VRCEmote", 0)
             return
 
-        if action == "wave":
-            if self.use_vr:
-                self.apply_cutesy_smug_face(blush=0.45, happy=True, emotion_idx=1)
-                await asyncio.sleep(2.4)
-            else:
-                await self._emote_action("wave", duration=2.6, happy=True)
+        if action in ARM_GESTURES:
+            face, vr_seconds, emote_kw = ARM_GESTURES[action]
+            await self._face_or_emote(action, face, vr_seconds, **emote_kw)
 
-        elif action == "clap":
-            if self.use_vr:
-                self.apply_cutesy_smug_face(blush=0.45, happy=True, emotion_idx=1)
-                await asyncio.sleep(2.4)
-            else:
-                await self._emote_action("clap", duration=2.6, happy=True)
+        elif action in EMOTE_ONLY:
+            await self._emote_action(action, **EMOTE_ONLY[action])
 
-        elif action == "point":
-            if self.use_vr:
-                self.apply_cutesy_smug_face(blush=0.45, happy=True, sleepy_smug=True, emotion_idx=1)
-                await asyncio.sleep(2.2)
-            else:
-                await self._emote_action("point", duration=2.4)
-
-        elif action == "cheer":
-            if self.use_vr:
-                self.apply_cutesy_smug_face(blush=0.50, happy=True, sleepy_smug=False, emotion_idx=2)
-                await asyncio.sleep(2.6)
-            else:
-                await self._emote_action("cheer", duration=2.8, happy=True)
-
-        elif action == "dance":
-            if self.use_vr:
-                self.apply_cutesy_smug_face(blush=0.55, happy=True, sleepy_smug=False, emotion_idx=2)
-                await asyncio.sleep(5.2)
-            else:
-                await self._emote_action("dance", duration=5.5, happy=True)
-
-        elif action == "backflip":
-            await self._emote_action("backflip", duration=2.8, happy=True)
+        elif action in FIXED_STEPS:
+            method, kwargs = FIXED_STEPS[action]
+            await getattr(self, method)(**kwargs)
 
         elif action in NEW_BODY_MOVES:
             # 6-DOF body moves (vr_tracker poses). Desktop mode has no arms/head to pose: closest emote or nothing.
@@ -520,19 +531,10 @@ class VRChatOSC:
                 await asyncio.sleep(min(pose_dur, 2.4))
                 self.restore_face()
 
-        elif action == "sad_kick":
-            await self._emote_action("sad_kick", duration=2.6)
-
-        elif action == "play_dead":
-            await self._emote_action("play_dead", duration=3.5)
-
         elif action == "blush":
             self.apply_cutesy_smug_face(blush=1.0, happy=True, sleepy_smug=True, emotion_idx=3, exp_mod_l=True, exp_mod_r=True)
             self.set_param("Headpat", True)
-            if self.use_vr:
-                await asyncio.sleep(2.4)
-            else:
-                await self._emote_action("blush", duration=2.4, happy=True, blush=1.0, emotion_idx=3)
+            await self._face_or_emote("blush", None, 2.4, duration=2.4, happy=True, blush=1.0, emotion_idx=3)
             self.set_param("Headpat", False)
 
         elif action == "headpat":
@@ -551,10 +553,7 @@ class VRChatOSC:
                 await self.move(vertical=0.6, duration=0.5)  # no vision: a short, careful step
             self.vr_tracker.trigger_pose("hug", duration=pose_dur)
             self.set_param("Headpat", True)
-            if self.use_vr:
-                await asyncio.sleep(2.6)
-            else:
-                await self._emote_action("hug", duration=2.4, happy=True, blush=0.95, emotion_idx=2)
+            await self._face_or_emote("hug", None, 2.6, duration=2.4, happy=True, blush=0.95, emotion_idx=2)
             self.set_param("Headpat", False)
             self.restore_face()
 
@@ -578,11 +577,8 @@ class VRChatOSC:
             # Toggles Colibri Blind's hand stick prop ('Sticc') and points/waves it!
             self._stick_on = not getattr(self, "_stick_on", False)
             self.set_param("Sticc", self._stick_on)
-            if self.use_vr:
-                self.apply_cutesy_smug_face(blush=0.45, happy=True, emotion_idx=2)
-                await asyncio.sleep(2.2)
-            else:
-                await self._emote_action("stick", duration=2.2, happy=True, blush=0.45, emotion_idx=2)
+            await self._face_or_emote("stick", dict(blush=0.45, happy=True, emotion_idx=2), 2.2,
+                                      duration=2.2, happy=True, blush=0.45, emotion_idx=2)
 
         elif action in ("stare_smug", "cutesy_idle"):
             if self.vr_tracker.speaking:
@@ -627,27 +623,6 @@ class VRChatOSC:
 
         elif action == "step_back":
             await self.move(vertical=-0.7, duration=random.uniform(0.6, 1.1))
-
-        elif action == "walk_forward":
-            await self.move(vertical=0.85, duration=1.6)
-
-        elif action == "walk_back":
-            await self.move(vertical=-0.8, duration=1.3)
-
-        elif action == "strafe_left":
-            await self.move(horizontal=-0.8, duration=1.1)
-
-        elif action == "strafe_right":
-            await self.move(horizontal=0.8, duration=1.1)
-
-        elif action == "turn_left":
-            await self.turn(speed=-0.65, duration=0.75)
-
-        elif action == "turn_right":
-            await self.turn(speed=0.65, duration=0.75)
-
-        elif action == "spin":
-            await self.turn(speed=0.95, duration=1.7)
 
     @staticmethod
     def pick_reaction_for_reply(reply_text: str) -> str:
