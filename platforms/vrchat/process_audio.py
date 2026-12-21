@@ -20,6 +20,8 @@ import sys
 import time
 from typing import Callable, Iterator
 
+from platforms.vrchat.launcher import is_luna_cmdline
+
 RATE = 48000
 CHANNELS = 2
 
@@ -114,8 +116,7 @@ def find_luna_vrchat_pid() -> int | None:
         try:
             if (proc.info["name"] or "").lower() != "vrchat.exe":
                 continue
-            cmd = " ".join(proc.info["cmdline"] or []).lower()
-            if "--profile=1" in cmd and "--profile=0" not in cmd:
+            if is_luna_cmdline(" ".join(proc.info["cmdline"] or [])):
                 return proc.pid
         except Exception:
             continue

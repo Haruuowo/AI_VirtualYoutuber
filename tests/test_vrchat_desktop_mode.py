@@ -77,18 +77,33 @@ assert not emotes(sent), emotes(sent)
 print("VR mode unchanged OK")
 
 # 5. SteamVR fallback: VR asked for, SteamVR won't start -> Desktop (unless the fallback is off)
-vl._configure_vrchat_registry_for_luna = lambda: None
-vl._find_vrc_dir = lambda: None
-vl._ensure_steamvr_running = lambda wait_s=25.0: False
+from platforms.vrchat import launcher  # noqa: E402
+launcher.configure_vrchat_registry_for_luna = lambda: None
+launcher._find_vrc_dir = lambda: None
+launcher._ensure_steamvr_running = lambda wait_s=25.0: False
 os.environ.pop("VRCHAT_VR_FALLBACK", None)
-assert vl.ensure_luna_vrchat_window(use_vr=True) is False
+assert launcher.ensure_luna_vrchat_window(use_vr=True) is False
 os.environ["VRCHAT_VR_FALLBACK"] = "false"
-assert vl.ensure_luna_vrchat_window(use_vr=True) is True
+assert launcher.ensure_luna_vrchat_window(use_vr=True) is True
 os.environ.pop("VRCHAT_VR_FALLBACK")
-vl._ensure_steamvr_running = lambda wait_s=25.0: True
-assert vl.ensure_luna_vrchat_window(use_vr=True) is True
-assert vl.ensure_luna_vrchat_window(use_vr=False) is False
+launcher._ensure_steamvr_running = lambda wait_s=25.0: True
+assert launcher.ensure_luna_vrchat_window(use_vr=True) is True
+assert launcher.ensure_luna_vrchat_window(use_vr=False) is False
+assert vl.ensure_luna_vrchat_window is launcher.ensure_luna_vrchat_window, "the main file uses the launcher's copy"
 print("SteamVR fallback OK")
+
+# 5b. Only --profile=1 is ever Luna's VRChat, and she is always started on her own OSC ports
+assert launcher.is_luna_cmdline(r"C:\VRChat\VRChat.exe --profile=1 --no-vr")
+assert not launcher.is_luna_cmdline(r"C:\VRChat\VRChat.exe --profile=0")
+assert not launcher.is_luna_cmdline(r"C:\VRChat\VRChat.exe") and not launcher.is_luna_cmdline("")
+assert not launcher.is_luna_cmdline("VRChat.exe --profile=1 --profile=0"), "anything naming profile 0 is left alone"
+from pathlib import Path as _P  # noqa: E402
+args = launcher.luna_launch_args(_P("X:/VRChat"), use_vr=False, url="vrchat://launch?id=wrld_1")
+assert args[1] == "--profile=1" and "--no-vr" in args and args[-1] == "vrchat://launch?id=wrld_1"
+assert "--osc=9002:127.0.0.1:9003" in args and not any("9000" in a or "profile=0" in a for a in args)
+vr_args = launcher.luna_launch_args(_P("X:/VRChat"), use_vr=True)
+assert "--no-vr" not in vr_args and not vr_args[-1].startswith("vrchat://")
+print("profile and launch args OK")
 
 # 6. After a fallback, a 'restart' (--resume) brain doesn't bring --vr back
 flags = Path(tempfile.mkdtemp()) / "last_launch.json"
