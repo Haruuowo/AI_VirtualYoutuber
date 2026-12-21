@@ -101,7 +101,7 @@ Key contracts — **do not break these**:
   unless there's a measured quality problem; if you add embeddings, they must be CPU, cached, and
   behind a flag.
 - Rebuild the dataset with `luna/datasets/build_dataset.py`; dedupe and keep the persona voice.
-- `PersistentMemory` / `data/luna_longterm.json` stores per-user facts and VRChat friends. Only save
+- `PersistentMemory` / `luna/datasets/long_term_memory.json` stores per-user facts and VRChat friends. Only save
   facts users said themselves, keep entries short, cap growth, and never write secrets or real-world
   identifying info (addresses, phone numbers, full names) to disk.
 

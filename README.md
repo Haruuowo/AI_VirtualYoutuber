@@ -40,8 +40,7 @@ AI_VirtualYoutuber/
 │   └── vercel_chat/              # Standalone serverless web chatbot export
 │
 ├── scripts/                      # CLI utilities
-│   ├── chat.py                   # Fast terminal text/voice chat loop
-│   └── test_chat.py              # Interactive model & audio device tester
+│   └── chat.py                   # Fast terminal text/voice chat loop
 │
 ├── start_demo.bat                # 1-click Browser Live2D Showcase
 ├── start_studio.bat              # 1-click Desktop Studio GUI

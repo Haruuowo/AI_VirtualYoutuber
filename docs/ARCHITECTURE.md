@@ -115,7 +115,7 @@ Background looks (idle refresh, autonomous thoughts) compare a 32x18 thumbnail w
 ## Data and state
 
 - `.env`: keys and settings (template: `.env.example`).
-- `data/`: runtime state that persists across runs (`luna_memory.json`, `luna_longterm.json`, `luna_motion.json`).
+- `data/`: runtime state that persists across runs (`luna_motion.json`, `luna_trends.json`, `logs/`).
 - `luna/datasets/`: style dataset and long-term memory file.
 
 ## Adding a new body

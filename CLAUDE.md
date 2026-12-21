@@ -39,7 +39,7 @@ python platforms/vrchat/vrchat_luna.py --list-devices  # audio device names
 - Speech goes through the priority queue (`luna/core/speech_queue.py`) with a TTL, so late lines are dropped rather than interrupting.
 - `vrchat_luna.py` is already ~2,300 lines. Put new behaviour in a new module and wire it in, rather than growing that file.
 - Secrets live in `.env` (gitignored). Never commit it or print keys.
-- Persistent runtime data goes in `data/` (`luna_motion.json`, `luna_memory.json`, ...).
+- Persistent runtime data goes in `data/` (`luna_motion.json`, `luna_trends.json`, ...).
 
 ## Commits
 
