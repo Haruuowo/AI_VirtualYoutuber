@@ -81,7 +81,7 @@
     const direct = !isLuna && (platform === "Console" || /\b(luna|loona)\b/i.test(text));
     el.className = "msg" + (isLuna ? " luna" : direct ? " direct" : "");
     const plat = isLuna ? "Luna" : platform;
-    const platLabel = { Console: "YOU", Twitch: "TTV", TikTok: "TT", Luna: "AI" }[plat] || plat;
+    const platLabel = { Console: "YOU", Chat: "CHAT", Luna: "AI" }[plat] || plat;
     el.innerHTML = `<span class="plat ${plat}">${platLabel}</span><span class="u" style="color:${isLuna ? "" : colorFor(user)}">${esc(user)}</span>${esc(text)}`;
     log.appendChild(el);
     while (log.children.length > 120) log.firstChild.remove();

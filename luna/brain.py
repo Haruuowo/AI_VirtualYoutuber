@@ -551,12 +551,12 @@ class AIHandler:
             return None
 
     def generate_batch_response(self, batch):
-        """React to multiple chatters at once."""
+        """React to several people at once."""
         mood = random.choice(self.moods)
         batch_text = "\n".join([f"{m['username']}: {m['message']}" for m in batch])
         full_system = self._build_system_prompt(mood, query=batch_text)
 
-        prompt = f"multiple chatters said this at once:\n{batch_text}\nreact to the whole group in 1-2 sassy, punchy sentences."
+        prompt = f"several people said this at once:\n{batch_text}\nreact to the whole group in 1-2 funny, punchy sentences."
 
         self.memory.append({"role": "user", "content": batch_text})
 
@@ -574,7 +574,7 @@ class AIHandler:
             return None
 
     def continue_last_thought(self):
-        """Spontaneous streamer thought continuation."""
+        """A follow-up to her own last line, said on her own."""
         mood = random.choice(self.moods)
 
         last = None
@@ -587,7 +587,7 @@ class AIHandler:
             return self.get_random_comment()
 
         full_system = self._build_system_prompt(mood, query=last)
-        prompt = f"you just said: \"{last}\"\nadd a quick smug follow-up thought in 1 sentence."
+        prompt = f"you just said: \"{last}\"\nadd a quick follow-up thought in 1 sentence."
 
         try:
             raw_text = self._call_llm(
@@ -603,12 +603,12 @@ class AIHandler:
             return None
 
     def get_random_comment(self):
-        """Break the silence with random streamer commentary."""
+        """Break the silence with a line of her own."""
         mood = random.choice(self.moods)
-        full_system = self._build_system_prompt(mood, query="stream chat vrchat")
+        full_system = self._build_system_prompt(mood, query="vrchat hanging out")
         messages = [
             {"role": "system", "content": full_system},
-            {"role": "user", "content": "say something spontaneous, sassy, and smug to chat in 1 short sentence."}
+            {"role": "user", "content": "say something spontaneous and funny to the room in 1 short sentence."}
         ]
 
         try:

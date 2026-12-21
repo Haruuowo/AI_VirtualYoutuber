@@ -6,7 +6,7 @@ speech queue) but swaps the hardware-bound adapters for web ones:
 
     VoiceHandler        -> WebVoiceHandler   (edge-tts audio streamed to the browser)
     MinecraftController -> WebMinecraftController (actions shown as overlay events)
-    Twitch / TikTok     -> browser chat box + optional simulated viewers
+    Chat from viewers   -> browser chat box + optional simulated viewers
 
 Everything Luna "thinks" is emitted on an event bus and rendered live in the
 Brain panel, so the pipeline is visible while you demo it.
@@ -215,9 +215,9 @@ VIEWER_LINES = [
     "the vibes are immaculate", "luna tell me a joke", "hi chat", "luna rate my setup out of 10",
     "can you explain how your voice works?", "roast my code luna", "lol", "what model are you running?",
     "what game should we play next", "luna tell us a fun tech fact", "luna do you dream of electric sheep?",
-    "w stream", "how fast is your response latency?", "show them what you can do luna",
+    "w luna", "how fast is your response latency?", "show them what you can do luna",
 ]
-PLATFORMS = ["Twitch", "TikTok"]
+PLATFORMS = ["Chat"]
 
 sim = {"enabled": False, "viewers": random.randint(38, 64)}
 
@@ -232,7 +232,7 @@ async def simulator(director):
 
 
 def ingest(director, user, text, platform):
-    """Entry point for every chat message - mirrors what bot.py does for Twitch/TikTok."""
+    """Entry point for every chat message."""
     stats["messages"] += 1
     direct = platform in ("Mic", "Console", "Minecraft") or is_luna_mentioned(text)
     cmd = parse_minecraft_intent(text, username=user) if direct else None

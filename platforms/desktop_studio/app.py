@@ -93,7 +93,7 @@ def write_env_updates(updates: dict[str, str]):
 
 
 class ProcessController:
-    """Manages a child process (Demo Server, Full Stream, or Minecraft Bot) and streams logs."""
+    """Manages a child process (Demo Server or Minecraft Bot) and shows its log output."""
 
     def __init__(self, name: str, cmd: list[str], cwd: Path, on_log, on_state):
         self.name = name
@@ -171,13 +171,6 @@ class VTuberStudioApp(ctk.CTk):
             ROOT,
             self._append_log,
             lambda r: self._update_svc_badge("demo", r),
-        )
-        self.proc_stream = ProcessController(
-            "Full Stream",
-            [sys.executable, str(ROOT / "platforms" / "live_stream" / "main.py")],
-            ROOT,
-            self._append_log,
-            lambda r: self._update_svc_badge("stream", r),
         )
         self.proc_mc = ProcessController(
             "MC Bot",
@@ -277,13 +270,7 @@ class VTuberStudioApp(ctk.CTk):
             extra_btn=("Open Browser", lambda: webbrowser.open(self.demo_url)),
         )
         self._make_service_card(
-            left, 1, "stream",
-            "Full Stream Director (main.py)",
-            "Twitch + TikTok + Mic + VTube Studio audio",
-            self.proc_stream,
-        )
-        self._make_service_card(
-            left, 2, "mc",
+            left, 1, "mc",
             "Minecraft Node.js Bridge",
             "Runs minecraft/minecraft_bot.js via Node",
             self.proc_mc,
@@ -425,7 +412,7 @@ class VTuberStudioApp(ctk.CTk):
         self.char_name_var = ctk.StringVar(value=self.persona["name"])
         ctk.CTkEntry(p_card, textvariable=self.char_name_var).grid(row=1, column=1, sticky="ew", padx=14, pady=6)
 
-        ctk.CTkLabel(p_card, text="Creator / Streamer Name:").grid(row=2, column=0, sticky="w", padx=14, pady=6)
+        ctk.CTkLabel(p_card, text="Creator name:").grid(row=2, column=0, sticky="w", padx=14, pady=6)
         self.creator_var = ctk.StringVar(value=self.persona["creator"])
         ctk.CTkEntry(p_card, textvariable=self.creator_var).grid(row=2, column=1, sticky="ew", padx=14, pady=(6, 12))
 
@@ -591,49 +578,9 @@ class VTuberStudioApp(ctk.CTk):
         parent.grid_columnconfigure(0, weight=1)
         parent.grid_columnconfigure(1, weight=1)
 
-        # Left: Stream Inputs
-        s_card = ctk.CTkFrame(parent)
-        s_card.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
-        s_card.grid_columnconfigure(1, weight=1)
-
-        ctk.CTkLabel(s_card, text="Live Stream Chat & Mic", font=ctk.CTkFont(size=14, weight="bold")).grid(
-            row=0, column=0, columnspan=2, sticky="w", padx=14, pady=(12, 8)
-        )
-
-        self.mic_en_var = ctk.BooleanVar(value=self.env.get("MIC_ENABLED", "true").lower() == "true")
-        ctk.CTkSwitch(s_card, text="Enable Microphone (Voice STT)", variable=self.mic_en_var).grid(
-            row=1, column=0, columnspan=2, sticky="w", padx=14, pady=6
-        )
-
-        self.twitch_en_var = ctk.BooleanVar(value=self.env.get("TWITCH_ENABLED", "true").lower() == "true")
-        ctk.CTkSwitch(s_card, text="Enable Twitch Chat", variable=self.twitch_en_var).grid(
-            row=2, column=0, columnspan=2, sticky="w", padx=14, pady=6
-        )
-
-        ctk.CTkLabel(s_card, text="Twitch Channel:").grid(row=3, column=0, sticky="w", padx=14, pady=4)
-        self.twitch_chan_var = ctk.StringVar(value=self.env.get("TWITCH_CHANNEL", ""))
-        ctk.CTkEntry(s_card, textvariable=self.twitch_chan_var).grid(row=3, column=1, sticky="ew", padx=14, pady=4)
-
-        ctk.CTkLabel(s_card, text="Twitch OAuth Token:").grid(row=4, column=0, sticky="w", padx=14, pady=4)
-        self.twitch_tok_var = ctk.StringVar(value=self.env.get("TWITCH_TOKEN", ""))
-        ctk.CTkEntry(s_card, textvariable=self.twitch_tok_var, show="*").grid(
-            row=4, column=1, sticky="ew", padx=14, pady=4
-        )
-
-        self.tiktok_en_var = ctk.BooleanVar(value=self.env.get("TIKTOK_ENABLED", "true").lower() == "true")
-        ctk.CTkSwitch(s_card, text="Enable TikTok Live", variable=self.tiktok_en_var).grid(
-            row=5, column=0, columnspan=2, sticky="w", padx=14, pady=(10, 6)
-        )
-
-        ctk.CTkLabel(s_card, text="TikTok Username:").grid(row=6, column=0, sticky="w", padx=14, pady=(4, 14))
-        self.tiktok_user_var = ctk.StringVar(value=self.env.get("TIKTOK_USERNAME", ""))
-        ctk.CTkEntry(s_card, textvariable=self.tiktok_user_var).grid(
-            row=6, column=1, sticky="ew", padx=14, pady=(4, 14)
-        )
-
-        # Right: Minecraft Bot
+        # Minecraft Bot
         m_card = ctk.CTkFrame(parent)
-        m_card.grid(row=0, column=1, sticky="nsew", padx=8, pady=8)
+        m_card.grid(row=0, column=0, columnspan=2, sticky="nsew", padx=8, pady=8)
         m_card.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(m_card, text="Minecraft Autonomous Bot", font=ctk.CTkFont(size=14, weight="bold")).grid(
@@ -690,11 +637,11 @@ class VTuberStudioApp(ctk.CTk):
             ("STEP 1: ZERO ASSET DOWNLOADS", 
              "• The complete Live2D avatar (Konata/Luna), WebGL renderers, lip-sync scripts, and fallback brain are already bundled directly inside the app.\n• No manual 3D files, textures, or extra downloads required."),
             ("STEP 2: CONNECT AI BRAIN (TAB 2)", 
-             "• Cloud Mode (Fastest, ~400ms latency): Get a free API key at console.groq.com and paste it in Tab 2.\n• Local Mode (Offline): Run Ollama locally (ollama run qwen2.5:7b) for 100% private offline streaming with no internet needed."),
+             "• Cloud Mode (Fastest, ~400ms latency): Get a free API key at console.groq.com and paste it in Tab 2.\n• Local Mode (Offline): Run Ollama locally (ollama run qwen2.5:7b) for 100% private offline use with no internet needed."),
             ("STEP 3: AUDIO & VOICE OUTPUT (TAB 3)", 
              "• Choose 'edge' for free neural TTS voice, or 'elevenlabs' if you have an ElevenLabs API key.\n• Click '🔊 Test Voice Now' to preview.\n• To sync mouth movements in VTube Studio, select your Virtual Audio Cable ('CABLE Input') as your output device."),
             ("STEP 4: 1-CLICK LAUNCH (TAB 1)", 
-             "• Click 'Start' on the Browser Stage & Live2D Demo to test Luna with simulated live chat & the real-time Brain Pipeline Inspector.\n• Click 'Start' on the Full Stream Director to connect live Twitch and TikTok chat simultaneously!")
+             "• Click 'Start' on the Browser Stage & Live2D Demo to test Luna with simulated chat & the real-time Brain Pipeline Inspector.")
         ]
 
         for title, desc in steps:
@@ -784,12 +731,6 @@ class VTuberStudioApp(ctk.CTk):
             "AUDIO_DEVICE": dev,
             "ELEVENLABS_API_KEY": self.eleven_key_var.get().strip(),
             "ELEVENLABS_VOICE_ID": self.eleven_id_var.get().strip(),
-            "MIC_ENABLED": "true" if self.mic_en_var.get() else "false",
-            "TWITCH_ENABLED": "true" if self.twitch_en_var.get() else "false",
-            "TWITCH_CHANNEL": self.twitch_chan_var.get().strip(),
-            "TWITCH_TOKEN": self.twitch_tok_var.get().strip(),
-            "TIKTOK_ENABLED": "true" if self.tiktok_en_var.get() else "false",
-            "TIKTOK_USERNAME": self.tiktok_user_var.get().strip(),
             "MINECRAFT_ENABLED": "true" if self.mc_en_var.get() else "false",
             "MC_HOST": self.mc_host_var.get().strip(),
             "MC_PORT": self.mc_port_var.get().strip(),
@@ -896,7 +837,7 @@ class VTuberStudioApp(ctk.CTk):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_close(self):
-        for p in (self.proc_demo, self.proc_stream, self.proc_mc):
+        for p in (self.proc_demo, self.proc_mc):
             p.stop()
         self.destroy()
 

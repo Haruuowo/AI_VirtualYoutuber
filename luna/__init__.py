@@ -4,7 +4,7 @@ Luna's brain - the reusable core shared by every platform.
     from luna import AIHandler, VoiceHandler
 
 Importing this package loads the project-root .env, so any platform
-(VRChat, web stage, Minecraft, desktop studio, live stream) gets the same
+(VRChat, web stage, Minecraft, desktop studio) gets the same
 API keys, voice and persona settings no matter where it is launched from.
 """
 import sys

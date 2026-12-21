@@ -14,7 +14,7 @@ How the pieces fit together. For setup and launch steps see the [README](../READ
                 └───────────────────────────────────────────────────────────────────┘
                         ▲                                       │
                         │                                       ▼
-       platforms/vrchat · web_stage · live_stream · minecraft · desktop_studio · vercel_chat
+       platforms/vrchat · web_stage · minecraft · desktop_studio · vercel_chat
 ```
 
 Every platform imports the same `luna` package (`from luna import AIHandler, VoiceHandler`). Importing it loads the root `.env`, so a body works no matter where it's launched from. A body's job is only to:
@@ -33,7 +33,7 @@ Every platform imports the same `luna` package (`from luna import AIHandler, Voi
 | `filter.py` | Cleans replies before TTS: speaker labels, stage directions, banned words. |
 | `voice.py` | `VoiceHandler`. TTS (Edge, Azure, ElevenLabs) optionally run through RVC voice conversion (`rvc_infer/`), with emotion-based prosody. Resamples to 48 kHz stereo and plays to a chosen device (VB-Cable for VRChat). |
 | `core/speech_queue.py` | Priority queue with time-to-live: P0 critical → P4 idle banter. Stale lines are dropped instead of talking over someone. |
-| `core/director.py` | `StreamDirector`. Decides what to respond to when many things happen at once (stream mode). |
+| `core/director.py` | `StreamDirector`. Decides what to respond to when many people talk at once (web stage, Minecraft). VRChat has its own conductor queue. |
 | `core/intent.py` | Fast regex intent detection (is Luna mentioned, Minecraft commands). |
 | `core/world_state.py` | Thread-safe snapshot of game state that gets injected into the prompt (Minecraft). |
 
@@ -109,7 +109,6 @@ Background looks (idle refresh, autonomous thoughts) compare a 32x18 thumbnail w
 | --- | --- | --- |
 | `web_stage/` | `server.py` | Browser Live2D avatar with lip-sync and chat. `start_demo.bat`. |
 | `desktop_studio/` | `app.py` | CustomTkinter control panel: persona, voice, keys, launch buttons. PyInstaller build. |
-| `live_stream/` | `main.py` | Twitch + TikTok + mic through `StreamDirector`. |
 | `minecraft/` | `play_minecraft.py` | Node.js Mineflayer bot driven over HTTP; uses `world_state` + `intent`. |
 | `vercel_chat/` | `api/chat.py` | Standalone serverless chatbot export. |
 

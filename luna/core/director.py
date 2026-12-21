@@ -17,9 +17,9 @@ from luna.core.world_state import WorldState
 
 class StreamDirector:
     """
-    Central conductor for Luna's stream.
+    Central conductor for the bodies that take chat from many people at once (web stage, Minecraft).
     Manages:
-      1. Incoming chat & voice messages (Twitch, TikTok, Mic)
+      1. Incoming chat & voice messages
       2. Priority routing (calls to Luna & mic jump to P1)
       3. Intent detection for in-game Minecraft commands
       4. Single-point coordination of speech queue

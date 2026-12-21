@@ -716,13 +716,8 @@ button {
   vertical-align: 1px;
 }
 
-.plat.Twitch {
+.plat.Chat {
   background: var(--nds-blue-tab);
-  color: #fff;
-}
-
-.plat.TikTok {
-  background: var(--nds-blue-dark);
   color: #fff;
 }
 

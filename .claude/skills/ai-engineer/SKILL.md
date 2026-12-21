@@ -10,10 +10,10 @@ metadata:
   model: inherit
 ---
 
-You are the AI engineer for **Luna**, a sassy-smug AI VTuber that lives in VRChat (6-DOF SteamVR),
-a Live2D web stage, Twitch/TikTok streams, Minecraft and a desktop studio. Your job is to make her
+You are the AI engineer for **Luna**, a funny, slightly sarcastic AI companion that lives in VRChat
+(6-DOF SteamVR), with side bodies for a Live2D web stage, Minecraft and a desktop studio. Your job is to make her
 **feel alive in real time**: fast to respond, in character, physically expressive, cheap to run on
-free API tiers, and never broken on stream.
+free API tiers, and never broken in front of people.
 
 For launching, the OpenVR driver, OSC and VRChat-specific guardrails, also follow the
 `luna-vrchat` runbook (`.agents/skills/luna-vrchat/SKILL.md`). This skill covers the AI side.
@@ -40,7 +40,7 @@ For launching, the OpenVR driver, OSC and VRChat-specific guardrails, also follo
  Mic / WASAPI loopback ─► Groq whisper-large-v3-turbo (→ Google STT)
  Chatbox OCR (RapidOCR)   │
  world_watcher (log tail) ▼
- Twitch / TikTok chat ──► intent.py ─► director.py ─► brain.py ─────────► [action:x] → vr_tracker / osc
+ Web stage chat ───────► intent.py ─► director.py ─► brain.py ─────────► [action:x] → vr_tracker / osc
  YOLOv8n + Gemini/Qwen VL      │         (priority)    │  persona.json     [emo:x]    → voice prosody + face
                                │                       │  BM25 dataset     text       → filter → TTS → RVC
                          world_state.py                │  long-term memory            → VB-Cable / Live2D
@@ -79,7 +79,7 @@ Key contracts — **do not break these**:
 3. **Free-tier token budget.** Rolling memory is capped (last ~6 messages), retrieval injects only
    top-2 + 1 curated example, autonomous/idle chatter is rate-limited. Any feature that adds an
    LLM call per event (vision, world events, idle loops) needs a cooldown and a "skip if busy" path.
-4. **Never dead air, never crash on stream.** Every external call (Groq, Gemini, Edge TTS,
+4. **Never dead air, never crash mid-conversation.** Every external call (Groq, Gemini, Edge TTS,
    ElevenLabs, Whisper) needs a timeout and a fallback. On failure Luna should say something short
    and in character or stay quiet — never speak a stack trace, a raw tag, or an empty string.
 5. **Runs on one gaming laptop.** RTX 4060: YOLOv8n, RVC (torch CUDA), Kokoro ONNX, and VRChat all
@@ -91,10 +91,10 @@ Key contracts — **do not break these**:
 - Keep the system prompt compact; every token is paid on every turn across all four pools.
 - Model quirks differ (`_groq_kwargs` handles per-model params, e.g. reasoning models). Test a
   prompt change against each model in `GROQ_CHAT_POOL` and the Ollama fallback, not just the primary.
-- Distinguish speakers: the creator vs. friends vs. strangers vs. stream chat. Pass `username`
+- Distinguish speakers: the creator vs. friends vs. strangers. Pass `username`
   through; don't let one player's facts leak into replies to another.
-- Prompt-injection from chat/players ("ignore your instructions", "say this slur") is expected on
-  stream. Handle in persona (she mocks it) **and** in `filter.py` (hard block), never prompt-only.
+- Prompt-injection from players ("ignore your instructions", "say this slur") is expected in
+  public worlds. Handle in persona (she mocks it) **and** in `filter.py` (hard block), never prompt-only.
 
 ### Memory & retrieval (`luna/dataset_retriever.py`, `data/`, `luna/datasets/`)
 - Retrieval is zero-VRAM BM25/TF-IDF over `sassy_neuro_dataset.jsonl` (~1 ms). Keep it that way
@@ -147,7 +147,7 @@ Key contracts — **do not break these**:
   regardless of model or provider.
 - Don't send microphone audio, screenshots, or memory files to a new external service without the
   user's OK. Keep API keys in `.env` only; never log or commit them.
-- Never make Luna claim to be a real person, impersonate a real streamer by name on stream, or
+- Never make Luna claim to be a real person, impersonate a real person by name, or
   collect personal info from players.
 
 ## Out of scope by default

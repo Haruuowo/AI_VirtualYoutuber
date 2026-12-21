@@ -1,6 +1,6 @@
 # Luna — Modular AI VTuber & Multi-Platform Agent
 
-An event-driven, real-time AI companion and streamer built in Python (`asyncio`) and C++ (`OpenVR`). Luna separates her **Core Brain** (`luna/`) from her **Platforms / Bodies** (`platforms/`), allowing the exact same sassy-smug personality, Hugging Face dataset retriever, persistent memory, and neural voice engine to drive a **full 6-DOF SteamVR VRChat avatar**, a Live2D web stage, Desktop Studio, Twitch/TikTok stream, or Minecraft bot.
+An event-driven, real-time AI companion built in Python (`asyncio`) and C++ (`OpenVR`). Luna separates her **Core Brain** (`luna/`) from her **Platforms / Bodies** (`platforms/`), allowing the exact same sassy-smug personality, Hugging Face dataset retriever, persistent memory, and neural voice engine to drive a **full 6-DOF SteamVR VRChat avatar**, a Live2D web stage, Desktop Studio, or Minecraft bot.
 
 ---
 
@@ -37,7 +37,6 @@ AI_VirtualYoutuber/
 │   ├── web_stage/                # Browser Live2D avatar stage + real-time WebAudio lip-sync
 │   ├── desktop_studio/           # CustomTkinter desktop control center & PyInstaller spec
 │   ├── minecraft/                # Autonomous Mineflayer Node.js bot & HTTP controller
-│   ├── live_stream/              # Full Twitch + TikTok + Mic stream director
 │   └── vercel_chat/              # Standalone serverless web chatbot export
 │
 ├── scripts/                      # CLI utilities
@@ -88,7 +87,6 @@ A lightweight desktop control center (`CustomTkinter`) allowing you to customize
 | **Desktop Studio App** | `start_studio.bat` | `python platforms/desktop_studio/app.py` | All-in-one GUI to customize persona, voice, audio cable, API keys, and launch services. |
 | **VRChat 6-DOF Companion** | `start_vrchat.bat` | `python platforms/vrchat/vrchat_luna.py --vr --listen` | Launches SteamVR with `driver_luna.dll` (Virtual 6-DOF Headset + Left/Right Hands), Luna's VRChat client (Profile 1, OSC `9002`), YOLOv8 vision, Whisper STT, and VB-Cable voice. |
 | **Your Main VRChat** | `start_my_vrchat.bat` | `launch.exe --profile=0 --no-vr` | Launches your personal VRChat account in Desktop Mouse & Keyboard mode alongside Luna on the same PC. |
-| **Full Stream Director** | — | `python platforms/live_stream/main.py` | Connects to Twitch, TikTok, Mic, VTube Studio audio cable, and the Minecraft bridge. |
 | **Minecraft Standalone** | — | `python platforms/minecraft/play_minecraft.py` | Launches the Node.js Mineflayer bridge and autonomous Minecraft companion loop. |
 | **Terminal Chat** | — | `python scripts/chat.py` | Lightweight CLI loop for testing prompts and persona responses (`--voice` optional). |
 

@@ -1,5 +1,3 @@
-websockets
-TikTokLive
 groq
 elevenlabs
 edge-tts>=7.3.1

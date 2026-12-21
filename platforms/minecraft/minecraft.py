@@ -212,7 +212,7 @@ if __name__ == '__main__':
     import subprocess
     import sys
     print("=" * 65)
-    print("NOTE: For full voice TTS, console chat, and Twitch, run:")
+    print("NOTE: For full voice TTS and console chat, run:")
     print("      python platforms/minecraft/play_minecraft.py")
     print("=" * 65)
 

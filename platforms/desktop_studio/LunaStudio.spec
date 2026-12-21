@@ -24,7 +24,6 @@ a = Analysis(
     hiddenimports=[
         'uvicorn',
         'fastapi',
-        'websockets',
         'sounddevice',
         'soundfile',
         'edge_tts',

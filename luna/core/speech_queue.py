@@ -8,7 +8,7 @@ P0_CRITICAL = 0       # Immediate game danger / death scream / panic ("CREEPER!"
 P1_CHAT_DIRECT = 1    # Directly addressed Luna (Mic Kai, @luna, "luna ...")
 P2_GAME_MILESTONE = 2 # Game progress reactions ("found diamonds!", "crafted bed")
 P3_CHAT_NORMAL = 3    # General chat banter / batch messages
-P4_IDLE_BANTER = 4    # Spontaneous streamer monologue when chat is quiet
+P4_IDLE_BANTER = 4    # Something she says on her own when chat is quiet
 
 @dataclass(order=True)
 class SpeechItem:
