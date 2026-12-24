@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 
-from platforms.vrchat import natural_motion
+from platforms.vrchat import motion_clips, natural_motion
 
 # Poses below are authored for a 1.68m eye height; everything above the floor is shifted to her real one
 AUTHORED_EYE_HEIGHT = 1.68
@@ -125,8 +125,20 @@ class VirtualVRPoseController:
     """Background 60 Hz procedural 6-DOF VR Head + Hands + Joystick Locomotion animator."""
 
     def __init__(self, host: str = "127.0.0.1", port: int = 27015,
-                 natural: bool | None = None, rng: random.Random | None = None):
+                 natural: bool | None = None, rng: random.Random | None = None,
+                 clips: "motion_clips.ClipPlayer | None" = None):
         self.addr = (host, port)
+        # Trial: head and hand paths exported from Unity, played on top of the poses below
+        # (motion_clips.py). Off unless VRCHAT_UNITY_CLIPS=true.
+        self._clips = clips
+        if clips is None and motion_clips.enabled():
+            found = motion_clips.load_clips()
+            # Which clip is her wave and which her idle: VRCHAT_CLIP_WAVE / VRCHAT_CLIP_IDLE (file names, no .json)
+            wave = (os.getenv("VRCHAT_CLIP_WAVE") or "").strip() or motion_clips.DEFAULT_ACTIONS["wave"]
+            idle = (os.getenv("VRCHAT_CLIP_IDLE") or "").strip() or motion_clips.DEFAULT_IDLE
+            self._clips = motion_clips.ClipPlayer(found, idle=idle, actions={"wave": wave}) if found else None
+            print("[body] Unity motion clips: " + (", ".join(sorted(found)) or "none found in data/motion_clips")
+                  + f" (wave = {wave}, idle = {idle})")
         # Natural movement (natural_motion.py); False = the old one-speed poses. Off: VRCHAT_NATURAL_MOTION=false
         self.natural = natural_motion.enabled() if natural is None else bool(natural)
         self._rng = rng or random.Random()
@@ -769,11 +781,24 @@ class VirtualVRPoseController:
         lq = euler_deg_to_quat(l_pitch, l_yaw, l_roll)
         rq = euler_deg_to_quat(r_pitch, r_yaw, r_roll)
 
-        return [
+        out = [
             h_x, h_y, h_z, *hq,
             l_x, l_y, l_z, *lq,
             r_x, r_y, r_z, *rq,
         ]
+        if self._clips is not None:
+            # A clip plays for the actions it covers (her wave), and its idle while she just stands there
+            still = (self._walk_amp < 0.03
+                     and max(abs(self._loco_forward), abs(self._loco_strafe), abs(self._loco_turn)) < 0.05)
+            calm = (still and act in ("idle", "cutesy_idle") and not speaking and not listening
+                    and not thinking and t >= self._touched_until)
+            try:
+                out = self._clips.apply(out, t, action=act, action_started=self.action_started,
+                                        action_until=self.action_until, calm=calm, eye_height=self.eye_height)
+            except Exception as e:
+                self._clips = None
+                print(f"[body] Unity motion clips switched off after an error ({type(e).__name__}: {e})")
+        return out
 
     def _poses_or_fallback(self, t: float) -> list[float]:
         """One frame. If the natural-movement code ever raises, her body must not freeze mid-stream:

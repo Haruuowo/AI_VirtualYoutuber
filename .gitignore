@@ -48,6 +48,9 @@ data/luna_trends.json
 data/long_term_memory.backup.json
 data/logs/
 
+# Motion paths exported from Unity (trial; third-party motion data, not redistributed)
+data/motion_clips/
+
 # Native build artifacts (OpenVR driver)
 *.obj
 *.lib
