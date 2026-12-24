@@ -218,40 +218,61 @@ assert nods.value(80.0, False) == 0.0 and nods.value(80.1, False) == 0.0
 print("listening nods OK")
 
 # ── 7. In her body: eye contact survives a long idle, gestures cut fidgets short ─────────────────
-PERSON_YAW, PERSON_PITCH = -20.0, 4.0
+PERSON_YAW, PERSON_PITCH = -10.0, 4.0                       # where the person stands, degrees off her body
 
 
-def idle_with_person(seconds, seed=11):
-    """60 Hz pose loop, camera = her head, 5 Hz gaze corrections (as in test_vrchat_gaze.py)."""
-    vr = VirtualVRPoseController(natural=True, rng=random.Random(seed))
+def idle_with_person(seconds, seed=11, guard=True, natural=True):
+    """Her real gaze loop (perception_loop in vrchat_luna.py), offline: 60 Hz poses, camera = her head,
+    a look every 0.2 s, the 0.55/0.45 smoothing of where the person is on screen, the correction applied
+    one frame later, and the rule that turns her body when the person seems far off to the side.
+    guard=False leaves out the pause the loop takes while she glances away on purpose."""
+    vr = VirtualVRPoseController(natural=natural, rng=random.Random(seed))
     vr.eye_height = 1.57
-    t, cap, worst, quiet_for, worst_settled, events = 100.0, None, 0.0, 0.0, 0.0, set()
+    true_bearing = -PERSON_YAW / 34.0
+    t, cap, ema_x, ema_y, quiet_for, events = 100.0, None, None, None, 0.0, set()
+    worst = {"head": 0.0, "settled": 0.0, "gaze": 0.0, "bearing": 0.0}
     for k in range(int(seconds * 60)):
         vr._compute_poses(t)
         s = vr._smooth_state
         if k % 12 == 0:
-            cap = ((s[H_YAW] - PERSON_YAW) / 34.0, (s[H_PITCH] - PERSON_PITCH) / 24.0, vr.head_extra())
+            raw_x, raw_y = (s[H_YAW] - PERSON_YAW) / 34.0, (s[H_PITCH] - PERSON_PITCH) / 24.0
+            ema_x = raw_x if ema_x is None else ema_x * 0.55 + raw_x * 0.45
+            ema_y = raw_y if ema_y is None else ema_y * 0.55 + raw_y * 0.45
+            cap = (ema_x, ema_y, vr.head_extra(), s[H_YAW])
         elif cap is not None and k % 12 == 1:
-            ox, oy, extra = cap
-            vr.nudge_gaze(ox if abs(ox) > 0.06 else 0.0, oy if abs(oy) > 0.06 else 0.0, head_extra=extra)
+            ox, oy, extra, cap_yaw = cap
+            away = guard and vr.looking_away(t)
+            if not away:
+                vr.nudge_gaze(ox if abs(ox) > 0.06 else 0.0, oy if abs(oy) > 0.06 else 0.0, head_extra=extra)
+                if k > 180:                                 # the bearing her body-turn rule would act on
+                    worst["bearing"] = max(worst["bearing"], abs((ox - cap_yaw / 34.0) - true_bearing))
         moving = vr._idle.glancing or vr._idle.fidget is not None
         events |= {"glance"} if vr._idle.glancing else set()
         events |= {vr._idle.fidget} if vr._idle.fidget else set()
         quiet_for = 0.0 if moving else quiet_for + 1 / 60
-        err = abs(s[H_YAW] - PERSON_YAW)
         if k > 180:
-            worst = max(worst, err)
+            err = abs(s[H_YAW] - PERSON_YAW)
+            worst["head"] = max(worst["head"], err)
+            worst["gaze"] = max(worst["gaze"], abs(vr.gaze_yaw_deg - PERSON_YAW))
             if quiet_for > 1.5:
-                worst_settled = max(worst_settled, err)
+                worst["settled"] = max(worst["settled"], err)
         t += 1 / 60
-    return vr, worst, worst_settled, events
+    return vr, worst, events
 
 
-vr, worst, worst_settled, events = idle_with_person(120)
+assert nm.MAX_GLANCE_DEG < 15.0, "the spec's limit, not whatever the constant says"
+vr, worst, events = idle_with_person(300)
 assert "glance" in events and len(events) >= 3, events
-assert worst <= nm.MAX_GLANCE_DEG + 4, ("she never looks far from the person", worst)
-assert worst_settled < 3.0, ("and is back on them 1.5 s after every glance or fidget", worst_settled)
-assert abs(vr.gaze_yaw_deg - PERSON_YAW) < 4.0, "her gaze target did not drift"
+assert worst["head"] < 18.0, ("she never looks far from the person", worst)
+_, old, _ = idle_with_person(300, natural=False)            # the old motion: sway and the loop's own deadzone
+assert worst["settled"] < old["head"] + 1.0 and worst["settled"] < 5.0, (
+    "1.5 s after every glance or fidget she is on them as well as she ever was", worst, old)
+assert worst["gaze"] < 2.5, ("where she means to look does not drift while she glances", worst)
+assert worst["bearing"] < 0.12, ("a glance never makes the person seem off to the side (no body turn)", worst)
+_, loose, _ = idle_with_person(300, guard=False)
+assert loose["bearing"] > worst["bearing"] + 0.05, ("the pause during a glance is what keeps this true", loose, worst)
+plain = VirtualVRPoseController(natural=False)
+assert plain.looking_away(123.0) is False, "with natural movement off the gaze loop never pauses"
 
 
 def wave_height(after_fidget):
@@ -281,7 +302,7 @@ assert abs(wave_height(True) - wave_height(False)) < 0.03, "nothing from the fid
 vr = VirtualVRPoseController(natural=True, rng=random.Random(13))
 calm_seen = []
 _update = vr._idle.update
-vr._idle.update = lambda t, calm: (calm_seen.append(calm), _update(t, calm))[1]
+vr._idle.update = lambda t, calm, **kw: (calm_seen.append(calm), _update(t, calm, **kw))[1]
 t = 300.0
 
 
@@ -439,5 +460,212 @@ assert abs(mean_new - mean_old) < 0.03 and mean_new > with_curve_missing[0][2] +
 a_lead = {talk(seed=s, seconds=0.1)[0]._talk_lead for s in range(30, 45)}
 assert a_lead == {-1, 0, 1}, "different replies lead with different hands"
 print("talking strokes OK")
+
+# ── 9. Found by the whole-branch review ──────────────────────────────────────────────────────────
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import math  # noqa: E402
+
+
+def recorded(vr):
+    """Record what the idle life is told and what it answers, every frame."""
+    log, inner = [], vr._idle.update
+
+    def update(t, calm, lean=None, arms=None):
+        d = inner(t, calm, lean=lean, arms=arms)
+        log.append((calm, d))
+        return d
+
+    vr._idle.update = update
+    return log
+
+
+def fresh(seed):
+    vr = VirtualVRPoseController(natural=True, rng=random.Random(seed))
+    vr.eye_height = 1.57
+    return vr
+
+
+def gesture_at(vr, action, t, duration=2.6):
+    vr.trigger_pose(action, duration)
+    vr.action_started, vr.action_until = t, t + duration   # trigger_pose stamps the real clock; use ours
+
+
+# Her own idle loop (body_loop) triggers "cutesy_idle" every 6 to 10.5 s while someone is around. It has
+# no pose of its own, so it is not a gesture: her fidgets still finish and her posture holds.
+vr, twin = fresh(31), fresh(31)
+for k in range(120):
+    vr._compute_poses(T0 + k / 60)
+    twin._compute_poses(T0 + k / 60)
+gesture_at(vr, "cutesy_idle", T0 + 2.0)
+for k in range(120, 150):
+    vr._compute_poses(T0 + k / 60)
+    twin._compute_poses(T0 + k / 60)
+assert max(abs(a - b) for a, b in zip(vr._smooth_state, twin._smooth_state)) < 1e-9, "cutesy_idle moves nothing"
+vr = fresh(31)
+log, loop_rng, next_idle, run, runs = recorded(vr), random.Random(1), T0 + 6.0, 0, []
+for k in range(60 * 600):
+    t = T0 + k / 60
+    if t >= next_idle:
+        gesture_at(vr, "cutesy_idle", t)
+        next_idle = t + loop_rng.uniform(6.0, 10.5)
+    vr._compute_poses(t)
+    if vr._idle.fidget:
+        run += 1
+    elif run:
+        runs.append(run)
+        run = 0
+assert all(calm for calm, _ in log), "her own idle loop does not interrupt her idle life"
+assert len(runs) >= 5 and min(runs) >= 105, ("her fidgets finish (1.8 s or longer)", runs)
+
+# While she listens or thinks her posture holds (weight on one leg, resting arms); only glances and
+# fidgets stop. While she talks her arms are busy but her weight stays where it is.
+life, t = nm.IdleLife(random.Random(3)), 1000.0
+while True:
+    held = life.update(t, calm=True)
+    t += 1 / 60
+    if t > 1030.0 and life.rest_pose != "sides" and held[0] != 0.0 and not life.glancing and not life.fidget:
+        break
+    assert t < 1600.0
+listening = life.update(t, calm=False, lean=True, arms=True)
+assert listening == held and not life.glancing and life.fidget is None
+talking = life.update(t + 0.1, calm=False, lean=True, arms=False)
+assert (talking[0], talking[2], talking[5]) == (held[0], held[2], held[5]), "her weight stays on that leg"
+assert talking[6] == talking[12] == held[0] * 0.6 and talking[7:12] == [0.0] * 5 and talking[13:] == [0.0] * 5
+assert life.update(t + 0.2, calm=False) == [0.0] * 18, "a gesture or a walk owns her whole body"
+vr, t, quiet = fresh(33), T0, 0
+log = recorded(vr)
+while quiet < 120 or vr._idle.rest_pose not in ("hands_front", "hands_behind"):
+    vr._compute_poses(t)                                    # until she has stood 2 s in a hands-together pose
+    t += 1 / 60
+    settled = len(log) > 1 and log[-1][1] == log[-2][1] and not vr._idle.glancing and not vr._idle.fidget
+    quiet = quiet + 1 if settled else 0
+    assert t < T0 + 900.0
+before, moved = list(vr._smooth_state), 0.0
+vr.listening = True
+for k in range(120):                                        # they say something for two seconds
+    vr._compute_poses(t)
+    t += 1 / 60
+    moved = max(moved, max(abs(vr._smooth_state[i] - before[i]) for i in (0, 6, 7, 8, 12, 13, 14)))
+    assert not vr._idle.glancing and vr._idle.fidget is None, "no glance or fidget while she listens"
+assert moved < 0.05, ("her arms stay where they were when someone starts talking", moved)
+vr.listening = False
+
+# A hand resting on her head: no glance or fidget for as long as it stays (the pose itself is only 2.5 s)
+vr, t = fresh(34), T0
+for k in range(60 * 20):
+    vr._compute_poses(t)
+    t += 1 / 60
+vr.set_touched(True, now=t)
+gesture_at(vr, "blush", t, 2.5)
+for k in range(60 * 25):
+    vr._compute_poses(t)
+    t += 1 / 60
+    assert not vr._idle.glancing and vr._idle.fidget is None, ("idle life during a touch", k / 60)
+vr.set_touched(False)
+seen = False
+for k in range(60 * 40):
+    vr._compute_poses(t)
+    t += 1 / 60
+    seen = seen or vr._idle.glancing
+assert seen, "and it comes back when they let go"
+vr.set_touched(True, now=t)                                 # the "let go" message never arrives
+seen = False
+for k in range(60 * 80):
+    vr._compute_poses(t)
+    t += 1 / 60
+    seen = seen or (k > 60 * 30 and vr._idle.glancing)
+assert seen, "a lost message does not freeze her idle for good"
+
+# Her voice takes a moment to arrive: until it does she waits with her hands down, then strokes
+vr, twin, t = fresh(35), fresh(35), T0
+for k in range(60):
+    vr._compute_poses(t)
+    twin._compute_poses(t)
+    t += 1 / 60
+idle_l, idle_r = vr._smooth_state[L_Y], vr._smooth_state[R_Y]
+vr.set_speaking(True, voiced=True)
+assert vr._beats == []
+for k in range(120):                                        # two silent seconds: exactly as if just standing
+    vr._compute_poses(t)
+    twin._compute_poses(t)
+    t += 1 / 60
+    apart = max(abs(a - b) for a, b in zip(vr._smooth_state, twin._smooth_state))
+    assert apart < 1e-9, ("no gesturing or head-bobbing in silence before her voice starts", k / 60, apart)
+vr.set_speech_envelope(audio, SR)
+vr._speech_start_ts = t
+top = 0.0
+for k in range(90):
+    vr._compute_poses(t)
+    t += 1 / 60
+    top = max(top, vr._smooth_state[L_Y] - idle_l, vr._smooth_state[R_Y] - idle_r)
+assert top > 0.10, ("then her hands land on the first stressed word", top)
+vr.set_speaking(False)
+vr.set_speaking(True)                                       # no voice at all (chatbox only): the old way
+assert vr._beats is None
+
+
+# The audio thread can flip `speaking` while a frame is being computed: the frame must survive it
+class MidFrame(VirtualVRPoseController):
+    reads, flip_at = 0, 0
+
+    @property
+    def speaking(self):
+        self.reads += 1
+        return self.reads > self.flip_at
+
+    @speaking.setter
+    def speaking(self, value):
+        pass
+
+
+for natural in (True, False):
+    for flip_at in range(0, 9):
+        vr = MidFrame(natural=natural, rng=random.Random(1))
+        vr.flip_at = flip_at
+        for k in range(3):
+            vr.reads = 0
+            assert len(vr._compute_poses(T0 + k / 60)) == 21
+
+
+# If the new movement code ever raises, her body keeps streaming: it falls back to the old motion
+class OneFrame:
+    def __init__(self, vr):
+        self.vr, self.packets = vr, []
+
+    def sendto(self, packet, addr):
+        self.packets.append(packet)
+        self.vr._running = False
+
+
+def boom(*a, **kw):
+    raise RuntimeError("test")
+
+
+vr = fresh(36)
+for k in range(10):
+    vr._compute_poses(T0 + k / 60)
+vr._idle.update = boom
+vr.sock, vr._running, said = OneFrame(vr), True, io.StringIO()
+with contextlib.redirect_stdout(said):
+    vr._loop()
+assert len(vr.sock.packets) == 1 and len(vr.sock.packets[0]) == 25 * 4, "the frame still went out"
+assert vr.natural is False and "natural movement" in said.getvalue()
+assert all(math.isfinite(v) for v in vr._compute_poses(T0 + 1.0))
+
+# After a long reply her weight does not shift at the same instant every time
+firsts = []
+for seed in range(30):
+    life = nm.IdleLife(random.Random(seed))
+    life.update(100.0, calm=True)
+    for k in range(60):                                     # a minute of talking: every timer is overdue
+        life.update(101.0 + k, calm=False)
+    for k in range(60 * 12):
+        if life.update(161.0 + k / 60, calm=True)[0] != 0.0:
+            firsts.append(k / 60)
+            break
+assert len(firsts) == 30 and min(firsts) >= nm.RESUME_QUIET_S, firsts
+assert max(firsts) - min(firsts) > 1.0, ("not always exactly 2.5 s after she goes quiet", min(firsts), max(firsts))
+print("review fixes OK")
 
 print("\nALL NATURAL MOTION CHECKS PASSED")

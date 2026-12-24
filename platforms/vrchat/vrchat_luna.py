@@ -1047,7 +1047,7 @@ class LunaInVRChat:
             self.last_activity = time.time()
             if self.voice:
                 player = self.voice.open_player(on_segment_start)
-            self.osc.vr_tracker.set_speaking(True)
+            self.osc.vr_tracker.set_speaking(True, voiced=player is not None)
             open_ptt()
             item, idx = first, 0
             while item is not None:
@@ -1296,7 +1296,10 @@ class LunaInVRChat:
         if not self.thinking:  # the thinking glance owns the eyes for a moment
             self.osc.set_eyes(pitch=float(max(-14.0, min(16.0, -gy * 12.0))),
                               yaw=float(max(-18.0, min(18.0, gx * 15.0))), closed=0.12)
-        if self.use_vr:
+        # An idle glance away (natural movement) is on purpose: seen through a turned head the person seems
+        # to have moved, so for that moment her neck is not "corrected" and her body is not turned.
+        away = self.use_vr and self.osc.vr_tracker.looking_away()
+        if self.use_vr and not away:
             # head-relative, minus any deliberate head turn (gesture / thinking glance) at capture time
             self.osc.vr_tracker.nudge_gaze(gx, gy, head_extra=self._cap_head_extra)
         if getattr(self, "group_gaze", None) is not None and self.group_gaze.glancing:
@@ -1307,7 +1310,8 @@ class LunaInVRChat:
         bearing = self._target_bearing()
         if self.use_vr:
             self.osc.vr_tracker.set_reach_target(bearing, hr)  # hands aim at the real person
-        self._learn_from_settle(hr, bearing, now)
+        if not away:
+            self._learn_from_settle(hr, bearing, now)
         mode = self.world.snapshot()["mode"]
         goal = self._approach_goal
         following = goal is not None or (self._should_follow(now) and not (self.speaking and mode != "follow"))
@@ -1331,7 +1335,7 @@ class LunaInVRChat:
             self.osc.stop_drive()
             # Idle: neck/eyes do the work; only turn the body when the person is well off to the side,
             # and never for a lock under a second old (a flicker of scenery is not someone to face)
-            if (abs(bearing) > 0.45 and now - self._last_turn_ts > 1.5 and not self.osc._move_lock.locked()
+            if (not away and abs(bearing) > 0.45 and now - self._last_turn_ts > 1.5 and not self.osc._move_lock.locked()
                     and now - getattr(self, "_lock_since", 0.0) > 1.0):
                 self._last_turn_ts = now
                 dur = min(0.45, max(0.16, (abs(bearing) - 0.18) * 0.42))

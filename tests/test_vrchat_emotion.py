@@ -54,7 +54,10 @@ events = []
 
 class FakeTracker:
     speaking = False
-    def set_speaking(self, s): self.speaking = s
+    def set_speaking(self, s, voiced=False):
+        self.speaking = s
+        if s:
+            events.append(f"speaking:voiced={voiced}")
     def set_speech_envelope(self, *a): pass
     def set_emotion(self, e): events.append(f"pose:{e}")
     def set_thinking(self, t): pass
@@ -120,6 +123,7 @@ assert events[i_face_annoyed + 1] == "pose:annoyed" and events[i_face_annoyed + 
 i_soft = events.index("face:soft")
 assert events[i_soft + 2] == "play:Fine, I forgive you."
 assert "perform:sassy_react" in events, "annoyed should pick the sassy_react gesture"
+assert "speaking:voiced=True" in events, "her body is told that her voice is on its way"
 assert events[-2:] == ["pose:neutral", "face:smug"], "settles back to resting look"
 print("speaker wiring OK")
 

@@ -133,6 +133,8 @@ class VirtualVRPoseController:
         self._springs = natural_motion.SpringBank()
         self._idle = natural_motion.IdleLife(self._rng)   # weight shifts, rest poses, glances, fidgets
         self._nods = natural_motion.ListenNods(self._rng)
+        self._away_until = 0.0                            # see looking_away()
+        self._touched_until = 0.0                         # see set_touched()
         # Talking: where her hands land in the sentence being spoken. None = no loudness curve (old overlay).
         self._beats: list[natural_motion.Beat] | None = None
         self._talk_lead = 1                               # +1 right hand, -1 left, 0 both
@@ -187,13 +189,20 @@ class VirtualVRPoseController:
         emo = (emotion or "neutral").lower()
         self.emotion = emo if emo in EMOTION_POSE else "neutral"
 
-    def set_speaking(self, speaking: bool):
-        self.speaking = bool(speaking)
-        if not self.speaking:
+    def set_speaking(self, speaking: bool, voiced: bool = False):
+        """voiced: her voice is being made and its loudness curve will arrive with the audio
+        (set_speech_envelope, once per sentence). With natural movement she then waits with her hands
+        down until it does. Without it (chatbox only) she talks to the old made-up rhythm."""
+        if not speaking:
+            self.speaking = False
             self._speech_env = []
             self._beats = None
-        elif self._speech_env:
+            return
+        if self._speech_env:
             self._speech_start_ts = time.monotonic()
+        elif voiced and self.natural:
+            self._beats = []
+        self.speaking = True
 
     def set_speech_envelope(self, samples, samplerate: int):
         """
@@ -301,6 +310,20 @@ class VirtualVRPoseController:
         s = self._smooth_state
         return self.gaze_yaw_deg if s is None else s[4]
 
+    def set_touched(self, active: bool, now: float | None = None):
+        """Someone's hand is on her (True), or the last one has let go (False). The reaction pose is
+        short, the touch may not be: no glance or fidget while it lasts. If the "let go" message never
+        arrives it wears off by itself."""
+        now = time.monotonic() if now is None else now
+        self._touched_until = now + natural_motion.TOUCH_MAX_S if active else 0.0
+
+    def looking_away(self, now: float | None = None) -> bool:
+        """True while an idle glance (or a fidget that turns her head) has her looking off the person on
+        purpose, and for a moment after. The gaze loop skips its neck correction and its body-turn rule
+        then: seen through a turned head the person seems to have moved, and "correcting" that is how
+        she used to end up turning on the spot. Always False with natural movement off."""
+        return (time.monotonic() if now is None else now) < self._away_until
+
     def relax_gaze(self, factor: float = 0.85):
         """Ease the neck back toward straight ahead (called repeatedly while no one is visible)."""
         self.gaze_yaw_deg *= factor
@@ -378,13 +401,23 @@ class VirtualVRPoseController:
 
         act = self.current_action if t < self.action_until else "idle"
         dt = t - self.action_started
+        # Other threads flip these at any moment (audio player, brain): one read per frame
+        speaking, listening, thinking = self.speaking, self.listening, self.thinking
+        # "cutesy_idle" is what her own idle loop triggers every few seconds while someone is around. It
+        # has no pose, so for natural movement it is not a gesture (no wind-up, and her idle life goes on).
+        gesture = act not in ("idle", "cutesy_idle")
         if self.natural:
-            # A living idle, only while nothing else is going on (never mid-gesture, talking, listening,
-            # thinking, walking or turning: a glance away then would cost her eye contact).
-            calm = (act == "idle" and not self.speaking and not self.listening and not self.thinking
-                    and self._walk_amp < 0.03
-                    and max(abs(self._loco_forward), abs(self._loco_strafe), abs(self._loco_turn)) < 0.05)
-            life = self._idle.update(t, calm)
+            # A living idle. Glances and fidgets only while nothing else is going on (never mid-gesture,
+            # talking, listening, thinking, walking or turning: a glance away then would cost her eye
+            # contact). Her posture lasts longer: she keeps her weight on one leg while she stands in
+            # place, and her resting arms until she talks.
+            standing = (not gesture and self._walk_amp < 0.03
+                        and max(abs(self._loco_forward), abs(self._loco_strafe), abs(self._loco_turn)) < 0.05)
+            arms_free = standing and not speaking
+            calm = arms_free and not listening and not thinking and t >= self._touched_until
+            life = self._idle.update(t, calm, lean=standing, arms=arms_free)
+            if self._idle.looking_away:
+                self._away_until = t + natural_motion.AWAY_TAIL_S
             h_x, h_y, h_z = h_x + life[0], h_y + life[1], h_z + life[2]
             h_pitch, h_yaw, h_roll = h_pitch + life[3], h_yaw + life[4], h_roll + life[5]
             l_x, l_y, l_z = l_x + life[6], l_y + life[7], l_z + life[8]
@@ -578,7 +611,7 @@ class VirtualVRPoseController:
             r_pitch, r_yaw = 70.0, scan * 0.5
 
         # ── Natural movement: this performance's size and hand offsets (never for reaches or crouches) ──
-        if (self.natural and act != "idle"
+        if (self.natural and gesture
                 and act not in natural_motion.REACH_ACTIONS and act not in natural_motion.HEIGHT_ACTIONS):
             var = self._variation
             l_x, l_y, l_z = (rest + (cur - rest) * var.size + off
@@ -625,17 +658,17 @@ class VirtualVRPoseController:
 
         # ── Emotion body language (head posture) while not mid-gesture ──────
         emo_pitch, emo_roll, emo_gain, emo_tempo = EMOTION_POSE.get(self.emotion, EMOTION_POSE["neutral"])
-        nodding = self.listening and not self.speaking and not self.thinking
+        nodding = listening and not speaking and not thinking
         natural_nod = self._nods.value(t, nodding) if self.natural else 0.0   # asked every frame: it keeps time
         if act in ("idle", "cutesy_idle", "stare_smug"):
             h_pitch += emo_pitch
             h_roll += emo_roll
-            if self.thinking and not self.speaking:
+            if thinking and not speaking:
                 # Thinking glance: eyes/head drift up and to one side
                 h_yaw += 15.0 * self.think_side
                 h_pitch += 9.0
                 h_roll += 4.0 * self.think_side
-            elif self.listening and not self.speaking:
+            elif listening and not speaking:
                 # Attentive listening: soft downward nods + slight interested tilt. Natural movement
                 # nods in small irregular clusters; the old way is one nod a second, like a metronome.
                 if self.natural:
@@ -646,13 +679,16 @@ class VirtualVRPoseController:
                 h_roll += 3.0
 
         # ── Audio-Synced Conversational Hand & Head Talking Overlay ────────
-        if self.speaking and act in ("idle", "cutesy_idle", "stare_smug"):
+        beats = self._beats if self.natural else None
+        # Natural movement, and her voice is not here yet: she waits, instead of gesturing to a made-up rhythm
+        waiting = beats is not None and not self._speech_env
+        talking = speaking and act in ("idle", "cutesy_idle", "stare_smug") and not waiting
+        if talking:
             # Driven by live 60 Hz RMS speech envelope so nods & hand gestures match real syllables!
             # Emotion scales how big/fast she gestures (excited = big & quick, sad/soft = small & slow)
             energy = min(1.25, self._current_speech_energy(t) * emo_gain)
             talk_t = t * 4.2 * emo_tempo
-        beats = self._beats
-        if self.speaking and act in ("idle", "cutesy_idle", "stare_smug") and self.natural and beats is not None:
+        if talking and beats is not None:
             # Natural movement: her hands rest in a talking position and one of them strokes on each
             # stressed syllable (planned ahead from the loudness curve, so the hand is already moving
             # when the syllable lands). In a pause they go back down. Loudness still moves her head, less.
@@ -668,7 +704,7 @@ class VirtualVRPoseController:
                 l_x, l_y, l_z = l_x + 0.01 - 0.07 * ls, l_y + 0.03 + 0.16 * ls, l_z - 0.06 - 0.10 * ls
                 r_x, r_y, r_z = r_x - 0.01 + 0.07 * rs, r_y + 0.05 + 0.16 * rs, r_z - 0.06 - 0.10 * rs
                 l_pitch, r_pitch = 22.0 + 18.0 * ls, 24.0 + 22.0 * rs
-        elif self.speaking and act in ("idle", "cutesy_idle", "stare_smug"):
+        elif talking:
             h_pitch += -energy * 6.5 + math.sin(talk_t) * (1.5 + energy * 3.0)
             h_roll += math.cos(talk_t * 0.7) * (2.5 + energy * 5.5)
             h_z -= energy * 0.025
@@ -695,10 +731,10 @@ class VirtualVRPoseController:
         elif self.natural:
             # Springs instead of one-speed gliding: ease in, a little overshoot, settle. A new gesture
             # starts with a short wind-up measured from where her hands are right now.
-            key = (act, self.action_started)
+            key = (act, self.action_started) if gesture else ("idle", 0.0)
             if key != self._gesture_key:
                 self._gesture_key = key
-                if act == "idle":
+                if not gesture:
                     self._windup_start = None
                     self._springs.set_lead_hand(0)
                 else:
@@ -739,6 +775,19 @@ class VirtualVRPoseController:
             r_x, r_y, r_z, *rq,
         ]
 
+    def _poses_or_fallback(self, t: float) -> list[float]:
+        """One frame. If the natural-movement code ever raises, her body must not freeze mid-stream:
+        natural movement is switched off for the rest of this run and the frame is done the old way."""
+        try:
+            return self._compute_poses(t)
+        except Exception as e:
+            if not self.natural:
+                raise
+            self.natural = False
+            print(f"[body] natural movement switched off after an error ({type(e).__name__}: {e}); "
+                  "she moves the old way until the next restart")
+            return self._compute_poses(t)
+
     def _loop(self):
         sent_pause_packet = False
         while self._running:
@@ -750,7 +799,7 @@ class VirtualVRPoseController:
                 self.reset_locomotion()  # final packet has every stick/button at zero
             sent_pause_packet = self.paused
             t = time.monotonic()
-            floats = self._compute_poses(t)
+            floats = self._poses_or_fallback(t)
             floats.extend([
                 self._loco_strafe,
                 self._loco_forward,

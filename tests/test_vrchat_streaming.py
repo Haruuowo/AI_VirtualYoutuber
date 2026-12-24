@@ -82,7 +82,7 @@ class FakeVoice:
 class FakeOSC:
     def __init__(self):
         self.client = types.SimpleNamespace(send_message=lambda a, v: ev(f"osc:{a}={v}"))
-        self.vr_tracker = types.SimpleNamespace(set_speaking=lambda s: None, set_speech_envelope=lambda *a: None,
+        self.vr_tracker = types.SimpleNamespace(set_speaking=lambda s, voiced=False: None, set_speech_envelope=lambda *a: None,
                                                 set_emotion=lambda e: None, speaking=False,
                                                 set_thinking=lambda t: None, end_hold_pose=lambda: None, think_side=1.0)
 

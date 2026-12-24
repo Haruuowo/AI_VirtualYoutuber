@@ -103,9 +103,10 @@ print("hold pose OK")
 # ── 5. Follow logic: approach with hysteresis, idle body-turn only when far off ─
 class FakeOSC:
     def __init__(self):
-        self.drive = None; self.turns = []; self.eyes = None
-        self.vr_tracker = types.SimpleNamespace(gaze_yaw_deg=0.0, nudge_gaze=lambda *a, **k: None,
-                                                set_reach_target=lambda *a, **k: None)
+        self.drive = None; self.turns = []; self.eyes = None; self.nudges = []; self.away = False
+        self.vr_tracker = types.SimpleNamespace(gaze_yaw_deg=0.0, nudge_gaze=lambda *a, **k: self.nudges.append(a),
+                                                set_reach_target=lambda *a, **k: None,
+                                                looking_away=lambda: self.away)
         self._move_lock = asyncio.Lock()
     def set_drive(self, f, t): self.drive = (f, t)
     def stop_drive(self): self.drive = (0.0, 0.0)
@@ -138,6 +139,16 @@ async def follow_test():
     assert luna.osc.turns == [], "idle: small offsets are neck-only"
     see(0.7, 0.5); await asyncio.sleep(0.01)
     assert luna.osc.turns and luna.osc.turns[0] > 0, "idle: big offset turns body toward them"
+    # While she glances away on purpose (natural movement) the person only SEEMS far off to the side:
+    # no neck correction and no body turn for that moment; her eyes still follow them
+    luna.osc.turns.clear(); luna.osc.nudges.clear(); luna._last_turn_ts = 0.0
+    luna.osc.away = True
+    see(0.7, 0.5); await asyncio.sleep(0.01)
+    assert luna.osc.turns == [] and luna.osc.nudges == [], "a glance away is not corrected or turned for"
+    assert luna.osc.eyes is not None
+    luna.osc.away = False
+    see(0.7, 0.5); await asyncio.sleep(0.01)
+    assert luna.osc.turns and len(luna.osc.nudges) == 1, "and afterwards everything works as before"
     print("follow logic OK")
 
     # Hug walk-up never walks blind, and doesn't walk when already close
@@ -156,7 +167,7 @@ asyncio.run(follow_test())
 events = []
 class Tracker:
     speaking = False
-    def set_speaking(self, s): self.speaking = s
+    def set_speaking(self, s, voiced=False): self.speaking = s
     def set_speech_envelope(self, *a): pass
     def set_emotion(self, e): pass
     def set_thinking(self, t): pass

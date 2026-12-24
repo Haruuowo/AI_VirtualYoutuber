@@ -71,8 +71,9 @@ class OSC:
     def __init__(self):
         self.faces, self.restores = [], 0
         self._move_lock = asyncio.Lock()
-        self.vr_tracker = types.SimpleNamespace(poses=[])
+        self.vr_tracker = types.SimpleNamespace(poses=[], touched=[])
         self.vr_tracker.trigger_pose = lambda a, d=2.8: self.vr_tracker.poses.append(a)
+        self.vr_tracker.set_touched = lambda active, now=None: self.vr_tracker.touched.append(active)
     def apply_cutesy_smug_face(self, **face):
         self.faces.append(face)
     def restore_face(self):
@@ -100,12 +101,25 @@ async def reactor_checks():
     assert luna.osc.faces[-1]["blush"] == 1.0 and luna.osc.vr_tracker.poses == ["blush"]
     assert len(luna.prompts) == 1 and "leafygreeens is patting your head" in luna.prompts[0][0]
     assert luna.prompts[0][1] <= 6.0
+    assert luna.osc.vr_tracker.touched == [True], "her body knows the hand is still on her head"
     r._on_param("Headpat", False, None)
+    assert luna.osc.vr_tracker.touched == [True, False], "and knows when it lets go"
     r._on_param("Headpat", True, None)
     assert len(luna.prompts) == 1, "20 s cooldown per touch type"
     assert len(luna.osc.faces) == 2, "but the face still reacts every time"
     await asyncio.sleep(0.12)
     assert luna.osc.restores == 1, "face goes back once after the last touch"
+    two = make_luna()                                      # two contacts at once: touched until both end
+    r2 = TouchReactor(two, face_hold_s=0.05, hold_escalate_s=10)
+    r2._on_param("Headpat", True, None)
+    r2._on_param("Boop", True, None)
+    r2._on_param("Headpat", False, None)
+    assert two.osc.vr_tracker.touched[-1] is True, "one hand left, the other is still there"
+    r2._on_param("Boop", False, None)
+    assert two.osc.vr_tracker.touched[-1] is False
+    wrong = make_luna(wrong=True)                          # the wrong account is logged in: hands off her body
+    TouchReactor(wrong, face_hold_s=0.05, hold_escalate_s=10)._on_param("Headpat", True, None)
+    assert wrong.osc.vr_tracker.touched == []
     assert luna.notes == [("leafygreeens", "gave Luna headpats")], luna.notes
     print("headpat reaction + cooldown + memory OK")
 

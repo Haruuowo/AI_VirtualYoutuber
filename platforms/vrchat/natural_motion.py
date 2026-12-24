@@ -129,6 +129,9 @@ MAX_GLANCE_DEG = 14.0      # a glance away never turns her head (her camera) fur
 RESUME_QUIET_S = 2.5       # after talking, walking or a gesture she first just stands for this long
 FIDGETS = ("touch_cheek", "fix_hair", "look_at_hand", "stretch", "neck_roll")
 REST_POSES = ("sides", "hand_on_hip", "hands_front", "hands_behind")
+HEAD_TURN_FIDGETS = ("look_at_hand", "stretch")   # these turn her head (her camera), like a glance does
+TOUCH_MAX_S = 30.0         # a touch with no "let go" message is taken to have ended after this long
+AWAY_TAIL_S = 0.8          # after a glance the gaze loop waits this long before trusting what it sees
 _REST_WEIGHTS = {"sides": 0.40, "hand_on_hip": 0.25, "hands_front": 0.20, "hands_behind": 0.15}
 _SHIFT_GAP, _REST_GAP, _GLANCE_GAP, _FIDGET_GAP = (5.0, 14.0), (20.0, 50.0), (6.0, 14.0), (25.0, 70.0)
 _GLANCE_HOLD, _FIDGET_HOLD = (0.45, 1.3), (1.8, 3.2)
@@ -152,9 +155,13 @@ def _envelope(p: float) -> float:
 class IdleLife:
     """What she does when nothing is asked of her. `update` returns 18 deltas to add to the idle pose.
 
-    Weight shifts and resting arm poses persist; glances and fidgets are short. Nothing runs unless the
-    caller says she is calm, and after any busy stretch (or a stalled clock) she stands still for
-    RESUME_QUIET_S before the next glance or fidget, so events never queue up and burst out."""
+    Weight shifts and resting arm poses persist; glances and fidgets are short. Nothing new starts unless
+    the caller says she is calm, and after any busy stretch (or a stalled clock) she stands still for
+    RESUME_QUIET_S before the next glance or fidget, so events never queue up and burst out.
+
+    Her posture outlives calm: while she listens or thinks she keeps her weight where it is and her arms
+    where they rest (`lean` and `arms`); while she talks her arms are busy but the lean stays. A gesture
+    or a walk owns her whole body: all zeros."""
 
     def __init__(self, rng: random.Random):
         self._rng = rng
@@ -173,7 +180,15 @@ class IdleLife:
     def glancing(self) -> bool:
         return self._glance is not None
 
-    def update(self, t: float, calm: bool) -> list[float]:
+    @property
+    def looking_away(self) -> bool:
+        """Her head is turned off the person on purpose: the gaze loop must not correct for it."""
+        return self._glance is not None or self.fidget in HEAD_TURN_FIDGETS
+
+    def update(self, t: float, calm: bool, lean: bool | None = None, arms: bool | None = None) -> list[float]:
+        """calm: nothing else is going on. lean: she is standing in place. arms: her hands are free.
+        `lean` and `arms` default to `calm` and are always true when she is calm."""
+        lean, arms = calm or bool(lean), calm or bool(arms)
         rnd = self._rng.uniform
         if self._last_t is None:                    # her first moments: nothing yet
             self._next_shift, self._next_rest = t + rnd(*_SHIFT_GAP), t + rnd(*_REST_GAP)
@@ -182,11 +197,11 @@ class IdleLife:
         self._last_t = t
         if not calm:
             self._calm, self._glance, self.fidget = False, None, None
-            return [0.0] * N_CHANNELS
+            return self._posture(lean, arms)
         if not self._calm or stalled:               # back from a busy stretch: stand still first
             self._calm, self._glance, self.fidget = True, None, None
             floor = t + RESUME_QUIET_S
-            self._next_shift = max(self._next_shift, floor)
+            self._next_shift = max(self._next_shift, floor + rnd(0.0, 3.0))
             self._next_rest = max(self._next_rest, floor + rnd(0.0, 4.0))
             self._next_glance = max(self._next_glance, floor + rnd(0.0, 3.0))
             self._next_fidget = max(self._next_fidget, floor + rnd(4.0, 12.0))
@@ -221,17 +236,24 @@ class IdleLife:
             self._glance = (yaw, rnd(-4.0, 5.0), t + hold)
             self._next_glance = t + hold + rnd(*_GLANCE_GAP)
 
-        d = [0.0] * N_CHANNELS
-        x, z = self._shift                          # weight on one leg: head and hands drift that way
-        d[_HX], d[_HZ], d[_HROLL] = x, z, x * 55.0
-        d[_L] += x * 0.6
-        d[_R] += x * 0.6
-        self._add_rest_pose(d)
+        d = self._posture(True, True)
         if self._glance:
             d[_HYAW] += self._glance[0]
             d[_HPITCH] += self._glance[1]
         if self.fidget:
             self._add_fidget(d, (t - self._fidget_t0) / self._fidget_len)
+        return d
+
+    def _posture(self, lean: bool, arms: bool) -> list[float]:
+        """The part that persists: her weight on one leg, and where her arms rest."""
+        d = [0.0] * N_CHANNELS
+        if lean:
+            x, z = self._shift                      # head and hands drift toward the leg she stands on
+            d[_HX], d[_HZ], d[_HROLL] = x, z, x * 55.0
+            d[_L] += x * 0.6
+            d[_R] += x * 0.6
+        if arms:
+            self._add_rest_pose(d)
         return d
 
     def _add_rest_pose(self, d: list[float]) -> None:

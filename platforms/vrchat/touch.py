@@ -88,6 +88,9 @@ class TouchReactor:
             self.on_start(name)
         else:
             self._active_since.pop(name, None)
+        if getattr(self.luna, "use_vr", False) and not self.luna.world.wrong_account():
+            # Her pose code holds back idle glances and fidgets for as long as any contact lasts
+            self.luna.osc.vr_tracker.set_touched(any(self._active.values()))
 
     # ── reactions ──────────────────────────────────────────────────────────
 
