@@ -130,6 +130,11 @@ class VirtualVRPoseController:
         # Natural movement (natural_motion.py); False = the old one-speed poses. Off: VRCHAT_NATURAL_MOTION=false
         self.natural = natural_motion.enabled() if natural is None else bool(natural)
         self._rng = rng or random.Random()
+        self._springs = natural_motion.SpringBank()
+        self._variation = natural_motion.NEUTRAL          # redrawn by every trigger_pose
+        self._gesture_key: tuple[str, float] = ("idle", 0.0)   # which gesture the wind-up below belongs to
+        self._windup_start: list[float] | None = None     # her pose when that gesture began
+        self._windup_t0 = 0.0
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.speaking = False
         self.paused = False  # set by the wrong-account guard
@@ -335,6 +340,8 @@ class VirtualVRPoseController:
         self.current_action = action
         self.action_started = time.monotonic()
         self.action_until = self.action_started + max(0.5, duration)
+        if self.natural:
+            self._variation = natural_motion.draw_variation(self._rng)   # no two performances alike
 
     def _compute_poses(self, t: float) -> list[float]:
         # Base standing eye height = 1.68m (matches VRChat PlayerHeight=1.675m so legs stand 100% straight!)
@@ -361,6 +368,7 @@ class VirtualVRPoseController:
 
         act = self.current_action if t < self.action_until else "idle"
         dt = t - self.action_started
+        rest_l, rest_r = (l_x, l_y, l_z), (r_x, r_y, r_z)   # where her hands hang, before any gesture
 
         # ── Active 6-DOF VR Body & Arm Gestures ────────────────────────────
         if act == "stare_smug":
@@ -546,6 +554,15 @@ class VirtualVRPoseController:
             r_x, r_y, r_z = 0.14, 1.70, -0.20
             r_pitch, r_yaw = 70.0, scan * 0.5
 
+        # ── Natural movement: this performance's size and hand offsets (never for reaches or crouches) ──
+        if (self.natural and act != "idle"
+                and act not in natural_motion.REACH_ACTIONS and act not in natural_motion.HEIGHT_ACTIONS):
+            var = self._variation
+            l_x, l_y, l_z = (rest + (cur - rest) * var.size + off
+                             for rest, cur, off in zip(rest_l, (l_x, l_y, l_z), var.l_offset))
+            r_x, r_y, r_z = (rest + (cur - rest) * var.size + off
+                             for rest, cur, off in zip(rest_r, (r_x, r_y, r_z), var.r_offset))
+
         # ── Walking: arms swing against the legs, head bobs, body leans into speed and turns ──
         dtw = 0.0 if self._walk_last_t is None else max(0.0, min(0.1, t - self._walk_last_t))
         self._walk_last_t = t
@@ -563,7 +580,10 @@ class VirtualVRPoseController:
             ph = self._stride_phase
             direction = 1.0 if self._fwd_smooth >= 0.0 else -1.0
             # 0.20 here ends up ~18 cm of total swing at a brisk walk once the arm smoothing has rounded it off
-            swing = math.cos(ph) * 0.20 * amp * direction   # left hand back while the left foot is forward
+            # The springs round the swing off less than the old smoothing did, so it starts smaller
+            # there and ends up the same ~18 cm.
+            swing_size = 0.118 if self.natural else 0.20
+            swing = math.cos(ph) * swing_size * amp * direction   # left hand back while the left foot is forward
             h_y += (abs(math.sin(ph)) - 0.5) * 0.065 * amp  # two bobs per stride (~1.2 cm after smoothing)
             h_x += math.sin(ph) * 0.012 * amp
             lean = self._fwd_smooth * 2.5 + max(-4.0, min(4.0, accel * 3.0))  # into speed-ups, back when braking
@@ -624,6 +644,22 @@ class VirtualVRPoseController:
         ]
         if self._smooth_state is None or self._last_pose_t is None:
             self._smooth_state = list(target)
+            self._springs.reset()
+        elif self.natural:
+            # Springs instead of one-speed gliding: ease in, a little overshoot, settle. A new gesture
+            # starts with a short wind-up measured from where her hands are right now.
+            key = (act, self.action_started)
+            if key != self._gesture_key:
+                self._gesture_key = key
+                if act == "idle":
+                    self._windup_start = None
+                    self._springs.set_lead_hand(0)
+                else:
+                    self._windup_start, self._windup_t0 = list(self._smooth_state), t
+                    self._springs.set_lead_hand(self._variation.lead)
+            if self._windup_start is not None:
+                target = natural_motion.wind_up(self._windup_start, target, t - self._windup_t0)
+            self._springs.step(self._smooth_state, target, t - self._last_pose_t)
         else:
             dt_frame = max(0.001, min(0.10, t - self._last_pose_t))
             # Natural relaxed biomechanical speeds: smooth neck glide, weighted arm arcs, gentle torso sway
