@@ -7,7 +7,9 @@ the result can be compared with her procedural movement (natural_motion.py):
 
   - while she does an action that has a clip ("wave" -> waving.json), that clip drives her head and hands
   - while she is calm, the idle clip (happy_idle.json) does
-  - a clip fades in and out over BLEND_S seconds and is scaled to her eye height
+  - every change (into a clip, from one clip to another, the same wave asked for again, back to her own
+    pose) is one cross-fade of BLEND_S seconds that starts from wherever her head and hands are
+  - a clip is scaled to her eye height
   - a clip may only turn her head MAX_HEAD_DEG away from where she is already looking: her gaze stays hers
 
 Clips are JSON files in data/motion_clips/, exported by the Unity project D:\Unity\Projects\LunaMotionTrial
@@ -33,7 +35,7 @@ from pathlib import Path
 from platforms.vrchat.flags import env_flag
 
 CLIP_DIR = Path(__file__).resolve().parents[2] / "data" / "motion_clips"
-BLEND_S = 0.35            # seconds to fade a clip in or out
+BLEND_S = 0.45            # seconds to cross-fade into a clip, between clips, or back out
 MAX_HEAD_DEG = 20.0       # the clip may turn her head at most this far from where she is already looking
 DEFAULT_ACTIONS = {"wave": "waving"}    # [action:x] -> clip key
 DEFAULT_IDLE = "happy_idle"
@@ -277,91 +279,133 @@ def load_clips(folder=None) -> dict[str, Clip]:
 
 
 # ── Playback ─────────────────────────────────────────────────────────────────────────────────────
+_HANDS = ((_LEFT, L_WRIST, L_FINGER, L_PALM, 1.0), (_RIGHT, R_WRIST, R_FINGER, R_PALM, -1.0))
+
+
+def _smooth(u: float) -> float:
+    return u * u * (3.0 - 2.0 * u)
+
+
+def _clip_pose(clip: Clip, frame, clip_t: float, eye_height: float) -> list[float]:
+    """Where the clip puts her head and hands at clip_t, as 21 stream floats. `frame` is the procedural
+    frame: the clip's head turn is added on top of its gaze, and a hand the clip gives no direction keeps
+    its rotation."""
+    c = clip.sample(clip_t)
+    s = eye_height / clip.eye_height if math.isfinite(eye_height) and eye_height > 0.0 else 1.0
+    pose = [0.0] * STREAM_FLOATS
+
+    # Head: the clip's turn is added on top of where she is already looking, and kept small.
+    pose[_HEAD:_HEAD + 3] = [c[EYE + i] * s for i in range(3)]
+    q_in = _q_unit(frame[_HEAD + 3:_HEAD + 7])
+    q_clip = _limit_angle(_look_quat(c[HEAD_FWD:HEAD_FWD + 3], c[HEAD_UP:HEAD_UP + 3]), MAX_HEAD_DEG)
+    pose[_HEAD + 3:_HEAD + 7] = _q_unit(quat_mul(q_in, q_clip))
+
+    # Hands: wrist path from the clip; rotation from finger direction + palm normal (palms face inward).
+    tilt = _rot_x(hand_pitch_offset_deg())
+    for base, wrist, finger, palm, palm_x in _HANDS:
+        pose[base:base + 3] = [c[wrist + i] * s for i in range(3)]
+        q_hand = _hand_quat(c[finger:finger + 3], c[palm:palm + 3], palm_x)
+        pose[base + 3:base + 7] = (_q_unit(frame[base + 3:base + 7]) if q_hand is None
+                                   else _q_unit(quat_mul(q_hand, tilt)))
+    return pose
+
+
+def _blend(a, b, k: float) -> list[float]:
+    """From stream frame a to b: positions in a straight line, rotations the short way round."""
+    out = [x + (y - x) * k for x, y in zip(a, b)]
+    for q in (_HEAD + 3, _LEFT + 3, _RIGHT + 3):
+        out[q:q + 4] = _slerp(_q_unit(a[q:q + 4]), _q_unit(b[q:q + 4]), k)
+    return out
+
+
 class ClipPlayer:
-    """Blends the wanted clip over the procedural pose. One instance per pose controller; it keeps which
-    clip is in, how far it has faded, and when that clip started."""
+    """Cross-fades her head and hands to the wanted clip, or back to the procedural pose. One instance
+    per pose controller. Each frame has a target (the wanted clip's pose, or the incoming frame when
+    nothing is wanted); whenever what is wanted changes, the frame she was last given is kept and she
+    eases from it to the target over BLEND_S, so nothing ever jumps and nothing passes through a third
+    pose on the way."""
 
     def __init__(self, clips: dict[str, Clip], idle: str = DEFAULT_IDLE, actions: dict[str, str] | None = None):
         self._clips = dict(clips or {})
         self._idle = idle
         self._actions = dict(DEFAULT_ACTIONS if actions is None else actions)
-        self._current: str | None = None    # the clip that is faded in (or fading)
-        self._origin = 0.0                  # stream time at which the current clip's time is 0
-        self._w = 0.0                       # raw fade 0..1, before easing
+        self._want: str | None = None       # the clip she is heading to or sitting on
+        self._request = (None, None)        # (clip, start of its action): a change of either is a new cross-fade
+        self._origin = 0.0                  # stream time at which the wanted clip's time is 0
+        self._from: list[float] | None = None   # the frame she was in when this cross-fade began
+        self._u = 1.0                       # cross-fade progress 0..1, before easing; 1 = arrived
+        self._w0 = 0.0                      # `weight` when this cross-fade began
+        self._leaving: str | None = None    # the clip she is easing out of, on the way to her own pose
+        self._last_out: list[float] | None = None
         self._last_t: float | None = None
 
     @property
     def weight(self) -> float:
-        """How much of the clip is in the pose right now, 0..1 (eased)."""
-        w = self._w
-        return w * w * (3.0 - 2.0 * w)
+        """How much clip is in the pose: 1 on a clip (and between two clips), 0 when the output is the
+        incoming frame, the eased progress in between."""
+        end = 1.0 if self._want is not None else 0.0
+        if self._u >= 1.0:
+            return end
+        return self._w0 + (end - self._w0) * _smooth(self._u)
 
     @property
     def playing(self) -> str | None:
-        """Key of the clip currently blended in; None while the pose is fully procedural."""
-        return self._current if self._w > 0.0 else None
+        """Key of the clip she is heading to or on (while easing back out: the one she is leaving);
+        None once the output is exactly the incoming frame."""
+        if self._want is not None:
+            return self._want
+        return self._leaving if self._u < 1.0 else None
 
     def _wanted(self, t: float, action, action_started: float, action_until: float, calm: bool):
-        """(clip key, stream time of its time 0); the second is None for 'counted from its fade-in'."""
+        """(clip key, start of its action). The second is None when the clip's time counts from the
+        moment it is asked for (the idle clip, or an action with no usable start time)."""
         if isinstance(action, str) and t < action_until:
             key = self._actions.get(action)
             if key in self._clips:
-                return key, action_started
+                return key, (action_started if math.isfinite(action_started) else None)
         if calm and self._idle in self._clips:
             return self._idle, None
         return None, None
 
-    def _advance(self, wanted: str | None, origin: float | None, t: float) -> None:
-        dt = 0.0 if self._last_t is None else min(0.1, max(0.0, t - self._last_t))
-        self._last_t = t
-        step = dt / BLEND_S if BLEND_S > 0.0 else 1.0
-        if wanted is not None and wanted == self._current:
-            self._w = min(1.0, self._w + step)
-            if origin is not None:
-                self._origin = origin       # an action clip keeps time with its action
-        else:
-            self._w = max(0.0, self._w - step)
-            if self._w <= 0.0:              # fully out: the next clip (or none) can come in
-                self._current = wanted
-                self._origin = t if origin is None else origin
-
     def apply(self, floats: list[float], t: float, *, action: str, action_started: float,
               action_until: float, calm: bool, eye_height: float) -> list[float]:
-        """The 21-float frame with the wanted clip blended in. Returns a new list; equal to the input
+        """The 21-float frame with the wanted clip cross-faded in. Returns a new list; equal to the input
         while no clip is in. Never raises on a loaded clip."""
         out = list(floats)
+        if len(out) < STREAM_FLOATS:
+            return out
         if not math.isfinite(t):            # a broken clock: stand still in time
             t = self._last_t if self._last_t is not None else 0.0
-        wanted, origin = self._wanted(t, action, action_started, action_until, calm)
-        self._advance(wanted, origin, t)
-        k = self.weight
-        clip = self._clips.get(self._current) if self._current is not None else None
-        if k <= 0.0 or clip is None or len(out) < STREAM_FLOATS:
-            return out
+        dt = 0.0 if self._last_t is None else min(0.1, max(0.0, t - self._last_t))
+        self._last_t = t
 
-        c = clip.sample(t - self._origin)
-        s = eye_height / clip.eye_height if math.isfinite(eye_height) and eye_height > 0.0 else 1.0
+        request = self._wanted(t, action, action_started, action_until, calm)
+        if request != self._request:        # another clip, none, or the same action asked for again
+            self._w0 = self.weight
+            if self._want is not None:
+                self._leaving = self._want
+            self._request, self._want = request, request[0]
+            self._origin = t if request[1] is None else request[1]
+            self._from = self._last_out if self._last_out is not None else out[:STREAM_FLOATS]
+            self._u = 0.0
+        if self._u < 1.0:
+            self._u = min(1.0, self._u + dt / BLEND_S) if BLEND_S > 0.0 else 1.0
+            if _smooth(self._u) >= 1.0:     # close enough that the blend would round to the target
+                self._u = 1.0
+        if self._u >= 1.0:
+            self._from = None
 
-        def move(base: int, src: int) -> None:
-            for i in range(3):
-                out[base + i] += (c[src + i] * s - out[base + i]) * k
-
-        # Head: the clip's turn is added on top of where she is already looking, and kept small.
-        move(_HEAD, EYE)
-        q_in = _q_unit(out[_HEAD + 3:_HEAD + 7])
-        q_clip = _limit_angle(_look_quat(c[HEAD_FWD:HEAD_FWD + 3], c[HEAD_UP:HEAD_UP + 3]), MAX_HEAD_DEG)
-        out[_HEAD + 3:_HEAD + 7] = _slerp(q_in, _q_unit(quat_mul(q_in, q_clip)), k)
-
-        # Hands: wrist path from the clip; rotation from finger direction + palm normal (palms face inward).
-        tilt = _rot_x(hand_pitch_offset_deg())
-        for base, wrist, finger, palm, palm_x in ((_LEFT, L_WRIST, L_FINGER, L_PALM, 1.0),
-                                                  (_RIGHT, R_WRIST, R_FINGER, R_PALM, -1.0)):
-            move(base, wrist)
-            q_in = _q_unit(out[base + 3:base + 7])
-            q_hand = _hand_quat(c[finger:finger + 3], c[palm:palm + 3], palm_x)
-            target = q_in if q_hand is None else _q_unit(quat_mul(q_hand, tilt))
-            out[base + 3:base + 7] = _slerp(q_in, target, k)
-
-        if not all(math.isfinite(v) for v in out[:STREAM_FLOATS]):
-            return list(floats)             # never hand a broken number to the driver
+        clip = self._clips.get(self._want) if self._want is not None else None
+        if clip is not None:
+            target = _clip_pose(clip, out, t - self._origin, eye_height)
+        else:
+            target = out[:STREAM_FLOATS]
+        if self._from is not None:
+            k = _smooth(self._u)
+            target = _blend(self._from, target, k) if k > 0.0 else list(self._from)
+        if all(math.isfinite(v) for v in target):
+            out[:STREAM_FLOATS] = target
+            self._last_out = target
+        else:
+            self._last_out = None           # never hand a broken number to the driver, or blend from one
         return out

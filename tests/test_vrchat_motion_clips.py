@@ -1,4 +1,4 @@
-"""Motion-capture clips (platforms/vrchat/motion_clips.py): loading, Unity -> stream conversion, blending. No VRChat."""
+"""Motion-capture clips (platforms/vrchat/motion_clips.py): loading, Unity -> stream conversion, cross-fades. No VRChat."""
 import contextlib
 import io
 import json
@@ -76,6 +76,11 @@ def same_rot(a, b, tol=1e-6):
 
 def qlen(q):
     return math.sqrt(sum(v * v for v in q))
+
+
+def turn_deg(a, b):
+    """The angle between two rotations."""
+    return 2 * math.degrees(math.acos(min(1.0, abs(sum(x * y for x, y in zip(a, b))))))
 
 
 def finite(out, n=21):
@@ -216,7 +221,7 @@ print("pass-through OK")
 
 # ── 6. Fade in: the weight eases 0 -> 1 in about BLEND_S and nothing jumps on the way ───────────
 p = mc.ClipPlayer(clips)
-weights, prev, biggest = [], list(base), 0.0
+weights, prev, biggest, twist = [], list(base), 0.0, 0.0
 for k in range(60):
     out = step(p, base, T0 + k / HZ, calm=True)
     weights.append(p.weight)
@@ -225,12 +230,15 @@ for k in range(60):
         biggest = max(biggest, abs(out[i] - prev[i]))
     for q in (HEAD_Q, L_Q, R_Q):
         assert abs(qlen(out[q]) - 1.0) < 1e-6, (k, q)
+        twist = max(twist, turn_deg(out[q], prev[q]))
     prev = out
+assert turn_deg(out[L_Q], base[L_Q]) > 15.0 and twist < 3.0, f"hands turn gradually too ({twist:.1f} deg in a frame)"
 assert weights[0] == 0.0 and weights[-1] == 1.0
 assert all(b >= a for a, b in zip(weights, weights[1:])), "the weight only rises"
 full_at = weights.index(1.0) / HZ
 assert mc.BLEND_S - 1e-9 <= full_at <= mc.BLEND_S + 3 / HZ, full_at
-raw = (5 / HZ) / mc.BLEND_S     # frame 0 only picks the clip; frames 1..5 fade
+assert step(mc.ClipPlayer(clips), base, T0, calm=True) == base, "the very first frame is still her own"
+raw = (5 / HZ) / mc.BLEND_S     # frame 0 only picks the clip (no time has passed); frames 1..5 fade
 assert abs(weights[5] - raw * raw * (3 - 2 * raw)) < 1e-6, "eased (smoothstep), not a straight ramp"
 assert biggest < 0.03, biggest
 assert abs(out[L_Y] - base[L_Y]) > 0.15, "and the clip really did move her hand"
@@ -264,9 +272,6 @@ phase = ((now - started) % 0.5) / 0.5      # 1.2 s into a 0.5 s clip: it has loo
 assert abs(out[R_Y] - (1.2 + 0.4 * phase)) < 1e-6, (out[R_Y], phase)
 out, now = run(p, base, now + 1 / HZ, 1.5, action="wave", started=started, until=until, calm=False, eye=1.6)
 assert p.playing == "waving" and p.weight == 1.0, "a 0.5 s clip lasts the whole 3 s action"
-again = now + 0.13      # she is told to wave again mid-wave: the clip's time follows the new action
-out = step(p, base, now + 0.2, action="wave", started=again, until=until, calm=False, eye=1.6)
-assert abs(out[R_Y] - (1.2 + 0.4 * (0.2 - 0.13) / 0.5)) < 1e-6, out[R_Y]
 # after action_until the wave is over, even if the action name is still set
 out, now = run(p, base, until + 1 / HZ, mc.BLEND_S + 2 / HZ, action="wave", started=started, until=until, calm=False)
 assert out == base and p.playing is None and p.weight == 0.0
@@ -276,7 +281,7 @@ assert out == base and p.playing is None
 p = mc.ClipPlayer({"happy_idle": clips["happy_idle"]})
 out, now = run(p, base, T0, 0.5, action="wave", started=T0, until=T0 + 9, calm=False)
 assert out == base and p.playing is None
-# idle is in; a wave starts: idle fades out, then the wave fades in, and idle never comes back meanwhile
+# idle is in; a wave starts while she is still calm: the wave is what plays, at once, and stays a clip
 p = mc.ClipPlayer(clips)
 out, now = run(p, base, T0, 1.0, calm=True)
 assert p.playing == "happy_idle" and p.weight == 1.0
@@ -285,11 +290,8 @@ for k in range(1, 61):
     step(p, base, now + k / HZ, action="wave", started=now, until=now + 5, calm=True)
     names.append(p.playing)
     ws.append(p.weight)
-assert names[-1] == "waving" and ws[-1] == 1.0
-gap = names.index(None)
-assert 0.0 in ws and all(n == "happy_idle" for n in names[:gap]), "it dips through her own pose in between"
-assert all(n in (None, "waving") for n in names[gap:]), names
-assert all(b <= a for a, b in zip(ws[:gap + 1], ws[1:gap + 1])), "idle only fades OUT while a wave is wanted"
+assert set(names) == {"waving"}, "the wave beats the idle clip from its first frame"
+assert set(ws) == {1.0}, "clip to clip never goes through her own pose"
 # the wave ends while she is calm: back to the idle clip
 now += 1.0
 out, now = run(p, base, now + 5.0, 1.5, action="wave", started=now, until=now + 5, calm=True)
@@ -304,6 +306,75 @@ assert p.playing is None, "wave is not in this map, and this idle clip does not 
 run(p, base, T0 + 2, 1.0, action="cheer", started=T0, until=T0 + 9, calm=False)
 assert p.playing == "happy_idle"
 print("actions OK")
+
+# ── 8b. Cross-fade: from wherever she is straight to the new target, never via her own pose ─────
+cross = ROOT / "cross"
+cross.mkdir()
+write(cross, "happy_idle", [frame(lw=(-0.25, 0.80, 0.1), rw=(0.25, 0.80, 0.1))] * 3)           # hands low: y 0.75 on her
+write(cross, "waving", [frame(lw=(-0.25, 0.80, 0.1), rw=(0.30, 1.56, 0.30))] * 3)              # hand up: y 1.4625 on her
+# a wave that really moves and loops cleanly: the hand swings out and back once a second
+write(cross, "swing", [frame(rw=(0.25, 1.56, 0.30)), frame(rw=(0.45, 1.56, 0.30)), frame(rw=(0.25, 1.56, 0.30))], fps=2.0)
+cc = mc.load_clips(cross)
+LOW, HIGH = 0.80 * 1.5 / 1.6, 1.56 * 1.5 / 1.6
+far = pose()
+far[R_Y], far[L_Y] = 0.2, 0.2           # her procedural hands are somewhere else entirely
+p = mc.ClipPlayer(cc)
+out, now = run(p, far, T0, 1.0, calm=True)
+assert p.weight == 1.0 and abs(out[R_Y] - LOW) < 1e-9
+ys, prev, jump = [out[R_Y]], out, 0.0
+for k in range(1, 41):
+    out = step(p, far, now + k / HZ, action="wave", started=now + 1 / HZ, until=now + 9, calm=True)
+    assert p.playing == "waving" and p.weight == 1.0, k
+    ys.append(out[R_Y])
+    jump = max(jump, max(abs(out[i] - prev[i]) for i in POS))
+    for q in (HEAD_Q, L_Q, R_Q):
+        assert abs(qlen(out[q]) - 1.0) < 1e-6, (k, q)
+    prev = out
+assert all(LOW - 1e-9 <= y <= HIGH + 1e-9 for y in ys), "it never heads for the procedural hand at 0.2"
+assert all(b >= a for a, b in zip(ys, ys[1:])), "idle hand -> wave hand rises all the way"
+assert abs(ys[-1] - HIGH) < 1e-9 and abs(out[L_Y] - LOW) < 1e-9
+arrived = next(k for k, y in enumerate(ys) if abs(y - HIGH) < 1e-9)
+assert mc.BLEND_S * HZ - 1 <= arrived <= mc.BLEND_S * HZ + 1, f"one fade, not two: {arrived} frames"
+peak = max(b - a for a, b in zip(ys, ys[1:])) * HZ
+assert 1.5 < peak < 2.6, f"peak hand speed {peak:.2f} m/s over {HIGH - LOW:.2f} m"
+assert jump < 0.045, jump
+# ...and back down to the idle clip the same way when the wave is over
+ys = [step(p, far, now + 10 + k / HZ, calm=True)[R_Y] for k in range(41)]
+assert p.playing == "happy_idle" and p.weight == 1.0
+assert all(LOW - 1e-9 <= y <= HIGH + 1e-9 for y in ys) and all(b <= a for a, b in zip(ys, ys[1:]))
+assert abs(ys[-1] - LOW) < 1e-9
+# asked to wave again mid-wave: the clip restarts with the new action, and her hand eases there
+R_X = 14
+p = mc.ClipPlayer(cc, actions={"wave": "swing"})
+first = T0
+out, now = run(p, far, T0, 1.5, action="wave", started=first, until=T0 + 60, eye=1.6)
+assert p.weight == 1.0 and abs(out[R_X] - 0.45) < 1e-9, "1.5 s in: the hand is at the far end of its swing"
+again, prev, jump = now + 1 / HZ, out, 0.0
+for k in range(1, 61):
+    out = step(p, far, now + k / HZ, action="wave", started=again, until=T0 + 60, eye=1.6)
+    assert p.playing == "swing" and p.weight == 1.0, k
+    jump = max(jump, max(abs(out[i] - prev[i]) for i in POS))
+    prev = out
+assert jump < 0.03, f"a wave asked for again must not jump: {jump:.3f} m in one frame"
+clip_t = (now + 60 / HZ - again) % 1.0
+assert abs(out[R_X] - (0.25 + 0.2 * (1 - abs(2 * clip_t - 1)))) < 1e-9, "and it now keeps time with the NEW wave"
+# a change in the middle of a cross-fade starts from where she has got to, not from either end
+p = mc.ClipPlayer(cc)
+out, now = run(p, far, T0, 1.0, calm=True)
+for k in range(1, 13):
+    mid = step(p, far, now + k / HZ, action="wave", started=now, until=now + 9, calm=True)
+assert LOW + 0.1 < mid[R_Y] < HIGH - 0.1
+now += 12 / HZ
+ys, ws = [mid[R_Y]], [p.weight]
+for k in range(1, 41):
+    out = step(p, far, now + k / HZ, calm=False)        # nothing wanted any more: down to her own hand at 0.2
+    ys.append(out[R_Y])
+    ws.append(p.weight)
+    assert (p.playing == "waving") == (p.weight > 0.0), "the clip she is leaving, until she has left"
+assert abs(ys[1] - ys[0]) < 0.03 and all(b <= a for a, b in zip(ys, ys[1:])), ys[:3]
+assert ws[0] == 1.0 and all(b <= a for a, b in zip(ws, ws[1:])) and ws[-1] == 0.0
+assert out == far and p.playing is None
+print("cross-fade OK")
 
 # ── 9. Hand rotation: fingers = controller forward (-z), palms face inward at identity ──────────
 hands = ROOT / "hands"
@@ -408,10 +479,10 @@ for k in range(1, 240):
 assert p.playing == "waving"
 now += 4.0
 assert p.weight == 1.0
-assert finite(step(p, base, now - 5.0, calm=True)) and p.weight == 1.0, "the clock went backwards: nothing fades"
-assert finite(step(p, base, now + 1e9, calm=True)), "a huge jump"
-raw = 1.0 - 0.1 / mc.BLEND_S
-assert p.playing == "waving" and abs(p.weight - raw * raw * (3 - 2 * raw)) < 1e-9, "a stalled loop fades, it does not snap"
+assert finite(step(p, base, now - 5.0)) and p.weight == 1.0, "the clock went backwards: nothing fades"
+assert finite(step(p, base, now + 1e9)), "a huge jump"
+raw = 0.1 / mc.BLEND_S
+assert p.playing == "waving" and abs(p.weight - (1 - raw * raw * (3 - 2 * raw))) < 1e-9, "a stalled loop fades, it does not snap"
 for k in range(1, 61):
     out = step(p, base, now + 1e9 + k / HZ, action="moonwalk", started=now, until=now + 2e9, calm=True)
     assert finite(out)
@@ -422,9 +493,10 @@ for kw in ({"action": None}, {"action": 7}, {"eye": 0.0}, {"eye": float("nan")},
     late += 1 / HZ
     assert finite(step(p, base, late, **{"calm": True, **kw})), kw
     assert p.playing == "happy_idle", kw
-for when in (float("nan"), float("inf"), float("-inf")):     # an action with no usable start time still plays
+for when in ("nan", "inf", "-inf"):     # an action with no usable start time still plays (a fresh NaN each frame)
     q = mc.ClipPlayer(oc)
-    out, _ = run(q, base, T0, 1.0, action="wave", started=when, until=float("inf"))
+    for k in range(61):
+        out = step(q, base, T0 + k / HZ, action="wave", started=float(when), until=float("inf"))
     assert finite(out) and q.playing == "waving" and q.weight == 1.0, when
 for bad_t in (float("nan"), float("inf"), float("-inf")):
     assert finite(step(p, base, bad_t, calm=True)), bad_t
@@ -433,6 +505,21 @@ out, _ = run(p, base, late + 2 / HZ, 0.5, calm=False)
 assert out == base and p.playing is None, "the fade still runs afterwards"
 out, late = run(p, base, late + 1.0, 0.5, calm=True)
 assert p.playing == "happy_idle" and p.weight == 1.0
+# a clip asked for on a frame with a broken clock still runs (its time counts from the last good frame)
+q = mc.ClipPlayer(clips)
+step(q, base, T0)
+step(q, base, float("nan"), calm=True, eye=1.6)
+out, at = run(q, base, T0 + 1 / HZ, 0.75, calm=True, eye=1.6)
+assert q.weight == 1.0 and abs(out[L_Y] - (1.3 + 0.2 * ((at - T0) % 1.0))) < 1e-6, out[L_Y]
+# one broken frame from the pose code is not something to cross-fade from
+q = mc.ClipPlayer(clips)
+step(q, base, T0)
+hole = list(base)
+hole[R_Y] = float("nan")
+assert step(q, hole, T0 + 1 / HZ)[:R_Y] == base[:R_Y]
+for k in range(2, 40):
+    assert finite(step(q, base, T0 + k / HZ, calm=True)), k
+assert q.weight == 1.0
 # the 4 locomotion floats (or anything else after the 21) pass through; a short frame is left alone
 long_frame = base + [0.1, 0.2, 0.3, 1.0]
 out = step(p, long_frame, late + 2 / HZ, calm=True)
