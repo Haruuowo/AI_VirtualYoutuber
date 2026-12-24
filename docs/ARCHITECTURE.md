@@ -78,6 +78,7 @@ Supporting modules:
 | `ear_gate.py`, `turn_taking.py`, `hearing.py` | Whose voice a heard line was, waiting until people stop talking, and hints for speech-to-text. |
 | `osc.py` | OSC out: walking/turning sticks with eased movement, chatbox, push-to-talk, avatar parameters (faces). |
 | `vr_tracker.py` | Procedural head + hand poses for every action: hug, wave, clap, dance, ... (no leg trackers) |
+| `natural_motion.py` | How she gets into those poses and what she does in between: springs with a wind-up and a small overshoot, a living idle (weight shifts, resting arm poses, glances, fidgets), hand strokes on stressed words, irregular listening nods. VR mode only. Off: `VRCHAT_NATURAL_MOTION=false`. |
 | `vision.py` | Window capture (Win32 `PrintWindow`), YOLOv8n detection, wall avoidance, cloud vision. |
 | `person_tracker.py` | Gives YOLO boxes IDs across frames so she stays locked on one person. |
 | `group_gaze.py` | On top of the tracker in a group: who gets her eyes (answering > addressed > heard), a minimum hold, listening glances, ignores far-away boxes (`VRCHAT_GROUP_GAZE`). |

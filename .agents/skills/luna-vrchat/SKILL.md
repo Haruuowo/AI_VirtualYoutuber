@@ -45,6 +45,7 @@ python -u platforms/vrchat/vrchat_luna.py --listen --vr
 
 ### 2. Natural 6-DOF Motion, Gaze & Facial Expressions
 - **`platforms/vrchat/vr_tracker.py`**: 60 Hz UDP pose stream (`127.0.0.1:27015`, 25 floats; started in VR mode only). Uses `_organic()` 3-frequency non-harmonic idle waves, 2D head gaze (`set_gaze_target(offset_x, offset_y)`), and per-frame exponential smoothing across all 18 head/hand channels so poses never snap in 1 frame.
+- **`platforms/vrchat/natural_motion.py`** (`VRCHAT_NATURAL_MOTION`, default on; `false` = the old motion exactly, pinned by a golden test): replaces that smoothing with per-channel springs (wind-up, overshoot, 3 m/s hand speed cap), and adds idle life, talking strokes planned from the speech loudness curve, and irregular nods. Do not regress: glances stay under 15 degrees; idle life never runs while she talks, listens, thinks, walks, turns or gestures; everything in it is pure (time and the random source are passed in), tested by `tests/test_vrchat_natural_motion.py`.
 - **`platforms/vrchat/vision.py`**: Local RTX 4060 CUDA YOLOv8-nano (`conf=0.12`, `imgsz=480`) + VRChat glowing nametag pill fallback returning `(found, offset_x, offset_y, height_ratio)` via `track_target_person_2d()`.
 - **`platforms/vrchat/osc.py`**: Sends **both** SteamVR Touch thumbsticks and OSC `/input/*` axes/buttons. `trigger_colibri_blink()` and `apply_cutesy_smug_face()` preserve `_last_eye_pitch` / `_last_eye_yaw` and avoid random facial parameter scrambling.
 
