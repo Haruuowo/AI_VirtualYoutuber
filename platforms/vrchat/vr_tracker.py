@@ -133,6 +133,9 @@ class VirtualVRPoseController:
         self._springs = natural_motion.SpringBank()
         self._idle = natural_motion.IdleLife(self._rng)   # weight shifts, rest poses, glances, fidgets
         self._nods = natural_motion.ListenNods(self._rng)
+        # Talking: where her hands land in the sentence being spoken. None = no loudness curve (old overlay).
+        self._beats: list[natural_motion.Beat] | None = None
+        self._talk_lead = 1                               # +1 right hand, -1 left, 0 both
         self._variation = natural_motion.NEUTRAL          # redrawn by every trigger_pose
         self._gesture_key: tuple[str, float] = ("idle", 0.0)   # which gesture the wind-up below belongs to
         self._windup_start: list[float] | None = None     # her pose when that gesture began
@@ -188,6 +191,7 @@ class VirtualVRPoseController:
         self.speaking = bool(speaking)
         if not self.speaking:
             self._speech_env = []
+            self._beats = None
         elif self._speech_env:
             self._speech_start_ts = time.monotonic()
 
@@ -205,7 +209,7 @@ class VirtualVRPoseController:
             step = max(1, int(round(samplerate / self._speech_fps)))
             n_frames = len(arr) // step
             if n_frames <= 0:
-                self._speech_env = []
+                self._speech_env, self._beats = [], None
                 return
             frames = arr[: n_frames * step].reshape(n_frames, step)
             rms = np.sqrt(np.mean(frames * frames, axis=1))
@@ -220,10 +224,14 @@ class VirtualVRPoseController:
                 alpha = 0.45 if v > prev else 0.22
                 prev = prev + alpha * (min(1.0, v) - prev)
                 smoothed.append(prev)
-            self._speech_env = smoothed
+            beats = natural_motion.plan_beats(smoothed, self._speech_fps) if self.natural else None
+            if self.natural:
+                self._talk_lead = natural_motion.pick_lead(self._rng)   # each sentence, maybe another hand
             self._speech_start_ts = time.monotonic()
+            self._speech_env = smoothed
+            self._beats = beats
         except Exception:
-            self._speech_env = []
+            self._speech_env, self._beats = [], None
 
     def _current_speech_energy(self, t: float) -> float:
         if not self._speech_env:
@@ -643,6 +651,24 @@ class VirtualVRPoseController:
             # Emotion scales how big/fast she gestures (excited = big & quick, sad/soft = small & slow)
             energy = min(1.25, self._current_speech_energy(t) * emo_gain)
             talk_t = t * 4.2 * emo_tempo
+        beats = self._beats
+        if self.speaking and act in ("idle", "cutesy_idle", "stare_smug") and self.natural and beats is not None:
+            # Natural movement: her hands rest in a talking position and one of them strokes on each
+            # stressed syllable (planned ahead from the loudness curve, so the hand is already moving
+            # when the syllable lands). In a pause they go back down. Loudness still moves her head, less.
+            t_rel = t - self._speech_start_ts
+            s = min(1.25, natural_motion.stroke(beats, t_rel + natural_motion.HAND_LAG_S) * emo_gain)
+            h_pitch += 0.5 * (-energy * 6.5 + math.sin(talk_t) * (1.5 + energy * 3.0)) - 5.0 * s
+            h_roll += 0.5 * math.cos(talk_t * 0.7) * (2.5 + energy * 5.5)
+            h_z -= energy * 0.0125
+            # (a stroke starts before its syllable is heard, so it may begin while she is still silent)
+            if s > 0.0 or natural_motion.voiced_recently(self._speech_env, t_rel, self._speech_fps):
+                ls = s if self._talk_lead <= 0 else s * 0.35
+                rs = s if self._talk_lead >= 0 else s * 0.35
+                l_x, l_y, l_z = l_x + 0.01 - 0.07 * ls, l_y + 0.03 + 0.16 * ls, l_z - 0.06 - 0.10 * ls
+                r_x, r_y, r_z = r_x - 0.01 + 0.07 * rs, r_y + 0.05 + 0.16 * rs, r_z - 0.06 - 0.10 * rs
+                l_pitch, r_pitch = 22.0 + 18.0 * ls, 24.0 + 22.0 * rs
+        elif self.speaking and act in ("idle", "cutesy_idle", "stare_smug"):
             h_pitch += -energy * 6.5 + math.sin(talk_t) * (1.5 + energy * 3.0)
             h_roll += math.cos(talk_t * 0.7) * (2.5 + energy * 5.5)
             h_z -= energy * 0.025

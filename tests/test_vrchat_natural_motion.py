@@ -334,4 +334,110 @@ vr._compute_poses(t)
 assert calm_seen[-1] is False, "no idle life during a hug"
 print("idle in her body OK")
 
+# ── 8. Talking: one hand stroke per stressed syllable, planned from the loudness curve ───────────
+fps = 60.0
+env = [0.05] * 240
+for centre in (30, 75, 150):                                # three stressed syllables
+    for i in range(-6, 7):
+        env[centre + i] = max(env[centre + i], 0.95 - abs(i) * 0.1)
+beats = nm.plan_beats(env, fps)
+assert [round(b.t * fps) for b in beats] == [30, 75, 150], beats
+assert all(0.9 < b.strength <= 1.0 for b in beats)
+assert nm.stroke(beats, 30 / fps) > 0.9 and nm.stroke(beats, 110 / fps) == 0.0
+assert 0.0 < nm.stroke(beats, (30 - 5) / fps) < nm.stroke(beats, 30 / fps), "her hand is already moving before the beat"
+assert nm.stroke(beats, (30 + 25) / fps) == 0.0 and nm.stroke([], 1.0) == 0.0
+held = [0.05] * 30 + [0.9] * 120                            # one long loud vowel: one stroke, at its start
+assert [round(b.t * fps) for b in nm.plan_beats(held, fps)] == [30]
+crowded = [0.05] * 240
+for centre in range(30, 200, 12):                           # even syllables 0.2 s apart, as in fast speech
+    for i in range(-4, 5):
+        crowded[centre + i] = max(crowded[centre + i], 0.95 - abs(i) * 0.2)
+times = [b.t for b in nm.plan_beats(crowded, fps)]
+assert 3 <= len(times) <= 4 and min(b - a for a, b in zip(times, times[1:])) >= nm.BEAT_MIN_GAP_S, times
+uneven = [0.05] * 240                                       # real speech: some syllables stand out
+for centre, peak in ((30, 0.70), (48, 0.95), (120, 0.95), (150, 0.62)):
+    for i in range(-4, 5):
+        uneven[centre + i] = max(uneven[centre + i], peak - abs(i) * 0.15)
+assert [round(b.t * fps) for b in nm.plan_beats(uneven, fps)] == [48, 120], "the stroke goes to the louder word"
+# a silent, flat or very short curve: no strokes, no error
+assert nm.plan_beats([], fps) == [] and nm.plan_beats([0.0] * 300, fps) == []
+assert nm.plan_beats([0.8] * 300, fps) == [] and nm.plan_beats([0.9] * 5, fps) == []
+assert nm.plan_beats([0.05, 0.9, 0.9, 0.9, 0.05, 0.05], fps) == [], "a 0.1 s blip is too short for a stroke"
+overlap = [nm.Beat(1.0, 1.0), nm.Beat(1.38, 1.0)]         # two strokes closer than they are ever planned
+levels = [nm.stroke(overlap, 0.8 + k / 600) for k in range(600)]
+assert max(abs(b - a) for a, b in zip(levels, levels[1:])) < 0.03, "one stroke runs into the next without a jump"
+leads = [nm.pick_lead(random.Random(i)) for i in range(400)]
+assert leads.count(1) > leads.count(0) > 0 and leads.count(1) > leads.count(-1) > 0, "mostly the right hand"
+assert nm.voiced_recently(env, 35 / fps, fps) and not nm.voiced_recently(env, 120 / fps, fps)
+assert not nm.voiced_recently([], 1.0, fps) and not nm.voiced_recently(env, 99.0, fps)
+print("stress beats OK")
+
+import numpy as np  # noqa: E402
+
+SR, STRESSED = 48000, (0.58, 1.33, 2.58)                    # middles of three loud syllables in 4 s of speech
+audio = (np.random.default_rng(0).standard_normal(SR * 4) * 0.003).astype(np.float32)
+for mid in STRESSED:
+    i, n = int((mid - 0.08) * SR), int(0.16 * SR)
+    audio[i:i + n] += (0.5 * np.sin(2 * np.pi * 220 * np.arange(n) / SR) * np.hanning(n)).astype(np.float32)
+
+
+def talk(emotion="neutral", sound=audio, seed=21, seconds=4.0, natural=True):
+    """She says one sentence. Returns the controller and rows of (time into the audio, left y, right y)."""
+    vr = VirtualVRPoseController(natural=natural, rng=random.Random(seed))
+    vr.eye_height = 1.57
+    for k in range(60):
+        vr._compute_poses(T0 + k / 60.0)
+    begin = T0 + 1.0
+    vr.set_emotion(emotion)
+    vr.set_speaking(True)
+    if sound is not None:
+        vr.set_speech_envelope(sound, SR)
+        vr._speech_start_ts = begin                         # it stamps the real clock; use ours
+    rows = []
+    for k in range(int(seconds * 60)):
+        vr._compute_poses(begin + k / 60.0)
+        rows.append((k / 60.0, vr._smooth_state[L_Y], vr._smooth_state[R_Y]))
+    return vr, rows
+
+
+vr, rows = talk()
+assert vr._beats is not None and len(vr._beats) == 3, vr._beats
+assert all(abs(b.t - mid) < 0.12 for b, mid in zip(vr._beats, STRESSED)), vr._beats
+lead = 1 if vr._talk_lead <= 0 else 2                       # column of the hand that strokes (left when it leads)
+other = 2 if lead == 1 else 1
+idle_y = rows[0][lead]
+for b in vr._beats:
+    near = [r for r in rows if b.t - 0.1 <= r[0] <= b.t + 0.35]
+    top = max(near, key=lambda r: r[lead])
+    assert abs(top[0] - b.t) <= 0.08, ("her hand peaks on the stressed syllable, not after it", b.t, top[0])
+    assert top[lead] > idle_y + 0.10, ("and the stroke is visible", top[lead] - idle_y)
+pause = [r for r in rows if 2.0 <= r[0] <= 2.3]             # nothing loud since 1.4 s: hands are back down
+assert all(abs(r[1] - idle_y) < 0.05 and abs(r[2] - idle_y) < 0.05 for r in pause), "her hands rest in a pause"
+if vr._talk_lead != 0:
+    first = [r for r in rows if STRESSED[0] - 0.1 <= r[0] <= STRESSED[0] + 0.35]
+    assert max(r[lead] for r in first) > max(r[other] for r in first) + 0.04, "one hand leads, the other follows small"
+
+
+def lift(emotion):
+    vr, rows = talk(emotion, seed=22)
+    col = 1 if vr._talk_lead <= 0 else 2
+    return max(r[col] for r in rows if 0.4 <= r[0] <= 1.0) - rows[0][col]
+
+
+assert lift("excited") > lift("sad") + 0.04, "excited strokes are bigger than sad ones"
+vr, rows = talk(sound=np.zeros(SR * 2, dtype=np.float32), seconds=2.0)       # the voice came back silent
+assert vr._beats == [] and all(abs(r[1] - rows[0][1]) < 0.04 and abs(r[2] - rows[0][2]) < 0.04 for r in rows)
+vr, rows = talk(sound=audio[:int(SR * 0.1)], seconds=1.0)                    # a 0.1 s blip
+assert vr._beats == []
+vr.set_speaking(False)
+assert vr._beats is None, "the plan ends with the sentence"
+_, with_curve_missing = talk(sound=None, seconds=3.0)                        # speaking with no loudness curve at all
+_, old_way = talk(sound=None, seconds=3.0, natural=False)
+mean_new = sum(r[2] for r in with_curve_missing[60:]) / len(with_curve_missing[60:])
+mean_old = sum(r[2] for r in old_way[60:]) / len(old_way[60:])
+assert abs(mean_new - mean_old) < 0.03 and mean_new > with_curve_missing[0][2] + 0.03, "then she talks the old way"
+a_lead = {talk(seed=s, seconds=0.1)[0]._talk_lead for s in range(30, 45)}
+assert a_lead == {-1, 0, 1}, "different replies lead with different hands"
+print("talking strokes OK")
+
 print("\nALL NATURAL MOTION CHECKS PASSED")

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from platforms.vrchat.flags import env_flag
@@ -316,3 +317,69 @@ class ListenNods:
             if start <= t < start + self.NOD_S:
                 return height * math.sin(math.pi * (t - start) / self.NOD_S) ** 2
         return 0.0
+
+
+# ── Talking: a hand stroke on each stressed syllable ─────────────────────────────────────────────
+BEAT_MIN_LEVEL = 0.55      # loudness (0..1) a syllable needs to count as stressed
+BEAT_MIN_GAP_S = 0.70      # strokes are never closer together than this (measured on real speech:
+                           # closer than this puts a stroke on nearly every word, like conducting)
+BEAT_MIN_RISE = 0.18       # the loudness must have risen this much...
+BEAT_RISE_WINDOW_S = 0.25  # ...within this long before the peak (a held loud vowel is one stroke)
+MIN_SPEECH_S = 0.30        # anything shorter is over before a hand could move
+STROKE_LEAD_S, STROKE_TAIL_S = 0.16, 0.32   # her hand starts before the syllable and relaxes after it
+VOICE_FLOOR, VOICE_QUIET_S = 0.12, 0.4      # quieter than this for this long = a pause: hands go down
+HAND_LAG_S = 0.14          # the hand springs trail a quick target by about this much; strokes are sent
+                           # this early so the hand itself (not its target) peaks on the syllable
+
+
+@dataclass(frozen=True)
+class Beat:
+    t: float               # seconds from the start of the audio
+    strength: float        # 0..1
+
+
+def plan_beats(env: Sequence[float], fps: float) -> list[Beat]:
+    """Where her hands should land: the stressed syllables in one sentence's loudness curve."""
+    n = len(env)
+    if fps <= 0 or n < MIN_SPEECH_S * fps:
+        return []
+    window = max(1, int(round(BEAT_RISE_WINDOW_S * fps)))
+    peaks: list[tuple[float, int]] = []
+    for i in range(1, n):
+        v = env[i]
+        if v < BEAT_MIN_LEVEL or v <= env[i - 1] or (i + 1 < n and env[i + 1] > v):
+            continue                                    # not loud, or not the top of a rise
+        if v - min(env[max(0, i - window):i]) >= BEAT_MIN_RISE:
+            peaks.append((v, i))
+    beats: list[Beat] = []
+    for v, i in sorted(peaks, key=lambda p: (-p[0], p[1])):     # the loudest words get their stroke first
+        t = i / fps
+        if all(abs(t - b.t) >= BEAT_MIN_GAP_S for b in beats):
+            beats.append(Beat(t, min(1.0, v)))
+    return sorted(beats, key=lambda b: b.t)
+
+
+def stroke(beats: Sequence[Beat], t_rel: float) -> float:
+    """How far into a stroke her hand is, t_rel seconds into the audio: 0 at rest, `strength` on the beat.
+    Where two strokes overlap the larger one wins, so the level never jumps."""
+    level = 0.0
+    for b in beats:
+        d = t_rel - b.t
+        if -STROKE_LEAD_S < d <= 0.0:
+            level = max(level, b.strength * _smooth(1.0 + d / STROKE_LEAD_S))
+        elif 0.0 < d < STROKE_TAIL_S:
+            level = max(level, b.strength * (1.0 - _smooth(d / STROKE_TAIL_S)))
+    return level
+
+
+def pick_lead(rng: random.Random) -> int:
+    """Which hand does the talking this sentence: +1 right (most often), -1 left, 0 both."""
+    return rng.choices((1, -1, 0), (0.55, 0.20, 0.25))[0]
+
+
+def voiced_recently(env: Sequence[float], t_rel: float, fps: float) -> bool:
+    """False in a pause (and before or after the audio): her hands go back down."""
+    if not env or t_rel < 0.0:
+        return False
+    lo, hi = max(0, int((t_rel - VOICE_QUIET_S) * fps)), int(t_rel * fps)
+    return any(v >= VOICE_FLOOR for v in env[lo:hi + 1])
