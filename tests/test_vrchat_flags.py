@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from platforms.vrchat import crowd, games, group_gaze, quiet_mode, skills, touch, voices  # noqa: E402
+from platforms.vrchat import crowd, games, group_gaze, natural_motion, quiet_mode, skills, touch, voices  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 
 NAME = "VRCHAT_TEST_SWITCH"
@@ -25,7 +25,8 @@ print("env_flag OK")
 # "off" used to switch off only some of these: now it works for all of them
 SWITCHES = {"VRCHAT_GAMES": games.games_enabled, "VRCHAT_TOUCH": touch.touch_enabled,
             "VRCHAT_GROUP_GAZE": group_gaze.group_gaze_enabled, "VRCHAT_STAY_ENGAGED": skills.stay_engaged_enabled,
-            "VRCHAT_VOICE_ID": voices.voice_id_enabled, "VRCHAT_QUIET_MODE": quiet_mode.enabled, "VRCHAT_CROWD": crowd.enabled}
+            "VRCHAT_VOICE_ID": voices.voice_id_enabled, "VRCHAT_QUIET_MODE": quiet_mode.enabled, "VRCHAT_CROWD": crowd.enabled,
+            "VRCHAT_NATURAL_MOTION": natural_motion.enabled}
 for name, check in SWITCHES.items():
     before = os.environ.pop(name, None)
     assert check() is True, f"{name} is on by default"

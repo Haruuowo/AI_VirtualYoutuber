@@ -17,11 +17,14 @@ Streams 25 little-endian floats (100 bytes) over UDP to `127.0.0.1:27015`:
 """
 import math
 import os
+import random
 import socket
 import struct
 import sys
 import threading
 import time
+
+from platforms.vrchat import natural_motion
 
 # Poses below are authored for a 1.68m eye height; everything above the floor is shifted to her real one
 AUTHORED_EYE_HEIGHT = 1.68
@@ -121,8 +124,12 @@ def _organic(t: float, seed: float = 0.0) -> float:
 class VirtualVRPoseController:
     """Background 60 Hz procedural 6-DOF VR Head + Hands + Joystick Locomotion animator."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 27015):
+    def __init__(self, host: str = "127.0.0.1", port: int = 27015,
+                 natural: bool | None = None, rng: random.Random | None = None):
         self.addr = (host, port)
+        # Natural movement (natural_motion.py); False = the old one-speed poses. Off: VRCHAT_NATURAL_MOTION=false
+        self.natural = natural_motion.enabled() if natural is None else bool(natural)
+        self._rng = rng or random.Random()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.speaking = False
         self.paused = False  # set by the wrong-account guard
