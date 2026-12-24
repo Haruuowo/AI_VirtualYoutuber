@@ -121,3 +121,198 @@ def wind_up(start: list[float], goal: list[float], elapsed: float) -> list[float
             for i in pos:
                 out[i] = start[i] + (goal[i] - start[i]) * -WINDUP_BACK
     return out
+
+
+# ── A living idle ────────────────────────────────────────────────────────────────────────────────
+MAX_GLANCE_DEG = 14.0      # a glance away never turns her head (her camera) further than this
+RESUME_QUIET_S = 2.5       # after talking, walking or a gesture she first just stands for this long
+FIDGETS = ("touch_cheek", "fix_hair", "look_at_hand", "stretch", "neck_roll")
+REST_POSES = ("sides", "hand_on_hip", "hands_front", "hands_behind")
+_REST_WEIGHTS = {"sides": 0.40, "hand_on_hip": 0.25, "hands_front": 0.20, "hands_behind": 0.15}
+_SHIFT_GAP, _REST_GAP, _GLANCE_GAP, _FIDGET_GAP = (5.0, 14.0), (20.0, 50.0), (6.0, 14.0), (25.0, 70.0)
+_GLANCE_HOLD, _FIDGET_HOLD = (0.45, 1.3), (1.8, 3.2)
+
+# Her hands hang at (-0.23, 1.19, -0.16) and (0.23, 1.19, -0.16) (authored coordinates: x right, y up,
+# -z forward). Everything below is a delta from there. Channel indices:
+_HX, _HY, _HZ, _HPITCH, _HYAW, _HROLL = 0, 1, 2, 3, 4, 5
+_L, _R = 6, 12             # first channel of each hand: x y z pitch yaw roll
+
+
+def _smooth(p: float) -> float:
+    p = max(0.0, min(1.0, p))
+    return p * p * (3.0 - 2.0 * p)
+
+
+def _envelope(p: float) -> float:
+    """0 -> 1 over the first quarter, held, 1 -> 0 over the last quarter."""
+    return _smooth(p / 0.25) if p < 0.5 else _smooth((1.0 - p) / 0.25)
+
+
+class IdleLife:
+    """What she does when nothing is asked of her. `update` returns 18 deltas to add to the idle pose.
+
+    Weight shifts and resting arm poses persist; glances and fidgets are short. Nothing runs unless the
+    caller says she is calm, and after any busy stretch (or a stalled clock) she stands still for
+    RESUME_QUIET_S before the next glance or fidget, so events never queue up and burst out."""
+
+    def __init__(self, rng: random.Random):
+        self._rng = rng
+        self._last_t: float | None = None
+        self._calm = False
+        self._next_shift = self._next_rest = self._next_glance = self._next_fidget = 0.0
+        self._shift = (0.0, 0.0)                    # head x, z
+        self.rest_pose = "sides"
+        self._rest_side = 1.0
+        self._glance: tuple[float, float, float] | None = None   # yaw, pitch, until
+        self.fidget: str | None = None
+        self._fidget_side, self._fidget_t0, self._fidget_len = 1.0, 0.0, 1.0
+        self._bag: list[str] = []
+
+    @property
+    def glancing(self) -> bool:
+        return self._glance is not None
+
+    def update(self, t: float, calm: bool) -> list[float]:
+        rnd = self._rng.uniform
+        if self._last_t is None:                    # her first moments: nothing yet
+            self._next_shift, self._next_rest = t + rnd(*_SHIFT_GAP), t + rnd(*_REST_GAP)
+            self._next_glance, self._next_fidget = t + rnd(*_GLANCE_GAP), t + rnd(*_FIDGET_GAP)
+        stalled = self._last_t is not None and t - self._last_t > 1.0
+        self._last_t = t
+        if not calm:
+            self._calm, self._glance, self.fidget = False, None, None
+            return [0.0] * N_CHANNELS
+        if not self._calm or stalled:               # back from a busy stretch: stand still first
+            self._calm, self._glance, self.fidget = True, None, None
+            floor = t + RESUME_QUIET_S
+            self._next_shift = max(self._next_shift, floor)
+            self._next_rest = max(self._next_rest, floor + rnd(0.0, 4.0))
+            self._next_glance = max(self._next_glance, floor + rnd(0.0, 3.0))
+            self._next_fidget = max(self._next_fidget, floor + rnd(4.0, 12.0))
+
+        if t >= self._next_shift:
+            side = -1.0 if self._shift[0] > 0 else 1.0 if self._shift[0] < 0 else self._rng.choice((-1.0, 1.0))
+            if self._rng.random() < 0.2:
+                side = -side                        # now and then she settles further onto the same leg
+            self._shift = (side * rnd(0.018, 0.040), rnd(-0.012, 0.012))
+            self._next_shift = t + rnd(*_SHIFT_GAP)
+        if t >= self._next_rest:
+            others = [p for p in REST_POSES if p != self.rest_pose]
+            self.rest_pose = self._rng.choices(others, [_REST_WEIGHTS[p] for p in others])[0]
+            self._rest_side = self._rng.choice((-1.0, 1.0))
+            self._next_rest = t + rnd(*_REST_GAP)
+        if self.fidget and t >= self._fidget_t0 + self._fidget_len:
+            self.fidget = None
+        if self._glance and t >= self._glance[2]:
+            self._glance = None
+        if t >= self._next_fidget and not self._glance and not self.fidget:
+            if not self._bag:                       # every fidget once before any repeats
+                self._bag = list(FIDGETS)
+                self._rng.shuffle(self._bag)
+            self.fidget = self._bag.pop()
+            self._fidget_side = self._rng.choice((-1.0, 1.0))
+            self._fidget_t0, self._fidget_len = t, rnd(*_FIDGET_HOLD)
+            self._next_fidget = t + self._fidget_len + rnd(*_FIDGET_GAP)
+            self._next_glance = max(self._next_glance, t + self._fidget_len + rnd(1.5, 4.0))
+        if t >= self._next_glance and not self.fidget and not self._glance:
+            yaw = self._rng.choice((-1.0, 1.0)) * rnd(7.0, MAX_GLANCE_DEG)
+            hold = rnd(*_GLANCE_HOLD)
+            self._glance = (yaw, rnd(-4.0, 5.0), t + hold)
+            self._next_glance = t + hold + rnd(*_GLANCE_GAP)
+
+        d = [0.0] * N_CHANNELS
+        x, z = self._shift                          # weight on one leg: head and hands drift that way
+        d[_HX], d[_HZ], d[_HROLL] = x, z, x * 55.0
+        d[_L] += x * 0.6
+        d[_R] += x * 0.6
+        self._add_rest_pose(d)
+        if self._glance:
+            d[_HYAW] += self._glance[0]
+            d[_HPITCH] += self._glance[1]
+        if self.fidget:
+            self._add_fidget(d, (t - self._fidget_t0) / self._fidget_len)
+        return d
+
+    def _add_rest_pose(self, d: list[float]) -> None:
+        side = self._rest_side
+        if self.rest_pose == "hand_on_hip":         # one hand on her hip
+            hand = _R if side > 0 else _L
+            d[hand] += side * 0.01
+            d[hand + 1] += -0.03
+            d[hand + 2] += 0.10
+            d[hand + 5] += -side * 15.0
+        elif self.rest_pose == "hands_front":       # hands loosely together in front of her
+            for hand, s in ((_L, -1.0), (_R, 1.0)):
+                d[hand] += -s * 0.18
+                d[hand + 1] += -0.09
+                d[hand + 2] += -0.06
+        elif self.rest_pose == "hands_behind":      # hands behind her back
+            for hand, s in ((_L, -1.0), (_R, 1.0)):
+                d[hand] += -s * 0.15
+                d[hand + 1] += -0.07
+                d[hand + 2] += 0.24
+
+    def _add_fidget(self, d: list[float], p: float) -> None:
+        """One small human habit, eased in and out. p = 0..1 through the fidget."""
+        e, side = _envelope(p), self._fidget_side
+        hand = _R if side > 0 else _L
+        # The fidgeting hand leaves its rest pose first (its rest-pose delta fades out as the fidget fades in)
+        if self.fidget != "neck_roll":
+            for h in ((_L, _R) if self.fidget == "stretch" else (hand,)):
+                for i in range(h, h + 6):
+                    d[i] *= 1.0 - e
+        if self.fidget == "touch_cheek":            # hand to her cheek, head leaning into it
+            d[hand] += -side * 0.13 * e
+            d[hand + 1] += 0.37 * e
+            d[hand + 3] += 40.0 * e
+            d[_HROLL] += side * 6.0 * e
+        elif self.fidget == "fix_hair":             # hand up to the side of her head, a small stroke
+            d[hand] += -side * 0.07 * e
+            d[hand + 1] += (0.51 + 0.02 * math.sin(p * 2.0 * math.pi * 3.0)) * e
+            d[hand + 2] += 0.10 * e
+            d[hand + 3] += 70.0 * e
+            d[_HROLL] += -side * 5.0 * e
+        elif self.fidget == "look_at_hand":         # brings a hand up and looks down at it
+            d[hand] += -side * 0.13 * e
+            d[hand + 1] += 0.19 * e
+            d[hand + 2] += -0.14 * e
+            d[hand + 3] += -30.0 * e
+            d[_HPITCH] += -12.0 * e
+            d[_HYAW] += -side * 6.0 * e
+        elif self.fidget == "stretch":              # both arms up and out, head back
+            for h, s in ((_L, -1.0), (_R, 1.0)):
+                d[h] += s * 0.07 * e
+                d[h + 1] += 0.67 * e
+                d[h + 2] += 0.06 * e
+                d[h + 3] += 70.0 * e
+            d[_HPITCH] += 8.0 * e
+        elif self.fidget == "neck_roll":            # head tips to one side, then the other
+            d[_HROLL] += -12.0 * side * math.sin(p * 2.0 * math.pi)
+
+
+class ListenNods:
+    """Small clusters of one to three nods at irregular gaps while someone talks to her (0..1)."""
+    NOD_S = 0.42
+
+    def __init__(self, rng: random.Random):
+        self._rng = rng
+        self._on = False
+        self._next = 0.0
+        self._nods: list[tuple[float, float]] = []      # (start, height)
+
+    def value(self, t: float, listening: bool) -> float:
+        if not listening:
+            self._on, self._nods = False, []
+            return 0.0
+        if not self._on:
+            self._on, self._nods = True, []
+            self._next = t + self._rng.uniform(0.4, 1.2)
+        if t >= self._next and (not self._nods or t >= self._nods[-1][0] + self.NOD_S):
+            count = self._rng.choices((1, 2, 3), (0.45, 0.40, 0.15))[0]
+            height = self._rng.uniform(0.6, 1.0)
+            self._nods = [(t + i * self.NOD_S, height * (0.7 ** i)) for i in range(count)]
+            self._next = t + count * self.NOD_S + self._rng.uniform(1.6, 4.5)
+        for start, height in self._nods:
+            if start <= t < start + self.NOD_S:
+                return height * math.sin(math.pi * (t - start) / self.NOD_S) ** 2
+        return 0.0

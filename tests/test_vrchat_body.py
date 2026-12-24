@@ -73,7 +73,9 @@ print("smooth drive OK")
 
 # ── 3. Listening nods + thinking glance change the head pose ──────────────────
 def head(**flags):
-    vr = VirtualVRPoseController()
+    # The old steady one-nod-a-second rhythm (a nod in every 2 s window). With natural movement she nods
+    # in irregular clusters instead; that is checked in test_vrchat_natural_motion.py.
+    vr = VirtualVRPoseController(natural=False)
     for k, v in flags.items():
         setattr(vr, k, v)
     pitches, yaws = [], []

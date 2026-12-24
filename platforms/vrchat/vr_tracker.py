@@ -131,6 +131,8 @@ class VirtualVRPoseController:
         self.natural = natural_motion.enabled() if natural is None else bool(natural)
         self._rng = rng or random.Random()
         self._springs = natural_motion.SpringBank()
+        self._idle = natural_motion.IdleLife(self._rng)   # weight shifts, rest poses, glances, fidgets
+        self._nods = natural_motion.ListenNods(self._rng)
         self._variation = natural_motion.NEUTRAL          # redrawn by every trigger_pose
         self._gesture_key: tuple[str, float] = ("idle", 0.0)   # which gesture the wind-up below belongs to
         self._windup_start: list[float] | None = None     # her pose when that gesture began
@@ -368,6 +370,19 @@ class VirtualVRPoseController:
 
         act = self.current_action if t < self.action_until else "idle"
         dt = t - self.action_started
+        if self.natural:
+            # A living idle, only while nothing else is going on (never mid-gesture, talking, listening,
+            # thinking, walking or turning: a glance away then would cost her eye contact).
+            calm = (act == "idle" and not self.speaking and not self.listening and not self.thinking
+                    and self._walk_amp < 0.03
+                    and max(abs(self._loco_forward), abs(self._loco_strafe), abs(self._loco_turn)) < 0.05)
+            life = self._idle.update(t, calm)
+            h_x, h_y, h_z = h_x + life[0], h_y + life[1], h_z + life[2]
+            h_pitch, h_yaw, h_roll = h_pitch + life[3], h_yaw + life[4], h_roll + life[5]
+            l_x, l_y, l_z = l_x + life[6], l_y + life[7], l_z + life[8]
+            l_pitch, l_yaw, l_roll = l_pitch + life[9], l_yaw + life[10], l_roll + life[11]
+            r_x, r_y, r_z = r_x + life[12], r_y + life[13], r_z + life[14]
+            r_pitch, r_yaw, r_roll = r_pitch + life[15], r_yaw + life[16], r_roll + life[17]
         rest_l, rest_r = (l_x, l_y, l_z), (r_x, r_y, r_z)   # where her hands hang, before any gesture
 
         # ── Active 6-DOF VR Body & Arm Gestures ────────────────────────────
@@ -602,6 +617,8 @@ class VirtualVRPoseController:
 
         # ── Emotion body language (head posture) while not mid-gesture ──────
         emo_pitch, emo_roll, emo_gain, emo_tempo = EMOTION_POSE.get(self.emotion, EMOTION_POSE["neutral"])
+        nodding = self.listening and not self.speaking and not self.thinking
+        natural_nod = self._nods.value(t, nodding) if self.natural else 0.0   # asked every frame: it keeps time
         if act in ("idle", "cutesy_idle", "stare_smug"):
             h_pitch += emo_pitch
             h_roll += emo_roll
@@ -611,8 +628,12 @@ class VirtualVRPoseController:
                 h_pitch += 9.0
                 h_roll += 4.0 * self.think_side
             elif self.listening and not self.speaking:
-                # Attentive listening: soft downward nods (~1 per second) + slight interested tilt
-                nod = max(0.0, math.sin(t * 2.0 * math.pi * 0.85)) ** 3
+                # Attentive listening: soft downward nods + slight interested tilt. Natural movement
+                # nods in small irregular clusters; the old way is one nod a second, like a metronome.
+                if self.natural:
+                    nod = natural_nod
+                else:
+                    nod = max(0.0, math.sin(t * 2.0 * math.pi * 0.85)) ** 3
                 h_pitch -= 4.5 * nod
                 h_roll += 3.0
 

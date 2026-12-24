@@ -164,4 +164,174 @@ was, now = arm_swing(False), arm_swing(True)
 assert abs(now - was) < 0.03, ("arm swing while walking is about what it was", was, now)
 print(f"walk swing kept OK ({was * 100:.0f} cm before, {now * 100:.0f} cm now)")
 
+# ── 5. A living idle: weight shifts, rest poses, glances and fidgets at irregular times ─────────────
+life = nm.IdleLife(random.Random(3))
+seen_f, seen_r, glances, shifts, prev_yaw, prev_x = set(), set(), 0, 0, 0.0, 0.0
+for k in range(60 * 600):                                   # ten calm minutes
+    d = life.update(1000.0 + k / 60, calm=True)
+    assert len(d) == 18 and abs(d[H_YAW]) <= nm.MAX_GLANCE_DEG and abs(d[0]) <= 0.041, d
+    if k < 60 * 5:
+        assert d == [0.0] * 18, "nothing happens in her first five seconds"
+    seen_f.add(life.fidget)
+    seen_r.add(life.rest_pose)
+    glances += (prev_yaw == 0.0 and d[H_YAW] != 0.0 and life.fidget is None)
+    shifts += (d[0] != prev_x)
+    assert not (life.glancing and life.fidget), "she does not glance away in the middle of a fidget"
+    prev_yaw, prev_x = d[H_YAW], d[0]
+assert seen_f >= set(nm.FIDGETS), seen_f
+assert seen_r >= set(nm.REST_POSES), seen_r
+assert 30 <= glances <= 110, glances                       # one every 6 to 14 s
+assert 40 <= shifts <= 125, shifts                         # one every 5 to 14 s
+assert life.update(1700.0, calm=False) == [0.0] * 18 and life.fidget is None and not life.glancing
+
+busy = nm.IdleLife(random.Random(4))                       # ten busy minutes, then calm
+for k in range(600):
+    assert busy.update(5000.0 + k, calm=False) == [0.0] * 18
+for k in range(149):                                        # the first 2.5 s
+    d = busy.update(5600.0 + k / 60, calm=True)
+    assert d[H_YAW] == 0.0 and busy.fidget is None, "nothing starts right after a busy stretch"
+started = set()
+for k in range(149, 149 + 60 * 3):                          # and then not everything at once
+    d = busy.update(5600.0 + k / 60, calm=True)
+    started |= {name for name, on in (("glance", busy.glancing), ("fidget", busy.fidget)) if on}
+assert len(started) <= 1, ("no burst of queued-up events", started)
+
+stall = nm.IdleLife(random.Random(8))                      # the frame loop itself stops for ten minutes
+stall.update(100.0, calm=True)
+for k in range(149):
+    d = stall.update(700.0 + k / 60, calm=True)
+    assert d[H_YAW] == 0.0 and stall.fidget is None, "a stalled loop does not release a queue of events"
+
+far = nm.IdleLife(random.Random(5))                        # a clock in the millions of seconds
+assert any(far.update(3.0e6 + k / 60, True)[0] != 0.0 for k in range(60 * 20))
+print("living idle OK")
+
+# ── 6. Listening nods come in small irregular clusters ───────────────────────────────────────────
+nods = nm.ListenNods(random.Random(6))
+vals = [nods.value(10 + k / 60, True) for k in range(60 * 60)]
+quiet = [k for k in range(1, len(vals)) if vals[k - 1] == 0.0 < vals[k]]   # a nod (cluster) begins
+gaps = [b - a for a, b in zip(quiet, quiet[1:])]
+assert 0.0 <= min(vals) and 0.55 < max(vals) <= 1.0, (min(vals), max(vals))
+assert quiet[0] <= 72, "the first nod comes within 1.2 s of them starting to talk"
+assert len(quiet) >= 10 and max(gaps) - min(gaps) > 30, ("nods are not a metronome", len(quiet), gaps)
+assert nods.value(80.0, False) == 0.0 and nods.value(80.1, False) == 0.0
+print("listening nods OK")
+
+# ── 7. In her body: eye contact survives a long idle, gestures cut fidgets short ─────────────────
+PERSON_YAW, PERSON_PITCH = -20.0, 4.0
+
+
+def idle_with_person(seconds, seed=11):
+    """60 Hz pose loop, camera = her head, 5 Hz gaze corrections (as in test_vrchat_gaze.py)."""
+    vr = VirtualVRPoseController(natural=True, rng=random.Random(seed))
+    vr.eye_height = 1.57
+    t, cap, worst, quiet_for, worst_settled, events = 100.0, None, 0.0, 0.0, 0.0, set()
+    for k in range(int(seconds * 60)):
+        vr._compute_poses(t)
+        s = vr._smooth_state
+        if k % 12 == 0:
+            cap = ((s[H_YAW] - PERSON_YAW) / 34.0, (s[H_PITCH] - PERSON_PITCH) / 24.0, vr.head_extra())
+        elif cap is not None and k % 12 == 1:
+            ox, oy, extra = cap
+            vr.nudge_gaze(ox if abs(ox) > 0.06 else 0.0, oy if abs(oy) > 0.06 else 0.0, head_extra=extra)
+        moving = vr._idle.glancing or vr._idle.fidget is not None
+        events |= {"glance"} if vr._idle.glancing else set()
+        events |= {vr._idle.fidget} if vr._idle.fidget else set()
+        quiet_for = 0.0 if moving else quiet_for + 1 / 60
+        err = abs(s[H_YAW] - PERSON_YAW)
+        if k > 180:
+            worst = max(worst, err)
+            if quiet_for > 1.5:
+                worst_settled = max(worst_settled, err)
+        t += 1 / 60
+    return vr, worst, worst_settled, events
+
+
+vr, worst, worst_settled, events = idle_with_person(120)
+assert "glance" in events and len(events) >= 3, events
+assert worst <= nm.MAX_GLANCE_DEG + 4, ("she never looks far from the person", worst)
+assert worst_settled < 3.0, ("and is back on them 1.5 s after every glance or fidget", worst_settled)
+assert abs(vr.gaze_yaw_deg - PERSON_YAW) < 4.0, "her gaze target did not drift"
+
+
+def wave_height(after_fidget):
+    vr = VirtualVRPoseController(natural=True, rng=random.Random(12))
+    vr.eye_height = 1.57
+    t = 200.0
+    for _ in range(60 * 90):
+        vr._compute_poses(t)
+        t += 1 / 60
+        if after_fidget and vr._idle.fidget in ("stretch", "fix_hair", "touch_cheek", "look_at_hand"):
+            break
+        if not after_fidget and t > 202.0:
+            break
+    assert (vr._idle.fidget is not None) == after_fidget
+    vr.trigger_pose("wave", duration=5.0)
+    vr._variation = nm.NEUTRAL                              # same performance in both runs
+    vr.action_started, vr.action_until = t, t + 5.0
+    vr._compute_poses(t)
+    assert vr._idle.fidget is None, "a gesture ends the fidget at once"
+    for k in range(1, 61):
+        vr._compute_poses(t + k / 60)
+    return vr._smooth_state[R_Y]
+
+
+assert abs(wave_height(True) - wave_height(False)) < 0.03, "nothing from the fidget is stacked on the wave"
+
+vr = VirtualVRPoseController(natural=True, rng=random.Random(13))
+calm_seen = []
+_update = vr._idle.update
+vr._idle.update = lambda t, calm: (calm_seen.append(calm), _update(t, calm))[1]
+t = 300.0
+
+
+def calm_after(**change):
+    """Is she free to fidget one second after this change?"""
+    global t
+    vr.speaking, vr.listening, vr.thinking = False, False, False
+    vr.reset_locomotion()
+    for name, value in change.items():
+        if name in ("forward", "turn"):
+            vr.set_locomotion(**{name: value})
+        else:
+            setattr(vr, name, value)
+    for _ in range(60):
+        vr._compute_poses(t)
+        t += 1 / 60
+    return calm_seen[-1]
+
+
+assert calm_after() is True
+for change in ({"speaking": True}, {"listening": True}, {"thinking": True}, {"forward": 0.8}, {"turn": 0.5}):
+    assert calm_after(**change) is False, f"no idle life while {change}"
+# Each time someone starts talking to her, the first nod waits a moment (it does not fire on the first frame)
+nod_log = []
+_value = vr._nods.value
+vr._nods.value = lambda tt, on: (nod_log.append((on, _value(tt, on))), nod_log[-1][1])[1]
+calm_after(listening=True)
+calm_after(listening=True)
+calm_after()                                                 # they stop talking for a second
+mark = len(nod_log)
+calm_after(listening=True)
+assert any(not on for on, _ in nod_log[:mark]), "the nod clock is told when nobody is talking"
+assert all(v == 0.0 for _, v in nod_log[mark:mark + 23]), "no nod in the first 0.4 s of listening again"
+assert any(v > 0.3 for _, v in nod_log), "and she does nod"
+# ...and the nods are visible on her head, not just on the clock: it dips at least 2 degrees each cluster
+vr.listening, pitches, begins = True, [], []
+for k in range(60 * 30):
+    before = len(nod_log)
+    vr._compute_poses(t)
+    t += 1 / 60
+    pitches.append(vr._smooth_state[H_PITCH])
+    if k and nod_log[before][1] > 0.0 == nod_log[before - 1][1]:
+        begins.append(k)
+dips = [pitches[k] - min(pitches[k:k + 30]) for k in begins if k + 30 < len(pitches)]
+assert len(dips) >= 4 and sum(dips) / len(dips) > 2.0, ("her head really nods", dips)
+vr.reset_locomotion()
+vr.speaking = vr.listening = False
+vr.current_action, vr.action_started, vr.action_until = "hug", t, t + 3.0
+vr._compute_poses(t)
+assert calm_seen[-1] is False, "no idle life during a hug"
+print("idle in her body OK")
+
 print("\nALL NATURAL MOTION CHECKS PASSED")
