@@ -29,7 +29,8 @@ AVATAR_CHANGE = "/avatar/change"  # VRChat sends the new avatar id here when she
 SELF_SET_WINDOW_S = 3.0
 # Parameters that change constantly; never printed in debug mode
 _NOISY = ("Velocity", "Angular", "Viseme", "Voice", "GestureLeftWeight", "GestureRightWeight", "Upright",
-          "AudioLink", "RandomOffset", "BlinkChance", "Blink", "SFXrand", "EmoteRand")
+          "AudioLink", "RandomOffset", "BlinkChance", "Blink", "SFXrand", "EmoteRand",
+          "Radar")  # head_radar.py: six proximity sensors that change whenever anyone moves
 
 
 def contact_active(value: Any, was: bool) -> bool:
