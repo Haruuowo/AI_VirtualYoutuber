@@ -48,6 +48,7 @@ from platforms.vrchat.person_tracker import PersonTracker  # noqa: E402
 from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_request  # noqa: E402
 from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_engaged_enabled  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
+from platforms.vrchat import radar_log  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
@@ -2196,6 +2197,8 @@ class LunaInVRChat:
                   f"{', debug' if self.avatar.debug else ''})")
             if self.body_sense_enabled:
                 asyncio.create_task(self.body_sense_loop())
+            if radar_log.enabled():                     # first live checks of her head sensors
+                asyncio.create_task(radar_log.record(self.avatar.get))
         asyncio.create_task(self.console_loop())
         self.osc.start_drive()
         asyncio.create_task(self.account_guard_loop())
