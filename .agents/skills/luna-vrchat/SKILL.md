@@ -29,7 +29,7 @@ python -u platforms/vrchat/vrchat_luna.py --listen --vr
 - Default autonomy mode is **`roam`**; in-game voice/chatbox commands switch modes:
   - `"chill"` / `"stay here"` -> `chill` (stationary gaze + expressions)
   - `"follow"` / `"follow me"` / `"come here"` -> `follow` (closed-loop curved following via `steer_walk`)
-  - `"roam"` / `"wander"` -> `roam` (follows recent speaker, otherwise explores & avoids walls)
+  - `"roam"` / `"wander"` -> `roam` (stays with whoever spoke to her in the last 90 s and only walks after them once they really walk away, see `stay_close.py`; otherwise explores & avoids walls)
 - Always verify modified Python modules compile cleanly before relaunching:
   ```powershell
   python -m py_compile luna/brain.py platforms/vrchat/vr_tracker.py platforms/vrchat/vision.py platforms/vrchat/osc.py platforms/vrchat/vrchat_luna.py

@@ -86,6 +86,7 @@ Supporting modules:
 | `crowd.py` | Decides whether a line is hers to answer. One-on-one: the simple rules. With 2+ other players: decides whether an overheard line is answered or only remembered, and builds the short `[Room: ...]` note sent with her next reply (`VRCHAT_CROWD`). |
 | `voices.py` | Speaker fingerprints (small ONNX model on CPU, in memory only) so lines in a group get a name or a stable "voice A" label (`VRCHAT_VOICE_ID`). |
 | `motion.py` | Walking controller that learns its own stopping distance (saved to `data/luna_motion.json`). |
+| `stay_close.py` | Keeps her with the person she is talking to: in a conversation the follow controller may only move her legs after a steady look at someone who really is far away, her body only turns to people at talking distance, and she only "searches" the side they left on (`VRCHAT_STAY_CLOSE`). |
 | `skills.py` | Small async routines her autonomy can choose; cancelled when someone talks to her. `engaged_skills` stops her wandering off while someone is in view or talked recently (`VRCHAT_STAY_ENGAGED`). |
 | `avatar_sense.py` | Listens on OSC 9003 for her avatar's parameters (contacts, Seated, Grounded, ...) and `/avatar/change`. |
 | `avatar_profile.py` | Reads VRChat's OSC config for her current avatar (`LocalLow/VRChat/VRChat/OSC/usr_*/Avatars/<id>.json`) so `osc.py` only sends parameters the avatar has, as the right type. Optional per-avatar faces/emotes in `data/avatars/<id>.json`. Reloads on avatar change. |

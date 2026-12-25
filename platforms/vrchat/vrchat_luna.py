@@ -49,6 +49,7 @@ from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_reque
 from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_engaged_enabled  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
+from platforms.vrchat import stay_close  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat.launcher import (  # noqa: E402
@@ -252,6 +253,9 @@ class LunaInVRChat:
         self._trk_last_yaw: float | None = None
         self._body_turn_ts = 0.0   # when her body last turned (the tracker allows bigger jumps then)
         self._lock_since = 0.0     # when her eyes last locked onto a new person
+        self._nearest_hr: float | None = None   # how much of her view the closest body in sight fills
+        # In a conversation her legs stay put unless the person really walks away (stay_close.py)
+        self.stay_close = stay_close.make()
         # In a group: who gets her eyes and for how long (group_gaze.py), when she answers or just
         # listens (crowd.py), and whose voice is whose (voices.py). Each has its own off switch.
         self.group_gaze = (GroupGaze(self.person_tracker)
@@ -1280,6 +1284,7 @@ class LunaInVRChat:
         if self.osc._move_lock.locked() or abs(self.osc.drive_state[1]) > 0.1:
             self._body_turn_ts = now
         pt.update(boxes, now, w, shift, turning=now - self._body_turn_ts < 0.4)
+        self._nearest_hr = max(((t.box[3] - t.box[1]) / h for t in pt.tracks if t.seen_now), default=None)
         gg = getattr(self, "group_gaze", None)
         if gg is not None:
             # No wandering glances while she is walking up to / following someone
@@ -1325,6 +1330,12 @@ class LunaInVRChat:
         following = goal is not None or (self._should_follow(now) and not (self.speaking and mode != "follow"))
         if getattr(self, "is_seated", False) or now < getattr(self, "_stuck_until", 0.0):
             following = False
+        stay = getattr(self, "stay_close", None)
+        if stay is not None:
+            stay.look(now, hr, getattr(self, "_lock_since", 0.0), getattr(self, "_nearest_hr", None))
+            if following and goal is None:
+                # Talking to her is not a reason to walk: only a steady look at someone far away is
+                following = stay.may_walk(now, mode, self._approaching)
         if following:
             stop_hr = goal[0] if goal is not None else FOLLOW_STOP_HR
             was = self._approaching
@@ -1344,7 +1355,8 @@ class LunaInVRChat:
             # Idle: neck/eyes do the work; only turn the body when the person is well off to the side,
             # and never for a lock under a second old (a flicker of scenery is not someone to face)
             if (not away and abs(bearing) > 0.45 and now - self._last_turn_ts > 1.5 and not self.osc._move_lock.locked()
-                    and now - getattr(self, "_lock_since", 0.0) > 1.0):
+                    and now - getattr(self, "_lock_since", 0.0) > 1.0
+                    and (stay is None or stay.may_turn(now, now - self.last_user_activity))):
                 self._last_turn_ts = now
                 dur = min(0.45, max(0.16, (abs(bearing) - 0.18) * 0.42))
                 self._bg(self.osc.turn(speed=0.42 if bearing > 0 else -0.42, duration=dur))
@@ -1388,6 +1400,7 @@ class LunaInVRChat:
         if lost_for > 20.0 and not getattr(self, "_lost_wake_sent", True):
             self._lost_wake_sent = True
             self._wake_will()
+        stay = getattr(self, "stay_close", None)
         if (
             self._should_follow(now)
             and self._last_person_seen_ts > 0.0
@@ -1395,6 +1408,7 @@ class LunaInVRChat:
             and now - self._last_search_ts > 1.8
             and not self.speaking
             and not self.osc._move_lock.locked()
+            and (stay is None or stay.may_search(self._last_seen_offset_x))   # only the side they left on
         ):
             # Wait 2.5s first so 1-2 dropped YOLO frames never cause erratic spinning
             self._last_search_ts = now
