@@ -166,6 +166,110 @@ os.environ.pop("VRCHAT_VIEW_FOV")
 print("measures her own view width (68 / 90 / 104 degrees) OK")
 
 
+# 1i. A neighbour cannot inherit her person's number. Two people stand 112-144 px apart and the
+#     detector drops both; the neighbour's box is the first to come back. (It used to take Kai's number:
+#     a box up to 141 px from where he stood, or 160 px for a "new" one, was accepted as him.)
+def neighbour(gap):
+    return (320 + gap - 45, 60, 320 + gap + 45, 330)
+
+
+def neighbour_takes_number(gap, strict):
+    os.environ["VRCHAT_EYE_STRICT"] = "true" if strict else "false"
+    try:
+        pt, gg, ec, t = setup([KAI, neighbour(gap)])
+    finally:
+        os.environ.pop("VRCHAT_EYE_STRICT")
+    kai = gg.home_id
+    assert pt.get(kai).box == KAI
+    for k in range(18):                              # 3.6 s of nothing: a normal dropout for both
+        look(pt, gg, ec, [], t + k * DT, one_on_one=False)
+    look(pt, gg, ec, [neighbour(gap)], t + 18 * DT, one_on_one=False)
+    look(pt, gg, ec, [neighbour(gap)], t + 19 * DT, one_on_one=False)
+    carrier = pt.get(kai)
+    return carrier is not None and carrier.seen_now and carrier.box == neighbour(gap)
+
+
+for gap in (112, 128, 144):
+    assert neighbour_takes_number(gap, strict=False), f"the old rule reproduces the fault at {gap} px"
+    assert not neighbour_takes_number(gap, strict=True), f"{gap} px: the neighbour has Kai's number"
+# The same dropout with Kai's own box coming back (whole, or only his head): still Kai, at once
+for back in (KAI, KAI_HEAD):
+    pt, gg, ec, t = setup([KAI, neighbour(128)])
+    kai = gg.home_id
+    for k in range(8):                               # 1.6 s: under the 2 s after which she re-picks
+        look(pt, gg, ec, [], t + k * DT, one_on_one=False)
+    seen = look(pt, gg, ec, [back, neighbour(128)], t + 8 * DT, one_on_one=False)
+    assert seen is not None and seen.id == kai and seen.box == back, (back, seen)
+# Kai's detection drops in the very frame the neighbour's comes back: nobody swaps
+pt, gg, ec, t = setup([KAI, neighbour(128)])
+kai = gg.home_id
+other = next(tr.id for tr in pt.tracks if tr.id != kai)
+for k in range(20):                                  # the neighbour is gone 4 s (longer than the old 3 s memory)
+    look(pt, gg, ec, [KAI], t + k * DT, one_on_one=False)
+look(pt, gg, ec, [neighbour(128)], t + 20 * DT, one_on_one=False)
+assert pt.get(kai) is not None and not pt.get(kai).seen_now, "Kai is hidden, not standing where the neighbour is"
+assert pt.get(other) is not None and pt.get(other).box == neighbour(128), "the neighbour kept their own number"
+print("a neighbour 112-144 px away cannot take her person's number OK")
+
+
+# 1j. The same thing counted over five minutes of a flickery detector (every body's box dies for
+#     2-4.5 s every few seconds, half the time leaving a head-only box), 2 and 3 people in view.
+def crowd_run(n, gap, seed, strict, secs=300.0):
+    """(share of frames the name 'kai' sits on someone else's body, share of frames her look is on Kai)."""
+    os.environ["VRCHAT_EYE_STRICT"] = "true" if strict else "false"
+    rng = random.Random(seed)
+    pt = PersonTracker()
+    gg = GroupGaze(pt, rng.random)
+    ec = EyeContact(pt, gg)
+    os.environ.pop("VRCHAT_EYE_STRICT")
+    spots = [320 - gap * (n - 1) / 2 + gap * i for i in range(n)]
+    state = [["on", 0.0] for _ in range(n)]
+    named, wrong, on_body, on_kai, frames, t = False, 0, 0, 0, 0, 0.0
+    while t < secs:
+        boxes = []
+        for i, cx in enumerate(spots):
+            st, until = state[i]
+            if t >= until:
+                if st == "on" and until > 0:
+                    st, until = ("head" if rng.random() < 0.5 else "off"), t + rng.uniform(2.2, 4.5)
+                else:
+                    st, until = "on", t + rng.uniform(2.5, 5.0)
+                state[i] = [st, until]
+            j = rng.uniform(-6, 6)
+            if st == "on":
+                boxes.append((cx - 45 + j, 60, cx + 45 + j, 330))
+            elif st == "head":
+                boxes.append((cx - 25 + j, 60, cx + 25 + j, 150))
+        pt.update(boxes, t, W)
+        ec.reacquire(t, W, one_on_one=False)
+        if not named and state[0][0] == "on":         # his nametag is read once, over his own box
+            named = gg.look_at("kai", spots[0] / (W / 2) - 1.0, W, t, "answering") is not None
+        target = gg.target(t, W, H)
+        ec.note(t, W)
+        frames += 1
+        carrier = pt.get(gg.bindings.get("kai"))
+        if carrier is not None and carrier.seen_now:
+            on_body += 1
+            wrong += min(range(n), key=lambda i: abs(carrier.cx - spots[i])) != 0
+        if target is not None:
+            on_kai += min(range(n), key=lambda i: abs(target.cx - spots[i])) == 0
+        t += DT
+    return wrong / max(1, on_body), on_kai / frames
+
+
+for n in (2, 3):
+    for gap in (112, 128, 144):
+        old = [crowd_run(n, gap, s, strict=False) for s in range(6)]
+        new = [crowd_run(n, gap, s, strict=True) for s in range(6)]
+        old_wrong, new_wrong = sum(r[0] for r in old) / 6, sum(r[0] for r in new) / 6
+        print(f"{n} people {gap} px apart: 'kai' on the wrong body {old_wrong * 100:3.0f}% -> {new_wrong * 100:3.1f}% "
+              f"of frames; her look on Kai {sum(r[1] for r in old) / 6 * 100:3.0f}% -> "
+              f"{sum(r[1] for r in new) / 6 * 100:3.0f}%")
+        assert old_wrong > 0.20, "the simulation reproduces the review's finding"
+        assert new_wrong < 0.02, (n, gap, new_wrong)
+print("five minutes of flicker with 2 and 3 people: his name stays on his body OK")
+
+
 # ── 2. Closed loop: the real perception loop + pose stream, a simulated camera and person ─────────
 # Camera: her head, pinhole, 90 deg wide and tall (driver_luna.cpp GetProjectionRaw is -1..1 both ways).
 # Body: a turn command of 1.0 rotates her 140 deg/s (assumed; only how far she swings depends on it).

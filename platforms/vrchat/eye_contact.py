@@ -25,8 +25,16 @@ EyeContact keeps the PERSON, not the number:
 
 Pure logic: time comes in through `now`; nothing here touches VRChat.
 
-Off: VRCHAT_EYE_CONTACT=false (the old behaviour, exactly). VRCHAT_VIEW_FOV=<degrees wide> fixes her
-view width instead of measuring it. VR mode only for the angles; the memory also works in Desktop mode.
+Next to other people (VRCHAT_EYE_STRICT, default on): a box that appears beside where her person
+stood is the neighbour, not her person. Before, any new box within a quarter of her view took over
+her person's number, so with two people 110-150 px apart the name tied to that number sat on the
+wrong body about a third of the time. Now, with more than one other player in the room, only a box
+on the spot where her person stood is them, and never one that is nearer to where somebody else
+stood; the tracker keeps everybody's place the same way (person_tracker.py, `strict`).
+
+Off: VRCHAT_EYE_CONTACT=false (the old behaviour, exactly). VRCHAT_EYE_STRICT=false: the old, wide
+"near enough is them" rule in a group. VRCHAT_VIEW_FOV=<degrees wide> fixes her view width instead of
+measuring it. VR mode only for the angles; the memory also works in Desktop mode.
 """
 from __future__ import annotations
 
@@ -43,6 +51,8 @@ HOLD_MAX_OFFSET = 0.7     # last seen further out than this (0 = centre, 1 = edg
 HOLD_MAX_SPEED = 0.25     # last seen moving sideways faster than this (view widths / s): they walked out
 REACQUIRE_DIST = 0.25     # a new box this close to where her person stood is them (share of view width)
 REACQUIRE_TURN_DIST = 0.6     # ...while her own body is turning
+SPOT_MIN = 0.05           # strict, in a group: a new box is them only on their own spot: within this of where
+SPOT_WIDTHS = 0.55        # ...they stood (share of view width), or this many of their own box widths
 UNITS_DEG = 34.0          # the rest of the body code measures bearings in units of 34 degrees
 DEFAULT_FOV_DEG = 90.0    # driver_luna's headset; VRChat's desktop default (60 high) is 92 wide
 SMOOTH = 0.45             # share of a new sighting in the smoothed bearing (the same as her gaze)
@@ -50,6 +60,11 @@ SMOOTH = 0.45             # share of a new sighting in the smoothed bearing (the
 
 def enabled() -> bool:
     return env_flag("VRCHAT_EYE_CONTACT")
+
+
+def strict() -> bool:
+    """A neighbour cannot take her person's number (see the top of this file)."""
+    return env_flag("VRCHAT_EYE_STRICT")
 
 
 class ViewScale:
@@ -144,6 +159,7 @@ class ViewScale:
 class EyeContact:
     def __init__(self, tracker: PersonTracker, group_gaze=None, view: ViewScale | None = None):
         self.tracker, self.group_gaze = tracker, group_gaze
+        self.strict = tracker.strict = strict()
         self.view = view or ViewScale()
         self.person_id: int | None = None     # the track that is her person right now
         self.last_seen = 0.0
@@ -177,7 +193,18 @@ class EyeContact:
         frame_w = max(1.0, frame_w)
         near = min(new, key=lambda t: abs(t.cx - old.cx))
         lasting = [t for t in new if t.hits >= 2]                        # not a one-frame flicker
-        if abs(near.cx - old.cx) <= (REACQUIRE_TURN_DIST if turning else REACQUIRE_DIST) * frame_w:
+        if self.strict and not one_on_one:
+            # Among other people: only a box on her person's own spot, and not one that is nearer
+            # to where somebody else was standing (that box is the somebody else).
+            others = [t for t in tr.tracks if t is not old and not t.seen_now and not t.stale]
+            reach = max(SPOT_MIN * frame_w, SPOT_WIDTHS * (old.box[2] - old.box[0]))
+            if turning and not others and len(new) == 1 and len(visible) == 1:
+                reach = REACQUIRE_TURN_DIST * frame_w        # she is turning and there is nobody to confuse them with
+            gap = abs(near.cx - old.cx)
+            if old.stale or gap > reach or any(abs(near.cx - t.cx) < gap for t in others):
+                return False
+            pick = near
+        elif abs(near.cx - old.cx) <= (REACQUIRE_TURN_DIST if turning else REACQUIRE_DIST) * frame_w:
             pick = near                       # right where they stood
         elif one_on_one and lasting and len(new) == len(visible):
             pick = max(lasting, key=_size)    # the only other player in the room: any body is them
@@ -220,7 +247,8 @@ class EyeContact:
 
     def with_speaker(self, now: float, bound_id: int | None, one_on_one: bool) -> bool:
         """Someone spoke and no body could be matched to them this instant: is it the person she is
-        already facing (so she must not turn her body away to look for them)?"""
+        already facing (so she must not turn her body away to look for them)?
+        one_on_one: the speaker is the only other player in the room (the caller checks the name)."""
         return self.holding(now) and (one_on_one or (bound_id is not None and bound_id == self.person_id))
 
     # ── where: their direction from her body, in real degrees ─────────────
