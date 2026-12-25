@@ -25,7 +25,7 @@ AI_VirtualYoutuber/
 ├── platforms/                    # BODIES & INTEGRATIONS (Each powered by luna/)
 │   ├── vrchat/                   # Autonomous 6-DOF SteamVR & OSC VRChat Companion
 │   │   ├── vrchat_luna.py        # Main autonomous VRChat runner (Eyes, Ears, Mind & Body loops)
-│   │   ├── osc.py                # 40Hz cosine-eased OSC locomotion, chatbox & Colibri Blind expressions
+│   │   ├── osc.py                # 40Hz cosine-eased OSC locomotion, chatbox, face & finger parameters
 │   │   ├── vr_tracker.py         # 60Hz procedural 6-DOF VR Head + Left/Right Hands animator (UDP :27015)
 │   │   ├── vision.py             # YOLOv8-nano real-time avatar tracking + Gemini/Qwen Vision + OpenCV
 │   │   ├── world_watcher.py      # Live VRChat output_log tailer (world changes & player joins/leaves)
@@ -101,9 +101,10 @@ Luna runs as an **independent player in her own VRChat window (`--profile=1`, OS
   - **`LUNA-HMD-001` (Virtual VR Headset):** Full 3D head tilting (cutesy-smug head cock), nodding, leaning forward/back, and neck rotation independent of her feet.
   - **`LUNA-CTRL-L` & `LUNA-CTRL-R` (Virtual Left & Right Hand Controllers):** Full 6-DOF 3D arm and hand IK control.
 - [`platforms/vrchat/vr_tracker.py`](platforms/vrchat/vr_tracker.py) streams 60 Hz 6-DOF poses (21 floats / 84-byte UDP packet on `127.0.0.1:27015`), driving:
-  - **2-Stage 3D VR Hug (`hug`):** Opens both arms wide (`0..0.85s`) while stepping closer, then leans in, wraps both arms around you, blushes (`BlushLock=True`), and gently sways side-to-side.
+  - **2-Stage 3D VR Hug (`hug`):** Opens both arms wide (`0..0.85s`) while stepping closer, then leans in, wraps both arms around you, and gently sways side-to-side.
   - **Conversational Hand-Talking:** Automatically raises and gestures with her hands and nods her head while her TTS voice is playing.
-  - **Expressive 3D VR Poses & `Colibri Blind` Reactions:** Sassy hands-on-hips (`stare_smug`), dramatic two-hand shrug (`sassy_react`), high 3D hand wave (`wave`), forward point & handheld stick prop (`point` / `stick` $\rightarrow$ `Sticc`), 3D chest clap (`clap`), overhead cheer (`cheer`), covering blushing cheeks (`blush` / `headpat`), nose boop (`boop`), and upper-body idol dance (`dance`).
+  - **Expressive 3D VR Poses:** Sassy hands-on-hips (`stare_smug`), dramatic two-hand shrug (`sassy_react`), high 3D hand wave (`wave`), forward point (`point` / `stick`), 3D chest clap (`clap`), overhead cheer (`cheer`), covering blushing cheeks (`blush` / `headpat`), nose boop (`boop`), and upper-body idol dance (`dance`).
+  - **Face & Fingers From Her Avatar File:** her `[emo:]` picks a face for a few seconds and each gesture a finger shape, through three synced parameters on her own avatar (`Luna/Face`, `Luna/HandL`, `Luna/HandR`). The mapping is data in `platforms/vrchat/avatars/<avatar id>.json` (`face.py`, `hands.py`).
 
 ### 2. AI Eyes (YOLOv8-Nano Real-Time Tracking + Multimodal Vision)
 - [`platforms/vrchat/vision.py`](platforms/vrchat/vision.py) captures Luna's VRChat window in the background via Win32 `PrintWindow` (`PW_RENDERFULLCONTENT`).
