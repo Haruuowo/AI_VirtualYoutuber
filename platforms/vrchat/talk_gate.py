@@ -11,10 +11,13 @@ passes 0.02 on any sound his microphone hears.
 The rule now, for each clip (decide()):
   1. old rule says no                          -> no (it is never MORE open than before)
   2. his microphone was switched on or off within the clip or 2.5 s of it (that is what holding
-     the talk key does), or the V key was down and his VRChat has never reported its microphone
-     at all (no OSC: the key is all there is to go by)
+     the talk key does), or the V key was down and his VRChat reports nothing at all (no OSC: the
+     key is all there is to go by)
                                                -> yes: push to talk, as before
-     (With his VRChat reporting, a V that switched nothing was typed somewhere else: step 4 decides.)
+     (With his VRChat reporting, a V that switched nothing was typed somewhere else: step 4 decides.
+     "Reporting" = it has told us the state of his microphone, or its meter is arriving. VRChat
+     only sends that state when it changes, so after a restart of her brain an open microphone is
+     never reported: the meter is.)
   3. his VRChat is not reporting a meter (OSC off, not in VRChat, no reading for a minute)
                                                -> yes: the old rule, rather than going deaf
   4. his avatar's voice meter HELD his talking level for 0.15 s within the clip (at least two
@@ -172,7 +175,8 @@ class TalkGate:
             return Heard(False, "muted", "your VRChat microphone is muted")
         if not enabled():
             return Heard(True, "old rule")
-        held = self.switch_ts if self.reports_mute else self.key_ts
+        reporting = self.reports_mute or now - self.meter.last_ts() <= LIVE_S
+        held = self.switch_ts if reporting else self.key_ts
         if now - held <= (now - start) + RECENT_S:
             return Heard(True, "talk key")
         if now - self.meter.last_ts() > LIVE_S:

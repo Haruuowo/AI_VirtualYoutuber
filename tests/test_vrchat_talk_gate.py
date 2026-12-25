@@ -237,6 +237,15 @@ assert play(ptt, typing(), [(-0.2, MUTE, False), (1.2, MUTE, True)]) == 1, "key 
 assert play(ptt, words(2)) == 0, "key up again: closed"
 print("push to talk, end to end: as before OK")
 
+# ... and what his VRChat really sends when her brain is restarted while it stays open (26 Dec notes:
+# the avatar meter arrives, the state of his microphone never does, because that is only sent on a change)
+silent = new_luna()
+assert play(silent, words(5), meter_talking(2.4)) == 1, "his avatar talks: heard, microphone state unknown or not"
+assert not silent.vrc_is_unmuted
+assert play(silent, typing(), meter_room(1.0)) == 0, "typing: the meter only showed the room"
+assert play(silent, words(1), meter_talking(0.42, peak=0.35, lag=0.15)) == 1, "a quick 'yes'"
+print("microphone state never reported: the meter decides OK")
+
 # From here on the rule itself
 from platforms.vrchat import speech_check, talk_gate  # noqa: E402
 
@@ -294,6 +303,12 @@ assert gate.decide(199.0, 200.0, 200.45, LEVEL).how == "talk key" and not gate.d
 gate = gate_with([(199.0 + 0.1 * i, 0.05) for i in range(20)], unmuted=True)
 gate.key(200.0)                                      # open microphone, a "v" typed in some other window
 assert not gate.decide(199.0, 200.0, 200.45, LEVEL).ok, "a typed v switched nothing in VRChat: the meter decides"
+gate = talk_gate.TalkGate(out=lambda _line: None)   # the same, his microphone's state never reported
+for i in range(40):
+    gate.voice(0.05, 197.0 + 0.1 * i)
+gate.proven = True
+gate.key(200.0)
+assert gate.decide(199.0, 200.0, 200.45, LEVEL).how == "not shown", "his VRChat reports a meter: a typed v is no talk key"
 gate = gate_with(trace(90.0, 1.0), unmuted=False)
 gate.mute(False, 300.0)                              # holding the key through a 6 s sentence, still holding
 assert gate.decide(300.2, 306.0, 306.45, LEVEL).ok, "long sentence, key still down"
