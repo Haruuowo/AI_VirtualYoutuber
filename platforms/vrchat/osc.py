@@ -557,6 +557,11 @@ def detect_movement_request(text: str) -> tuple[str | None, str | None]:
         action:      action name for VRChatOSC.perform() | None
     """
     low = text.lower().strip()
+    from platforms.vrchat import stop_phrases   # "stop" means stop; "don't follow me" is not "follow"
+    if stop_phrases.enabled():
+        stop, low = stop_phrases.read(low)
+        if stop:
+            return (stop, "stop")
 
     # Autonomy mode switches (controllable by voice or chatbox in-game!)
     if re.search(

@@ -19,6 +19,7 @@ from platforms.vrchat import eye_contact, head_radar, radar_face as rf, stay_clo
 from platforms.vrchat.group_gaze import GroupGaze  # noqa: E402
 from platforms.vrchat.osc import VRChatOSC  # noqa: E402
 from platforms.vrchat.person_tracker import PersonTracker  # noqa: E402
+from platforms.vrchat.skills import WALK_UP, engaged_skills  # noqa: E402
 
 _print = print
 T0 = 1000.0
@@ -349,7 +350,7 @@ def live(world, seconds=10.0, boxes=(), players=("Kai",), talked_ago=5.0, walkin
     running["world"] = world
     out = []
     vl.print = rf.print = lambda *a, **k: out.append(" ".join(str(x) for x in a))
-    vl.detect_avatars_yolo = lambda _img: list(boxes)
+    vl.detect_avatars_yolo = lambda _img: list(boxes(clock["t"] - T0) if callable(boxes) else boxes)
     luna = object.__new__(vl.LunaInVRChat)
     body = luna.osc = Body(world)
     luna.use_vr, luna.thinking, luna.speaking, luna._bg_tasks = True, False, False, set()
@@ -405,6 +406,18 @@ assert r.body.walking_into_turn and not any(r.body.walking_into_turn), "her legs
 # in front of her already: nothing changes, her camera does what it always did
 r = live(Spin(8.0, dist=1.1), boxes=[(250.0, 20.0, 390.0, 350.0, 0.6)])
 assert not r.world.turns and not any(line.startswith("[turn]") for line in r.out)
+# Someone 0.7 m in front of her (by her sensors), and her camera only catches a piece of them at the
+# right edge of her picture, then nothing: it used to "correct" her to the right and then search on
+edge = [(560.0, 60.0, 636.0, 300.0, 0.5)]
+for name, script, mode in (("a box at the edge of her picture", edge, False),
+                           ("a box at the edge, then nothing (the search turn)", lambda t: edge if t < 1.2 else [], True)):
+    os.environ["VRCHAT_RADAR_FACE"] = "false"
+    before = live(Spin(4.0, dist=0.7), boxes=script, walking=mode)
+    os.environ.pop("VRCHAT_RADAR_FACE")
+    assert before.world.turns, f"({name}: the script must make her camera turn her without the sensors)"
+    r = live(Spin(4.0, dist=0.7), boxes=script, walking=mode)
+    assert not r.world.turns and abs(r.end) <= 5.0, f"{name}: she stays facing the head in front of her ({r.world.turns})"
+    _print(f"  {name}: without the sensors her camera swung her {abs(before.end - 4.0):.0f} deg away; with them 0")
 # switched off
 os.environ["VRCHAT_RADAR_FACE"] = "false"
 assert rf.make(lambda name: None) is None
@@ -449,7 +462,47 @@ assert busy_face.steering() and rf.side_for(stub(behind_left, face=busy_face), -
     "while her sensors are turning her, nothing else turns her"
 assert abs(rf.nearest_m(stub(ahead)) - 0.7) < 0.05 and rf.nearest_m(stub({})) is None
 assert rf.nearest_m(stub(sensors(0.0, 2.9))) is None and rf.nearest_m(types.SimpleNamespace(radar_face=None)) is None
-_print("her camera's turns ask the sensors first OK")
+# "[eyes] turning left to find FaN514 5f16" while "[radar] nearest head 1.1 m, 156 deg right" (her console)
+def speaker_luna(values, players, seen_at=-0.9):
+    turns = []
+
+    async def turn(speed, duration):
+        turns.append((speed, duration))
+    luna = object.__new__(vl.LunaInVRChat)
+    luna.use_vr, luna._bg_tasks = True, set()
+    luna.osc = types.SimpleNamespace(turn=turn, _move_lock=asyncio.Lock(), vr_tracker=types.SimpleNamespace(head_yaw=lambda: 0.0))
+    luna.face_speaker_enabled, luna._facing, luna._approach_goal, luna._ema_ox = True, ("", 0.0), None, 0.0
+    luna._nametag_seen = {"fan514 5f16": (seen_at, clock["t"] - 4.0)}       # last read off to her left, not in view now
+    luna.world = types.SimpleNamespace(main_account="Kai", wrong_account=lambda: False, is_self=lambda n: False,
+                                       is_host_account=lambda n: False, snapshot=lambda: {"players": list(players)})
+    luna.person_tracker = PersonTracker()
+    luna.radar_face = rf.make(values.get)
+    return luna, turns
+
+
+clock["t"] = T0
+luna, turns = speaker_luna({}, ("FaN514 5f16", "Kai", "Mo"))
+asyncio.run(luna.face_speaker("FaN514 5f16"))
+assert [sp < 0 for sp, _d in turns] == [True], "no sensors: she turns left, where the nametag was (as before)"
+luna, turns = speaker_luna(sensors(156.0, 1.1), ("FaN514 5f16", "Kai", "Mo"))
+asyncio.run(luna.face_speaker("FaN514 5f16"))
+assert [sp > 0 for sp, _d in turns] == [True], f"a head 1.1 m behind her on the RIGHT: she turns right to find them ({turns})"
+luna, turns = speaker_luna(sensors(6.0, 0.8), ("FaN514 5f16",))
+asyncio.run(luna.face_speaker("FaN514 5f16"))
+assert not turns, "alone with them and they are in front of her by her sensors: no turning away to find them"
+# her will: no walking up to people with someone's head this close
+luna = object.__new__(vl.LunaInVRChat)
+luna._last_join, luna.games, luna.is_seated, luna.use_vr = ("FaN514 5f16", clock["t"] - 5.0), None, False, True
+luna._last_person_seen_ts, luna.last_user_activity = clock["t"] - 60.0, clock["t"] - 600.0
+luna.osc = types.SimpleNamespace(vr_tracker=types.SimpleNamespace(head_yaw=lambda: 0.0))
+luna.world = types.SimpleNamespace(snapshot=lambda: {"players": ["FaN514 5f16"]})
+luna.radar_face = rf.make({}.get)
+alone = luna._allowed_skills("roam", clock["t"])
+assert all(n in alone for n in WALK_UP), alone
+luna.radar_face = rf.make(sensors(100.0, 0.7).get)
+close = luna._allowed_skills("roam", clock["t"])
+assert not any(n in close for n in (*WALK_UP, "explore", "look_for_people")), f"a head 0.7 m away: {close}"
+_print("her camera's turns and her will ask the sensors first OK")
 
 # ── 12. The live recording of her ending up with her back to someone 0.7 m away ─────────────────
 # data/logs/radar_2026-12-26_01-53-12.jsonl from 183.9 s (01:57:22 in her console), running the code
@@ -483,7 +536,6 @@ TRACE = (
     (14.7, (0.7667, 0.666, 0.6476, 0.7942, 0.6145, 0.8585), 0.82, +156.2),
 )
 from platforms.vrchat import personal_space as ps  # noqa: E402
-from platforms.vrchat.skills import WALK_UP, engaged_skills  # noqa: E402
 
 
 def raw(row):
