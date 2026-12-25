@@ -76,7 +76,8 @@ Supporting modules:
 | `flags.py` | `env_flag(name, default)`: every on/off switch reads its value the same way. |
 | `quiet_mode.py` | "Stop talking" makes her go quiet until her name is said or a few minutes pass (`VRCHAT_QUIET_MODE`). |
 | `ear_gate.py`, `turn_taking.py`, `hearing.py` | Whose voice a heard line was, waiting until people stop talking, and hints for speech-to-text. |
-| `osc.py` | OSC out: walking/turning sticks with eased movement, chatbox, push-to-talk, avatar parameters (faces). |
+| `osc.py` | OSC out: walking/turning sticks with eased movement, chatbox, avatar parameters (faces). |
+| `mic_key.py` | Her talk key: opens her VRChat mic for each reply in either mic mode (Push to Talk or Toggle), checking her own mute state. |
 | `vr_tracker.py` | Procedural head + hand poses for every action: hug, wave, clap, dance, ... (no leg trackers) |
 | `natural_motion.py` | How she gets into those poses and what she does in between: springs with a wind-up and a small overshoot, a living idle (weight shifts, resting arm poses, glances, fidgets), hand strokes on stressed words, irregular listening nods. VR mode only. Off: `VRCHAT_NATURAL_MOTION=false`. |
 | `vision.py` | Window capture (Win32 `PrintWindow`), YOLOv8n detection, wall avoidance, cloud vision. |

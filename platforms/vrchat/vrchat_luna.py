@@ -48,7 +48,7 @@ from platforms.vrchat.person_tracker import PersonTracker  # noqa: E402
 from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_request  # noqa: E402
 from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_engaged_enabled  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
-from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, quiet_mode, turn_taking, voices  # noqa: E402
+from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat.launcher import (  # noqa: E402
@@ -986,6 +986,18 @@ class LunaInVRChat:
             log.exception("LLM generation failed")
         return spoken
 
+    def _talk_key(self):
+        """Her talk key (mic_key.py), or None when she never touches it (VRCHAT_PTT=false)."""
+        if not self.use_ptt:
+            return None
+        key = getattr(self, "_mic_key", None)
+        if key is None:
+            avatar = getattr(self, "avatar", None)      # VRChat reports her own mute state there
+            key = self._mic_key = mic_key.MicKey(
+                lambda v: self.osc.client.send_message("/input/Voice", v),
+                (lambda: avatar.get("MuteSelf")) if avatar is not None else (lambda: None))
+        return key
+
     async def _speak_stream(
         self,
         sentences,
@@ -1001,13 +1013,7 @@ class LunaInVRChat:
         """
         spoken: list[str] = []
         shown: list[str] = []
-        ptt = {"open": False}
-
-        def open_ptt():
-            if self.use_ptt and not ptt["open"]:
-                # Held from her first sentence through the whole reply
-                self.osc.client.send_message("/input/Voice", 1)
-                ptt["open"] = True
+        mic = self._talk_key()      # opens her VRChat mic for the whole reply, in either mic mode
 
         def on_segment_start(samples, meta):  # player thread: this segment's audio is starting NOW
             text, emo = meta
@@ -1048,7 +1054,8 @@ class LunaInVRChat:
             if self.voice:
                 player = self.voice.open_player(on_segment_start)
             self.osc.vr_tracker.set_speaking(True, voiced=player is not None)
-            open_ptt()
+            if mic is not None:
+                await mic.open()
             item, idx = first, 0
             while item is not None:
                 text, emo = item
@@ -1064,6 +1071,8 @@ class LunaInVRChat:
                     if timing is not None and idx == 0:
                         timing["tts"] = time.time()
                     if seg is not None:
+                        if mic is not None:
+                            await mic.verify()      # still muted in VRChat? press again before the audio
                         player.put(seg, (text, emo))
                     else:
                         self.osc.send_chatbox(text[:CHATBOX_LIMIT])
@@ -1093,9 +1102,8 @@ class LunaInVRChat:
             # Settle back to her resting smug look / neutral posture
             self.osc.vr_tracker.set_emotion("neutral")
             self.osc.apply_emotion_face("smug")
-            if ptt["open"]:
-                await asyncio.sleep(0.35)
-                self.osc.client.send_message("/input/Voice", 0)
+            if mic is not None:
+                await mic.close()
             self.speaking = False
             self._last_speak_end_ts = time.time()
             self.last_activity = self._last_speak_end_ts
@@ -2153,7 +2161,7 @@ class LunaInVRChat:
         print(f"  6-DOF VR  : Streaming 60Hz Head + Hands -> UDP 127.0.0.1:27015 (driver_luna)")
         print(f"  Autonomy  : {'ON (' + snap['mode'].upper() + ' mode)' if self.autonomy_enabled else 'OFF (manual)'}")
         print(f"  Voice Out : {'OFF (chatbox only)' if not self.voice else ' + '.join(x for x in (self.voice.audio_device, self.voice.mirror_device) if x)}")
-        print(f"  PTT       : {'ON (/input/Voice held while speaking)' if self.use_ptt else 'OFF (--no-ptt / VRCHAT_PTT=false)'}")
+        print(f"  Talk key  : {'ON (/input/Voice; works with Push to Talk and Toggle)' if self.use_ptt else 'OFF (--no-ptt / VRCHAT_PTT=false)'}")
         ear_mode_lbl = "VRC TALK ONLY (Hold V in VRChat | Press F8 to toggle)" if self.vrc_talk_only else "ALWAYS LISTEN (Open Mic | Press F8 to toggle)"
         print(f"  Ears      : {'ON [' + ear_mode_lbl + ']' if self.args.listen else 'OFF (use --listen)'}")
         if not self.args.listen:

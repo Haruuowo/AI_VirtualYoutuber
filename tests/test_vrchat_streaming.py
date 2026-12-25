@@ -131,6 +131,22 @@ async def main():
     assert "chatbox:Wait, seriously?! You built a robot." in names
     print("timing marks:", {k: round(v - timing['spoke_end'], 2) for k, v in timing.items()})
     assert all(k in timing for k in ("llm", "tts", "voice"))
+
+    # Her talk key follows what VRChat reports about her own mic (mic_key.py), in her real speaking code
+    async def say_again(mute_self, ptt=True):
+        del events[:]
+        luna.use_ptt, luna._mic_key = ptt, None
+        luna.avatar = types.SimpleNamespace(get=lambda name, default=None: mute_self if name == "MuteSelf" else default)
+        await luna._generate_and_speak("hey", "Kai", tag="luna", timing=dict(timing))
+        return [w for _, w in events if w.startswith("osc:/input/Voice")]
+
+    assert await say_again(False) == [], "Toggle mode with her mic open: the key is left alone"
+    keys = await say_again(True)            # VRChat keeps saying she is muted: she presses again, then gives up
+    assert keys[0] == "osc:/input/Voice=1" and keys[-1] == "osc:/input/Voice=0"
+    assert keys.count("osc:/input/Voice=1") == 1 + vl.mic_key.MAX_FIXES, keys
+    assert await say_again(None) == ["osc:/input/Voice=1", "osc:/input/Voice=0"], "no report yet: press and let go"
+    assert await say_again(True, ptt=False) == [], "VRCHAT_PTT=false: she never touches the key"
+    print("talk key OK")
     print("\nALL STREAMING CHECKS PASSED")
 
 
