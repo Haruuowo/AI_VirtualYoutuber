@@ -24,6 +24,7 @@ print("noisy loggers OK")
 # 2. Groq STT 429 on the accurate model -> the fast model (separate limit) -> Google STT right away,
 #    and Google only for STT_RATE_LIMIT_PAUSE_S after
 os.environ["GROQ_API_KEY"] = os.environ.get("GROQ_API_KEY") or "test-key"
+os.environ["VRCHAT_EARS_LOG"] = "false"   # speech_check.py: no notes file from a test
 calls = {"groq": 0, "google": 0}
 
 

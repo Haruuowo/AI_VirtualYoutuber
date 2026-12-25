@@ -49,6 +49,7 @@ from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_reque
 from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_engaged_enabled  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
 from platforms.vrchat import radar_log  # noqa: E402
+from platforms.vrchat import speech_check  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
@@ -340,6 +341,7 @@ class LunaInVRChat:
                         self.last_vrc_talk_ts = time.time()
 
                 def _on_voice(_addr, val):
+                    self._kai_voice_msg_ts = time.time()   # the meter is reporting (speech_check.py)
                     try:
                         if float(val) > 0.02:
                             self.last_vrc_talk_ts = time.time()
@@ -622,17 +624,39 @@ class LunaInVRChat:
 
     _WHISPER_NOISE = {"", ".", "...", "you", "you.", "thank you", "thank you.", "thanks for watching", "thanks for watching!"}
 
-    def _stt_prompt(self) -> str:
-        """Names in the room + Luna's last line, for speech-to-text (hearing.py)."""
+    def _stt_prompt(self, hint: bool = True) -> str:
+        """Names in the room + Luna's last line (hint=False: names only), for speech-to-text (hearing.py)."""
         try:
             names = [HOST_NAME, *self.world.other_players()]
             lines = list(getattr(self.ai, "variety").lines)
-            return hearing.stt_prompt(names, lines[-1] if lines else None)
+            return hearing.stt_prompt(names, lines[-1] if lines and hint else None)
         except Exception:
             return hearing.stt_prompt([HOST_NAME])
 
-    def _transcribe_audio(self, rec, audio_data) -> str:
-        """Uses fast Groq whisper-large-v3-turbo (~0.18s) when GROQ_API_KEY is set, else Google STT."""
+    def _mic_evidence(self, audio, t_heard: float, pause_s: float) -> dict:
+        """What else is known about a microphone clip (speech_check.py): was your avatar's voice meter
+        up during it, was she talking herself."""
+        try:
+            span = len(audio.frame_data) / float(audio.sample_rate * audio.sample_width)
+            meter_live = self.vrc_is_unmuted and t_heard - getattr(self, "_kai_voice_msg_ts", 0.0) < 10.0
+            return speech_check.gather(
+                t_heard - span, t_heard - pause_s, meter=self._kai_voice_log, meter_live=meter_live,
+                own=self._self_voice_log, speaking=self.speaking, spoke_end=self._last_speak_end_ts)
+        except Exception:
+            return {}
+
+    def _transcribe_audio(self, rec, audio_data, source: str = "mic", evidence: dict | None = None) -> str:
+        """Uses fast Groq whisper-large-v3-turbo (~0.18s) when GROQ_API_KEY is set, else Google STT.
+        source "mic": checked for phantom speech (speech_check.py, "" = not someone speaking);
+        "world" (her VRChat ears): as it always was."""
+        check = None
+        if source == "mic" and speech_check.enabled():
+            check = getattr(self, "_speech_check", None)
+            if check is None:
+                check = self._speech_check = speech_check.MicCheck()
+        clip = check.start(audio_data, evidence) if check else None
+        if check and check.skip(clip):
+            return ""   # a tick or the fan: not worth a speech-to-text call
         groq_key = os.getenv("GROQ_API_KEY", "").strip()
         # Rate limited (429): Google STT for a bit instead of 3 s retries that delay every reply
         if groq_key and time.time() >= getattr(self, "_groq_stt_cooldown_until", 0.0):
@@ -644,23 +668,24 @@ class LunaInVRChat:
                     self._groq_stt = client
                 wav_bytes = audio_data.get_wav_data(convert_rate=16000, convert_width=2)
                 # Context tips Whisper toward the right sound-alike: who's here + what she just said
-                prompt = self._stt_prompt()
+                prompt = self._stt_prompt(hint=check.wants_hint(clip) if check else True)
                 resp = None
+                create = client.audio.transcriptions.create
                 for i, model in enumerate(hearing.stt_models()):
                     try:
-                        resp = client.audio.transcriptions.create(
-                            file=("speech.wav", wav_bytes), model=model, language="en",
-                            **({"prompt": prompt} if prompt else {}),
-                        )
+                        kw = dict(file=("speech.wav", wav_bytes), model=model, language="en",
+                                  **({"prompt": prompt} if prompt else {}))
+                        resp = check.ask(create, **kw) if check else create(**kw)
                         break
                     except Exception as e:
                         last = i == len(hearing.stt_models()) - 1
                         if last or not ("429" in str(e) or "rate_limit" in str(e).lower()):
                             raise
                 text = (getattr(resp, "text", None) or "").strip()
-                if text.lower() in self._WHISPER_NOISE or hearing.is_prompt_echo(text, prompt):
-                    return ""
-                return text
+                stock = text.lower() in self._WHISPER_NOISE or hearing.is_prompt_echo(text, prompt)
+                if check:
+                    return check.judge(text, clip, resp, model, stock=stock)
+                return "" if stock else text
             except Exception as e:
                 if "429" in str(e) or "rate_limit" in str(e).lower():
                     self._groq_stt_cooldown_until = time.time() + STT_RATE_LIMIT_PAUSE_S
@@ -675,9 +700,10 @@ class LunaInVRChat:
                 rec = sr.Recognizer()
                 self._fallback_recognizer = rec
         try:
-            return rec.recognize_google(audio_data)
+            text = rec.recognize_google(audio_data)
         except sr.UnknownValueError:
-            return ""
+            text = ""
+        return check.judge(text, clip, None, "google") if check else text
 
     def _start_stt_listener(self, device_query: str, speaker_label: str, tag: str):
         """Runs the background Speech-to-Text listener on your microphone (the only device she listens to;
@@ -717,7 +743,8 @@ class LunaInVRChat:
                         if tag == "mic" and self.vrc_talk_only:
                             if not self.vrc_is_unmuted and (time.time() - self.last_vrc_talk_ts > 2.5):
                                 continue
-                        text = self._transcribe_audio(rec, audio)
+                        text = self._transcribe_audio(
+                            rec, audio, evidence=self._mic_evidence(audio, t_heard, rec.pause_threshold))
                         timing = {
                             "src": "mic" if tag == "mic" else "",
                             # listen() returns after pause_threshold of silence, so speech really ended earlier
@@ -853,7 +880,7 @@ class LunaInVRChat:
                     voice_fut = (voice_pool.submit(self.voice_embedder.embed, pcm, rate)
                                  if self.voice_embedder.available() and self.world.other_players() else None)
                     audio_data = sr.AudioData(pcm, sample_rate=rate, sample_width=2)
-                    text = self._transcribe_audio(None, audio_data)
+                    text = self._transcribe_audio(None, audio_data, source="world")
                     timing = {"src": "world", "spoke_end": t_spoke_end, "heard": t_heard, "stt": time.time()}
                     if not text:
                         continue
