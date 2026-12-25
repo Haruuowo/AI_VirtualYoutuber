@@ -51,6 +51,9 @@ data/logs/
 # Motion paths exported from Unity (trial; third-party motion data, not redistributed)
 data/motion_clips/
 
+# Measured proportions of the owner's own uploaded avatars (file names are their avatar ids)
+data/avatar_fit/
+
 # Native build artifacts (OpenVR driver)
 *.obj
 *.lib

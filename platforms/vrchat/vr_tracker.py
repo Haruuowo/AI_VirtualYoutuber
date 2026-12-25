@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 
-from platforms.vrchat import motion_clips, natural_motion
+from platforms.vrchat import body_fit, motion_clips, natural_motion
 
 # Poses below are authored for a 1.68m eye height; everything above the floor is shifted to her real one
 AUTHORED_EYE_HEIGHT = 1.68
@@ -154,6 +154,8 @@ class VirtualVRPoseController:
         self._gesture_key: tuple[str, float] = ("idle", 0.0)   # which gesture the wind-up below belongs to
         self._windup_start: list[float] | None = None     # her pose when that gesture began
         self._windup_t0 = 0.0
+        # The proportions of the avatar she is wearing (body_fit.py); None = her poses go out as written
+        self.body_fit: body_fit.Fit | None = None
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.speaking = False
         self.paused = False  # set by the wrong-account guard
@@ -804,14 +806,32 @@ class VirtualVRPoseController:
         """One frame. If the natural-movement code ever raises, her body must not freeze mid-stream:
         natural movement is switched off for the rest of this run and the frame is done the old way."""
         try:
-            return self._compute_poses(t)
+            out = self._compute_poses(t)
         except Exception as e:
             if not self.natural:
                 raise
             self.natural = False
             print(f"[body] natural movement switched off after an error ({type(e).__name__}: {e}); "
                   "she moves the old way until the next restart")
-            return self._compute_poses(t)
+            out = self._compute_poses(t)
+        return self._fit_to_body(out)
+
+    def set_body_fit(self, fit: "body_fit.Fit | None") -> None:
+        """The proportions of the avatar she now wears (None = an avatar nobody measured). Off: VRCHAT_BODY_FIT=false."""
+        self.body_fit = fit if fit is not None and body_fit.enabled() else None
+
+    def _fit_to_body(self, floats: list[float]) -> list[float]:
+        """Last step before the pose is streamed: her hands at the same share of THIS avatar's arm reach."""
+        fit = self.body_fit
+        if fit is None:
+            return floats
+        try:
+            return body_fit.fit_hands(floats, fit, self.eye_height)
+        except Exception as e:
+            self.body_fit = None
+            print(f"[body] body fit switched off after an error ({type(e).__name__}: {e}); "
+                  "her poses go out as written until she changes avatar or restarts")
+            return floats
 
     def _loop(self):
         sent_pause_packet = False

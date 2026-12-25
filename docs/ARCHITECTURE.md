@@ -91,6 +91,7 @@ Supporting modules:
 | `avatar_profile.py` | Reads VRChat's OSC config for her current avatar (`LocalLow/VRChat/VRChat/OSC/usr_*/Avatars/<id>.json`) so `osc.py` only sends parameters the avatar has, as the right type. Optional per-avatar faces/emotes in `data/avatars/<id>.json`. Reloads on avatar change. |
 | `touch.py` | Reacts to headpats, boops and slaps instantly (no LLM), then says one short line. |
 | `head_radar.py` | Works out where the nearest other player's head is (direction and distance, in her head's frame) from six proximity sensors built into her avatar (`Radar/R L U D F B`, read through `avatar_sense.py`). Pure maths; `None` on an avatar without the sensors (`VRCHAT_HEAD_RADAR`). Not yet wired into her gaze or walking. |
+| `body_fit.py` | Resizes her arm poses to the avatar she is wearing: each hand keeps the same share of the arm's reach, from that avatar's own shoulder, so a short-armed avatar is not overstretched. Measurements come from the Unity bench report via `scripts/avatar_fit_from_unity.py` into `data/avatar_fit/<avatar_id>.json`; the last step of the pose stream in `vr_tracker.py`. No file for the worn avatar = poses unchanged. Off: `VRCHAT_BODY_FIT=false`. |
 | `games.py` | Voice mini-games. The game state lives in Python, and the brain only gets a short `[Game: ...]` note. |
 | `world_watcher.py` | Reads VRChat's `output_log` (read-only) to know the world and who joins or leaves. |
 | `openvr_driver/` | C++ SteamVR driver (`driver_luna.cpp` → `driver_luna.dll`) and its installer. |
