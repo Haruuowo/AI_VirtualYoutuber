@@ -59,7 +59,8 @@ from platforms.vrchat.launcher import (  # noqa: E402
     mute_luna_vrchat_process, travel_luna_to_instance,
 )
 from platforms.vrchat.avatar_profile import (  # noqa: E402
-    avatar_profile_enabled, load_avatar, startup_avatar_id,
+    ConfigWatch, avatar_profile_enabled, load_avatar, load_avatar_data, luna_params, startup_avatar_id,
+    touch_sensors,
 )
 from platforms.vrchat.games import GameManager, games_enabled  # noqa: E402
 from platforms.vrchat.touch import TouchReactor, touch_enabled  # noqa: E402
@@ -284,6 +285,7 @@ class LunaInVRChat:
         self._nametag_seen: dict[str, tuple[float, float]] = {}
         self._facing: tuple[str, float] = ("", 0.0)
         self.touch = TouchReactor(self)
+        self.avatar_watch = ConfigWatch()   # says once when VRChat's saved OSC list is older than her avatar
         if getattr(args, "no_ptt", False):
             self.use_ptt = False
         elif getattr(args, "ptt", False):
@@ -1112,9 +1114,9 @@ class LunaInVRChat:
             if player is not None:
                 player.stop_now()
             self.osc.vr_tracker.set_speaking(False)
-            # Settle back to her resting smug look / neutral posture
+            # Settle back to her normal face, relaxed hands and neutral posture
             self.osc.vr_tracker.set_emotion("neutral")
-            self.osc.apply_emotion_face("smug")
+            self.osc.settle_look()
             if mic is not None:
                 await mic.close()
             self.speaking = False
@@ -1146,18 +1148,21 @@ class LunaInVRChat:
     # ── Her avatar's parameter list (avatar_profile.py) ────────────────────
 
     def load_avatar_profile(self, avatar_id: str, retry: bool = True) -> bool:
-        """Reads VRChat's OSC config for this avatar so osc.py only sends parameters it really has."""
+        """Reads VRChat's OSC config for this avatar so osc.py only sends parameters it really has,
+        and our own notes on it (platforms/vrchat/avatars/) for her face, fingers and touch sensors."""
         profile = load_avatar(avatar_id)
+        data = load_avatar_data(avatar_id)
+        self.osc.set_avatar(profile, data)  # no profile = unknown avatar: send everything
+        self.touch.set_sensors(touch_sensors(data))
+        self.avatar_watch.loaded(avatar_id, profile, data)
         if profile is None:
-            self.osc.set_avatar(None)  # unknown avatar: send everything, as before profiles existed
             # VRChat writes a brand-new avatar's config a moment after switching: look again once
             if retry and self.loop is not None:
                 self.loop.call_later(4.0, self.load_avatar_profile, avatar_id, False)
             else:
                 print(f"[avatar] no OSC config for {avatar_id}; sending all parameters as before")
             return False
-        self.osc.set_avatar(profile)
-        print(f"[avatar] {profile.summary()}")
+        print(f"[avatar] {profile.summary(luna_params(data)[0])}")
         return True
 
     # ── Body awareness: her avatar's own parameters (AvatarSense) ──────────
@@ -1510,23 +1515,23 @@ class LunaInVRChat:
             context=self._crowd_context(user),
         )
 
-    # ── Liveliness: blinking + attentive listening nods ────────────────────
+    # ── Liveliness: face moments, finger life + attentive listening nods ───
 
     async def life_loop(self):
         """
-        10 Hz: natural blinking, and listening nods whenever someone else is talking
-        (Kai: V key / his VRChat voice parameter; friends: speaker audio) while Luna is quiet.
+        10 Hz: ends her face moments and hand shapes on time (face.py, hands.py; her avatar blinks
+        by itself), and listening nods whenever someone else is talking (Kai: V key / his VRChat
+        voice parameter; friends: speaker audio) while Luna is quiet.
         """
-        next_blink_ts = time.time() + random.uniform(3.8, 6.8)
         while True:
             await asyncio.sleep(0.1)
             now = time.time()
-            if now >= next_blink_ts and not self.speaking:
-                next_blink_ts = now + random.uniform(3.8, 6.8)
-                try:
-                    await self.osc.trigger_colibri_blink()
-                except Exception:
-                    log.debug("blink failed", exc_info=True)
+            try:
+                self.osc.tick_look(calm=not self.speaking)
+                if self.avatar_watch.due(now):      # VRChat renewed a stale OSC list: read it again
+                    self.load_avatar_profile(self.avatar_watch.avatar_id, retry=False)
+            except Exception:
+                log.debug("look tick failed", exc_info=True)
             others_talking_ts = max(self.last_vrc_talk_ts, self._world_voice_log.last())
             listening = (
                 not self.speaking
@@ -1642,7 +1647,6 @@ class LunaInVRChat:
         when nobody is around is her will's job (autonomy_loop, skills.py); with VRCHAT_WILL=false
         she simply stays where she is.
         """
-        self.osc.apply_cutesy_smug_face(blush=0.4, happy=True, sleepy_smug=True)
         while True:
             await asyncio.sleep(random.uniform(6.0, 10.5))
             # Never wander off while she's thinking of a reply, talking, or about to answer someone
@@ -2239,7 +2243,8 @@ class LunaInVRChat:
             touch = touch_enabled()
             if touch:
                 self.touch.attach(self.avatar)
-            print(f"[avatar] listening on 127.0.0.1:{self.avatar.port} (touch {'ON' if touch else 'OFF'}"
+            touch_lbl = "OFF" if not touch else ("ON" if self.touch.sensors else "ON, no touch sensors on this avatar")
+            print(f"[avatar] listening on 127.0.0.1:{self.avatar.port} (touch {touch_lbl}"
                   f", body sense {'ON' if self.body_sense_enabled else 'OFF'}"
                   f"{', debug' if self.avatar.debug else ''})")
             if self.body_sense_enabled:

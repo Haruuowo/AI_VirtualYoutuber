@@ -88,7 +88,7 @@ REPLY_TOKENS = _reply_tokens()
 
 VALID_ACTIONS = {
     "stare_smug", "point", "blush", "wave", "clap", "cheer", "dance",
-    "backflip", "sad_kick", "play_dead", "cutesy_idle", "step_back",
+    "cutesy_idle", "step_back",
     "curious_approach", "walk_forward", "walk_back", "look_around",
     "wander_step", "turn_left", "turn_right", "spin", "happy_hop", "stop",
     "headpat", "boop", "sassy_react", "stick", "hug",

@@ -1,0 +1,88 @@
+{
+  "_about": "What Luna's code knows about this avatar (her own upload of Yumeka, named LUNA). Read by avatar_profile.load_avatar_data(); face.py, hands.py and touch.py each take their section. A new avatar is a new file named <avatar id>.json in this folder, not a code change. No model files here: names and numbers only.",
+  "id": "avtr_83698850-8939-4a3d-8eaf-ac3c710f950c",
+  "name": "LUNA (Yumeka)",
+
+  "face": {
+    "_about": "One synced Int picks the expression: 0 = normal face (eyes track people, blinking), 1..24 = one expression each (the list built in Unity; '><' stands for the angle brackets in the last two names). A look is a face name ('normal' = 0) or {face, overlays, weight}. Faces are moments: hold_s seconds at most, linger_s after her last word, and the same emotion again inside one reply only after repeat_gap_s.",
+    "param": "Luna/Face",
+    "neutral": 0,
+    "hold_s": 3.5,
+    "linger_s": 0.8,
+    "repeat_gap_s": 8.0,
+    "faces": {
+      "Angry": 1, "Aozame": 2, "Be-": 3, "Big_Smile": 4, "Close_Eye": 5, "Doya": 6, "Guruguru": 7,
+      "Jito_Smile": 8, "Joy": 9, "Kirakira": 10, "Nagomi": 11, "Niya": 12, "O_O": 13, "Puku-": 14,
+      "Sad": 15, "Sleepy": 16, "Surprise": 17, "Tear_1": 18, "Tear_2": 19, "Tehepero": 20, "Waru": 21,
+      "White_Eye": 22, "><_Happy": 23, "><_Hau": 24
+    },
+    "overlays": {
+      "blush": "Face/Cheek",
+      "sweat": "Face/Sweat",
+      "sparkle": "Face/KirakiraEye"
+    },
+    "emotions": {
+      "neutral":   ["normal"],
+      "happy":     [{"face": "Big_Smile", "weight": 3}, {"face": "Joy", "weight": 2}, {"face": "Kirakira", "weight": 1}],
+      "excited":   [{"face": "Kirakira", "weight": 3}, {"face": "><_Happy", "weight": 2}, {"face": "Big_Smile", "weight": 1}],
+      "smug":      [{"face": "Doya", "weight": 3}, {"face": "Jito_Smile", "weight": 2}],
+      "teasing":   [{"face": "Niya", "weight": 3}, {"face": "Waru", "weight": 2}, {"face": "Jito_Smile", "weight": 1}],
+      "annoyed":   [{"face": "Puku-", "weight": 3}, {"face": "Angry", "weight": 1}],
+      "surprised": [{"face": "Surprise", "weight": 3}, {"face": "O_O", "weight": 2}, {"face": "Aozame", "overlays": ["sweat"], "weight": 1}],
+      "sad":       [{"face": "Sad", "weight": 3}, {"face": "Tear_1", "weight": 1}],
+      "soft":      [{"face": "normal", "overlays": ["blush"], "weight": 2}, {"face": "Nagomi", "overlays": ["blush"], "weight": 1}],
+      "curious":   [{"face": "normal", "weight": 2}, {"face": "normal", "overlays": ["sparkle"], "weight": 1}]
+    },
+    "actions": {
+      "_about": "The face for a gesture she makes while NOT talking (while she talks, the sentence's emotion decides).",
+      "wave": ["Big_Smile"],
+      "clap": ["Joy"],
+      "cheer": ["><_Happy"],
+      "dance": ["Joy"],
+      "high_five": ["Big_Smile"],
+      "air_punch": ["><_Happy"],
+      "happy_hop": ["><_Happy"],
+      "flex": ["Doya"],
+      "shrug_big": ["Jito_Smile"],
+      "sassy_react": ["Puku-"],
+      "spin": ["Guruguru"],
+      "hug": ["Joy"],
+      "blush": [{"face": "><_Hau", "overlays": ["blush"]}],
+      "headpat": [{"face": "Nagomi", "overlays": ["blush"]}]
+    }
+  },
+
+  "hands": {
+    "_about": "Two synced Ints pick each hand's finger shape, in VRChat's own gesture numbering. Per action: the shape for each hand that makes the gesture (the other stays relaxed); which hand follows the poses in vr_tracker.py. Idle: now and then one hand takes one of the idle shapes for hold_s seconds, every every_s seconds (both ranges are [shortest, longest]).",
+    "left": "Luna/HandL",
+    "right": "Luna/HandR",
+    "shapes": {"relaxed": 0, "fist": 1, "open": 2, "point": 3, "peace": 4, "rock": 5, "gun": 6, "thumbs_up": 7},
+    "actions": {
+      "wave": {"right": "open"},
+      "high_five": {"right": "open"},
+      "point": {"right": "point"},
+      "boop": {"right": "point"},
+      "stick": {"right": "fist"},
+      "air_punch": {"left": "fist", "right": "fist"},
+      "flex": {"left": "fist", "right": "fist"},
+      "squat_bounce": {"left": "fist", "right": "fist"},
+      "stare_smug": {"left": "fist", "right": "fist"},
+      "clap": {"left": "open", "right": "open"},
+      "cheer": {"left": "open", "right": "open"},
+      "blush": {"left": "open", "right": "open"},
+      "headpat": {"left": "open", "right": "open"},
+      "hug": {"left": "open", "right": "open"},
+      "shrug_big": {"left": "open", "right": "open"},
+      "sassy_react": {"left": "open", "right": "open"},
+      "dance": {"left": "open", "right": "peace"}
+    },
+    "idle": {"shapes": ["open"], "every_s": [20, 45], "hold_s": [2.0, 4.5]}
+  },
+
+  "touch": {
+    "_about": "Contact receivers on the avatar that mean someone touched her: avatar parameter name -> headpat | boop | slap (touch.py). None are built yet; add them here once they exist in Unity.",
+    "sensors": {}
+  },
+
+  "reads": ["Radar/R", "Radar/L", "Radar/U", "Radar/D", "Radar/F", "Radar/B"]
+}

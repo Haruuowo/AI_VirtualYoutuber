@@ -14,7 +14,11 @@ Supported native VRChat OSC endpoints used here:
     /input/Jump             int   (1 then 0)      jump
     /input/Run              int   (1 or 0)        sprint toggle
     /input/Voice            int   (1 or 0)        push-to-talk / mic toggle
-    /avatar/parameters/*    any                   custom avatar emotes
+    /avatar/parameters/*    any                   her face and fingers (face.py, hands.py)
+
+Nothing here knows a particular avatar. Which parameter is her face and which are her hands comes
+from platforms/vrchat/avatars/<avatar id>.json (see avatar_profile.py); on an avatar without such
+a file she still walks, talks and poses, and simply sends no avatar parameters.
 """
 import asyncio
 import math
@@ -27,7 +31,9 @@ import time
 import logging
 
 from pythonosc.udp_client import SimpleUDPClient
-from platforms.vrchat.avatar_profile import AvatarProfile
+from platforms.vrchat.avatar_profile import AvatarProfile, luna_params
+from platforms.vrchat.face import Face, FaceMap
+from platforms.vrchat.hands import HandMap, Hands
 from platforms.vrchat.motion import HUG_STOP_HR, ramp_step
 from platforms.vrchat.vr_tracker import VirtualVRPoseController
 
@@ -38,40 +44,11 @@ USER_OSC_PORT = 9000         # VRChat's standard port = the user's own VRChat: n
 CHATBOX_LIMIT = 144          # VRChat hard limit per chatbox message
 PAGE_DELAY = 2.2             # VRChat rate-limits the chatbox; ~2s between pages is safe
 
-# Luna's [emo:x] -> Colibri Blind face parameters (apply_cutesy_smug_face kwargs).
-# Emotion indices follow how existing gestures use them: 1 relaxed/smug, 2 joyful, 3 bashful,
-# 4 playful, 5 shocked/sassy. Tune here if a face looks off on the avatar.
-EMOTION_FACE = {
-    "neutral":   dict(blush=0.35, happy=True,  sleepy_smug=False, emotion_idx=1),
-    "happy":     dict(blush=0.45, happy=True,  sleepy_smug=False, emotion_idx=2),
-    "excited":   dict(blush=0.55, happy=True,  sleepy_smug=False, emotion_idx=2, exp_mod_r=True),
-    "smug":      dict(blush=0.42, happy=True,  sleepy_smug=True,  emotion_idx=1),
-    "teasing":   dict(blush=0.50, happy=True,  sleepy_smug=True,  emotion_idx=4, exp_mod_r=True),
-    "annoyed":   dict(blush=0.20, happy=False, sleepy_smug=True,  emotion_idx=5, exp_mod_l=False, exp_mod_r=True),
-    "surprised": dict(blush=0.30, happy=False, sleepy_smug=False, emotion_idx=5),
-    "sad":       dict(blush=0.15, happy=False, sleepy_smug=True,  emotion_idx=1, exp_mod_l=False),
-    "soft":      dict(blush=0.80, happy=True,  sleepy_smug=True,  emotion_idx=3),
-    "curious":   dict(blush=0.35, happy=True,  sleepy_smug=False, emotion_idx=1, exp_mod_r=True),
-}
-
 # How long each 6-DOF pose is held (default 2.6 s)
 POSE_SECONDS = {"dance": 5.5, "hug": 3.8, "high_five": 2.4, "flex": 2.8, "air_punch": 2.2,
                 "squat_bounce": 2.4, "shrug_big": 2.2, "crouch": 3.4, "sit_floor": 6.0}
-# Desktop mode has no arms/head to pose, so actions fall back to VRChat's built-in emotes:
-# VRCEmote 1 wave, 2 clap, 3 point, 4 cheer, 5 dance, 6 backflip, 7 sad kick, 8 die.
-DESKTOP_EMOTE = {"wave": 1, "clap": 2, "point": 3, "cheer": 4, "dance": 5, "backflip": 6, "sad_kick": 7,
-                 "play_dead": 8, "high_five": 1, "flex": 4, "air_punch": 4, 
-                 "hug": 4, "blush": 7, "stick": 3}
-# Newer whole-body moves -> the face she makes while doing them
-NEW_BODY_MOVES = {
-    "high_five":    dict(blush=0.50, happy=True, emotion_idx=2),
-    "flex":         dict(blush=0.45, happy=True, sleepy_smug=True, emotion_idx=1),
-    "air_punch":    dict(blush=0.55, happy=True, emotion_idx=2, exp_mod_r=True),
-    "squat_bounce": dict(blush=0.55, happy=True, emotion_idx=2),
-    "shrug_big":    dict(blush=0.35, happy=True, sleepy_smug=True, emotion_idx=4),
-    "crouch":       dict(blush=0.40, happy=True, emotion_idx=1),
-    "sit_floor":    dict(blush=0.40, happy=True, sleepy_smug=True, emotion_idx=1),
-}
+# Newer whole-body moves (vr_tracker poses) that perform() simply waits out
+NEW_BODY_MOVES = ("high_five", "flex", "air_punch", "squat_bounce", "shrug_big", "crouch", "sit_floor")
 
 # Default gesture for an emotion when the LLM didn't pick an [action:x] (stationary, safe mid-sentence)
 EMOTION_GESTURE = {
@@ -87,19 +64,11 @@ EMOTION_GESTURE = {
 }
 
 
-# Gestures her arms do. VR: the pose stream moves her arms, so here she only makes the face and
-# waits. Desktop: the avatar's built-in emote plays instead.
-#   action: (face in VR, seconds in VR, emote settings in Desktop)
-ARM_GESTURES = {
-    "wave": (dict(blush=0.45, happy=True, emotion_idx=1), 2.4, dict(duration=2.6, happy=True)),
-    "clap": (dict(blush=0.45, happy=True, emotion_idx=1), 2.4, dict(duration=2.6, happy=True)),
-    "point": (dict(blush=0.45, happy=True, sleepy_smug=True, emotion_idx=1), 2.2, dict(duration=2.4)),
-    "cheer": (dict(blush=0.50, happy=True, sleepy_smug=False, emotion_idx=2), 2.6, dict(duration=2.8, happy=True)),
-    "dance": (dict(blush=0.55, happy=True, sleepy_smug=False, emotion_idx=2), 5.2, dict(duration=5.5, happy=True)),
-}
-# Built-in emotes played the same way in VR and Desktop
-EMOTE_ONLY = {"backflip": dict(duration=2.8, happy=True), "sad_kick": dict(duration=2.6),
-              "play_dead": dict(duration=3.5)}
+# Gestures made on the spot: the pose stream moves her arms (VR), her face and fingers come from
+# her avatar file, and perform() waits this many seconds so two gestures never overlap.
+GESTURE_SECONDS = {"wave": 2.4, "clap": 2.4, "point": 2.2, "cheer": 2.6, "dance": 5.2, "blush": 2.4,
+                   "headpat": 2.2, "boop": 1.8, "sassy_react": 1.6, "stick": 2.2, "stare_smug": 0.4,
+                   "cutesy_idle": 0.3}
 # Fixed steps and turns: action -> (VRChatOSC method, its arguments)
 FIXED_STEPS = {
     "walk_forward": ("move", dict(vertical=0.85, duration=1.6)),
@@ -139,6 +108,9 @@ class _GatedClient:
 class VRChatOSC:
     # Class-level defaults so bare instances (tests build one with object.__new__) still work
     avatar_profile: AvatarProfile | None = None
+    known_params: frozenset = frozenset()   # parameters her avatar file names: sent even if VRChat's list is stale
+    face: Face | None = None
+    hands: Hands | None = None
 
     def __init__(self, host: str | None = None, port: int | None = None, use_vr: bool = True):
         self.host = host or os.getenv("VRCHAT_OSC_HOST", "127.0.0.1")
@@ -162,7 +134,9 @@ class VRChatOSC:
         self._last_eye_pitch = -1.5
         self._last_eye_yaw = 0.0
         self._last_eye_closed = 0.12
-        self.current_emotion = "smug"  # face to return to after a gesture (smug = her resting look)
+        # Her face and fingers (face.py, hands.py): moments that end by themselves in tick_look()
+        self.face = Face(self.set_param)
+        self.hands = Hands(self.set_param)
         # What her avatar actually has (avatar_profile.py); None = unknown, send everything as before
         self.set_avatar(None)
         # 60 Hz 6-DOF Virtual VR Head + Left/Right Hands + Joystick stream (UDP 127.0.0.1:27015 -> driver_luna.dll).
@@ -274,8 +248,6 @@ class VRChatOSC:
         """Immediately zeroes all movement axes and buttons so the avatar never gets stuck walking."""
         self.stop_drive()
         self.vr_tracker.reset_locomotion()
-        self.set_param("VRCEmote", 0)
-        self.set_param("DoingEmote", False)
         for addr in ("/input/Vertical", "/input/Horizontal", "/input/LookHorizontal"):
             self.client.send_message(addr, 0.0)
         for addr in (
@@ -344,9 +316,6 @@ class VRChatOSC:
 
     async def move(self, vertical: float = 0.0, horizontal: float = 0.0, duration: float = 1.0, run: bool = False):
         """Walks/strafes cleanly using native VR thumbsticks + OSC analog axes + digital buttons."""
-        # Clear any active full-body emote before moving so her legs are never locked in place
-        self.set_param("VRCEmote", 0)
-        self.set_param("DoingEmote", False)
         axes: list[tuple[str, float]] = []
         buttons: list[str] = []
         if vertical:
@@ -379,29 +348,35 @@ class VRChatOSC:
             self.vr_tracker.set_locomotion(jump=False)
         self.client.send_message("/input/Jump", 0)
 
-    # ── Avatar parameters, Hand Emotes & Cutesy-Smug Facial Expressions ────
+    # ── Avatar parameters: her face and fingers ────────────────────────────
 
-    def set_avatar(self, profile: AvatarProfile | None):
-        """Switch to a new avatar's parameter list (None = unknown avatar: send everything)."""
+    def set_avatar(self, profile: AvatarProfile | None, data: dict | None = None):
+        """Switch to a new avatar. profile = VRChat's parameter list for it (None = unknown avatar:
+        send everything); data = our own notes on it (avatar_profile.load_avatar_data; None = no
+        face, finger or touch control on this avatar)."""
         self.avatar_profile = profile
         self.skipped_params: set[str] = set()
+        self.known_params = frozenset(luna_params(data)[0])
+        if self.face is not None:
+            self.face.use(FaceMap.from_data(data))
+        if self.hands is not None:
+            self.hands.use(HandMap.from_data(data))
 
     def set_param(self, name: str, value):
-        """Drives an avatar parameter, e.g. VRCEmote or custom gesture toggle."""
+        """Drives an avatar parameter (her face, a hand shape, ...)."""
         prof = self.avatar_profile
         if prof is not None:
-            if not prof.has(name):
+            if prof.has(name):
+                value = prof.coerce(name, value)
+            elif name not in self.known_params:
                 if name not in self.skipped_params:
                     self.skipped_params.add(name)
                     log.info("Avatar '%s' has no settable parameter '%s'; skipping it", prof.name, name)
                 return
-            value = prof.coerce(name, value)
+            # else: her avatar file names it, so VRChat's saved list is merely stale
+            # (avatar_profile.ConfigWatch tells the owner): keep sending, it works once renewed
         self.recent_self_sets[name] = time.time()
         self.client.send_message(f"/avatar/parameters/{name}", value)
-
-    def desktop_emote(self, action: str) -> int | None:
-        """VRCEmote id for an action in desktop mode, or None."""
-        return DESKTOP_EMOTE.get(action)
 
     def set_eyes(self, pitch: float = 0.0, yaw: float = 0.0, closed: float = 0.14):
         """
@@ -417,92 +392,36 @@ class VRChatOSC:
         )
         self.client.send_message("/tracking/eye/EyesClosedAmount", self._last_eye_closed)
 
-    def apply_cutesy_smug_face(
-        self,
-        blush: float = 0.35,
-        happy: bool = True,
-        sleepy_smug: bool = False,
-        emotion_idx: int = 1,
-        exp_mod_l: bool = True,
-        exp_mod_r: bool = False,
-    ):
-        """
-        Applies a steady, natural facial expression to Luna's 'Colibri Blind' avatar
-        without snapping her eye gaze back to center.
-        """
-        b_val = float(max(0.0, min(1.0, blush)))
-        self.set_param("BlushLock", b_val > 0.05)
-        self.set_param("Blush", b_val)
-        self.set_param("Happy", bool(happy))
-        self.set_param("Sleepy", bool(sleepy_smug))
-        self.set_param("BlinkEnabled", True)
-        self.set_param("ExpModL", bool(exp_mod_l))
-        self.set_param("ExpModR", bool(exp_mod_r))
-        self.set_param("Emotion", int(emotion_idx))
-        self.set_param("VRCFaceBlendH", 0.50 if happy else -0.35)
-        self.set_param("VRCFaceBlendV", 0.20 if sleepy_smug else 0.0)
+    def apply_emotion_face(self, emotion: str | None, hold_s: float | None = None, force: bool = False):
+        """Shows the face for one of Luna's emotions for a few seconds (a moment, not a mask: see
+        face.py). force = show it even if the same emotion was just shown (touch reactions)."""
+        if self.face is not None:
+            self.face.show(emotion, hold_s=hold_s, force=force)
 
-    def apply_emotion_face(self, emotion: str | None):
-        """Sets the avatar face for one of Luna's emotions and remembers it as the face to return to."""
-        emo = (emotion or "neutral").lower()
-        self.current_emotion = emo if emo in EMOTION_FACE else "neutral"
-        self._apply_face_for(self.current_emotion, fallback="neutral")
+    def settle_look(self):
+        """She stopped talking: her face goes back to normal after a short linger, hands relax."""
+        if self.face is not None:
+            self.face.release()
+        if self.hands is not None:
+            self.hands.relax()
 
-    def restore_face(self):
-        """Back to the current emotion's face (used when a gesture's own expression finishes)."""
-        self._apply_face_for(self.current_emotion, fallback="smug")
-
-    def _apply_face_for(self, emo: str, fallback: str):
-        self.apply_cutesy_smug_face(**EMOTION_FACE.get(emo, EMOTION_FACE[fallback]))
+    def tick_look(self, calm: bool = True):
+        """Call a few times a second (life_loop): ends face moments and hand shapes whose time is
+        up, and gives her fingers a little idle life while she is calm."""
+        if self.face is not None:
+            self.face.tick()
+        if self.hands is not None:
+            self.hands.tick(calm=calm)
 
     @staticmethod
     def gesture_for_emotion(emotion: str | None) -> str | None:
         options = EMOTION_GESTURE.get((emotion or "").lower())
         return random.choice(options) if options else None
 
-    async def trigger_colibri_blink(self):
-        """Natural eyelid blink that preserves Luna's current eye gaze direction."""
-        p, y, prev_c = self._last_eye_pitch, self._last_eye_yaw, self._last_eye_closed
-        self.set_param("Blink", True)
-        self.set_eyes(pitch=p, yaw=y, closed=0.90)
-        await asyncio.sleep(0.13)
-        self.set_param("Blink", False)
-        self.set_eyes(pitch=p, yaw=y, closed=prev_c)
-
-    async def emote(self, emote_id: int, duration: float = 2.8, happy: bool = True, blush: float = 0.45, emotion_idx: int = 1):
-        """
-        Triggers a standard VRChat SDK3 hand/body emote (/avatar/parameters/VRCEmote 1..8)
-        while maintaining her facial expression.
-        """
-        try:
-            self.apply_cutesy_smug_face(blush=blush, happy=happy, emotion_idx=emotion_idx)
-            self.set_param("VRCEmote", int(emote_id))
-            await asyncio.sleep(max(0.5, duration))
-        finally:
-            self.set_param("VRCEmote", 0)
-            self.restore_face()
-
-    async def _emote_action(self, action: str, **kw):
-        """Plays the VRCEmote for an action (per-avatar mapping first, then DESKTOP_EMOTE); no-op if none."""
-        emote_id = self.desktop_emote(action)
-        if emote_id is None:
-            return
-        await self.emote(emote_id, **kw)
-
-    async def _face_or_emote(self, action: str, face: dict | None, vr_seconds: float, **emote_kw):
-        """VR: (optionally) make the face and wait while the pose stream moves her arms.
-        Desktop: play the avatar's built-in emote for this action."""
-        if self.use_vr:
-            if face:
-                self.apply_cutesy_smug_face(**face)
-            await asyncio.sleep(vr_seconds)
-        else:
-            await self._emote_action(action, **emote_kw)
-
     # ── High-Level Expressive Actions & Autonomous Body Language ───────────
 
     async def perform(self, action: str):
-        """Executes a named physical behavior, locomotion step, 6-DOF VR arm/head pose, or hand emote."""
+        """Executes a named physical behavior: locomotion step, 6-DOF VR arm/head pose, jump."""
         # Trigger matching 6-DOF VR Head & Hand pose in driver_luna.dll (if running in VR mode)
         pose_dur = POSE_SECONDS.get(action, 2.6)
         if self.vr_tracker.speaking and action in self.vr_tracker.HOLD_POSES:
@@ -510,112 +429,45 @@ class VRChatOSC:
             pose_dur = 60.0
         if action != "hug":  # the hug pose starts once she has walked up to you
             self.vr_tracker.trigger_pose(action, duration=pose_dur)
+            self._look_for(action, pose_dur)
 
         if action == "stop":
             self.stop_all()
-            self.set_param("VRCEmote", 0)
-            return
 
-        if action in ARM_GESTURES:
-            face, vr_seconds, emote_kw = ARM_GESTURES[action]
-            await self._face_or_emote(action, face, vr_seconds, **emote_kw)
-
-        elif action in EMOTE_ONLY:
-            await self._emote_action(action, **EMOTE_ONLY[action])
+        elif action in GESTURE_SECONDS:
+            await asyncio.sleep(GESTURE_SECONDS[action])
 
         elif action in FIXED_STEPS:
             method, kwargs = FIXED_STEPS[action]
             await getattr(self, method)(**kwargs)
 
         elif action in NEW_BODY_MOVES:
-            # 6-DOF body moves (vr_tracker poses). Desktop mode has no arms/head to pose: closest emote or nothing.
+            # 6-DOF body moves (vr_tracker poses). Desktop mode has no arms/head to pose.
             if self.use_vr:
-                self.apply_cutesy_smug_face(**NEW_BODY_MOVES[action])
                 await asyncio.sleep(pose_dur - 0.2)
-                self.restore_face()
-            elif action == "high_five":
-                await self._emote_action("high_five", duration=2.4, happy=True)
-            elif action in ("flex", "air_punch"):
-                await self._emote_action(action, duration=2.6, happy=True)
             elif action == "squat_bounce":
                 await self.jump()
-            else:  # shrug_big / crouch / sit_floor: no built-in clip, so at least make the face
-                self.apply_cutesy_smug_face(**NEW_BODY_MOVES[action])
+            else:
                 await asyncio.sleep(min(pose_dur, 2.4))
-                self.restore_face()
-
-        elif action == "blush":
-            self.apply_cutesy_smug_face(blush=1.0, happy=True, sleepy_smug=True, emotion_idx=3, exp_mod_l=True, exp_mod_r=True)
-            self.set_param("Headpat", True)
-            await self._face_or_emote("blush", None, 2.4, duration=2.4, happy=True, blush=1.0, emotion_idx=3)
-            self.set_param("Headpat", False)
-
-        elif action == "headpat":
-            self.apply_cutesy_smug_face(blush=0.9, happy=True, sleepy_smug=True, emotion_idx=2)
-            self.set_param("Headpat", True)
-            await asyncio.sleep(2.2)
-            self.set_param("Headpat", False)
 
         elif action == "hug":
-            # Walks in close to you, blushes warmly, and raises her 6-DOF VR arms for a hug
-            self.apply_cutesy_smug_face(blush=0.95, happy=True, sleepy_smug=True, emotion_idx=2, exp_mod_l=True, exp_mod_r=True)
+            # Walks in close to you and raises her 6-DOF VR arms for a hug
             if self.approach_hook is not None:
                 # Walks up to you using her eyes and stops at hug distance (stays put if you're not visible)
                 await self.approach_hook(HUG_STOP_HR)
             else:
                 await self.move(vertical=0.6, duration=0.5)  # no vision: a short, careful step
             self.vr_tracker.trigger_pose("hug", duration=pose_dur)
-            self.set_param("Headpat", True)
-            await self._face_or_emote("hug", None, 2.6, duration=2.4, happy=True, blush=0.95, emotion_idx=2)
-            self.set_param("Headpat", False)
-            self.restore_face()
-
-        elif action == "boop":
-            self.apply_cutesy_smug_face(blush=0.75, happy=True, sleepy_smug=False, emotion_idx=4, exp_mod_r=True)
-            self.set_param("EmoteRand_Boop", random.randint(1, 3))
-            self.set_param("Boop", True)
-            await asyncio.sleep(1.8)
-            self.set_param("Boop", False)
-
-        elif action == "sassy_react":
-            # Triggers Colibri Blind's built-in sassy/shocked face reaction + stick prop
-            self.apply_cutesy_smug_face(blush=0.55, happy=False, sleepy_smug=True, emotion_idx=5, exp_mod_l=False, exp_mod_r=True)
-            self.set_param("EmoteRand_Slap", random.randint(1, 3))
-            self.set_param("Slap", True)
-            await asyncio.sleep(1.6)
-            self.set_param("Slap", False)
-            self.restore_face()
-
-        elif action == "stick":
-            # Toggles Colibri Blind's hand stick prop ('Sticc') and points/waves it!
-            self._stick_on = not getattr(self, "_stick_on", False)
-            self.set_param("Sticc", self._stick_on)
-            await self._face_or_emote("stick", dict(blush=0.45, happy=True, emotion_idx=2), 2.2,
-                                      duration=2.2, happy=True, blush=0.45, emotion_idx=2)
-
-        elif action in ("stare_smug", "cutesy_idle"):
-            if self.vr_tracker.speaking:
-                # Face-only "gestures" while talking: keep the sentence's emotion face instead of overriding it
-                self.restore_face()
-            elif action == "stare_smug":
-                # Calm, consistent smug expression (no random emotion flickering!)
-                self.apply_cutesy_smug_face(blush=0.42, happy=True, sleepy_smug=True, emotion_idx=1,
-                                            exp_mod_l=True, exp_mod_r=False)
-            else:
-                # Steady relaxed baseline expression (blinking is handled gently by gaze_track_loop)
-                self.apply_cutesy_smug_face(blush=0.35, happy=True, sleepy_smug=False, emotion_idx=1,
-                                            exp_mod_l=True, exp_mod_r=False)
-            await asyncio.sleep(0.4 if action == "stare_smug" else 0.3)
+            self._look_for("hug", pose_dur)
+            await asyncio.sleep(2.6)
 
         elif action == "jump":
             await self.jump()
 
         elif action == "happy_hop":
-            self.set_param("Happy", True)
             await self.jump()
             await asyncio.sleep(0.45)
             await self.jump()
-            self.set_param("Happy", False)
 
         elif action == "look_around":
             # Curious glance left then right (or right then left)
@@ -636,6 +488,14 @@ class VRChatOSC:
 
         elif action == "step_back":
             await self.move(vertical=-0.7, duration=random.uniform(0.6, 1.1))
+
+    def _look_for(self, action: str, pose_dur: float):
+        """Fingers for a gesture, for as long as its pose lasts, and its face when she is not
+        talking (while she talks, the sentence's emotion decides her face)."""
+        if self.hands is not None:
+            self.hands.start(action, hold_s=pose_dur)
+        if self.face is not None and not self.vr_tracker.speaking:
+            self.face.gesture(action)
 
     @staticmethod
     def pick_reaction_for_reply(reply_text: str) -> str:
@@ -692,7 +552,7 @@ def detect_movement_request(text: str) -> tuple[str | None, str | None]:
     ):
         return ("roam", "wander_step")
 
-    # Hand emotes & full-body animations (VRCEmote 1..8 + facial expressions)
+    # Gestures she can make on request
     if re.search(r"\b(wave|say hi|raise your hand|use your hand)\b", low):
         return (None, "wave")
     if re.search(r"\b(clap|applaud)\b", low):
@@ -703,14 +563,8 @@ def detect_movement_request(text: str) -> tuple[str | None, str | None]:
         return (None, "cheer")
     if re.search(r"\b(dance|boogie|bust a move)\b", low):
         return (None, "dance")
-    if re.search(r"\b(backflip|do a flip|flip)\b", low):
-        return (None, "backflip")
     if re.search(r"\b(blush|you'?re cute|so cute|pretty)\b", low):
         return (None, "blush")
-    if re.search(r"\b(play dead|faint|die|fall over)\b", low):
-        return (None, "play_dead")
-    if re.search(r"\b(sad|pout|shy)\b", low):
-        return (None, "sad_kick")
     if re.search(r"\b(headpat|pat your head|good girl)\b", low):
         return (None, "headpat")
     if re.search(r"\b(hug|hug me|give me a hug|cuddle|hold me|come hug)\b", low):

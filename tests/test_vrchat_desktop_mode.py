@@ -1,4 +1,5 @@
-"""Desktop "light" mode: emote fallbacks for every body action + SteamVR fallback (no VRChat, no SteamVR)."""
+"""Desktop "light" mode: every body action runs without SteamVR and without the old avatar's
+built-in emotes, + SteamVR fallback (no VRChat, no SteamVR)."""
 import asyncio
 import json
 import os
@@ -8,15 +9,21 @@ import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.pop("VRCHAT_FACE", None)
+os.environ.pop("VRCHAT_HANDS", None)
 import platforms.vrchat.osc as osc_mod  # noqa: E402
 import platforms.vrchat.vrchat_luna as vl  # noqa: E402
-from platforms.vrchat.osc import DESKTOP_EMOTE, NEW_BODY_MOVES, VRChatOSC  # noqa: E402
+from luna.brain import VALID_ACTIONS  # noqa: E402
+from platforms.vrchat.avatar_profile import LUNA_AVATAR_ID, load_avatar_data, luna_params  # noqa: E402
+from platforms.vrchat.face import Face  # noqa: E402
+from platforms.vrchat.hands import Hands  # noqa: E402
+from platforms.vrchat.osc import NEW_BODY_MOVES, VRChatOSC  # noqa: E402
 
 _real_asyncio = asyncio
 
 
 class _FastAsyncio:
-    """osc.py's asyncio, but sleeps are instant (emotes hold for seconds otherwise)."""
+    """osc.py's asyncio, but sleeps are instant (gestures hold for seconds otherwise)."""
 
     def __getattr__(self, name):
         return getattr(_real_asyncio, name)
@@ -27,54 +34,106 @@ class _FastAsyncio:
 
 
 osc_mod.asyncio = _FastAsyncio()
+LUNA = load_avatar_data(LUNA_AVATAR_ID)                     # our notes on her own avatar
+HER_PARAMS = set(luna_params(LUNA)[0])
+# Everything the old public avatar (Colibri Blind) was driven with. None of it exists any more.
+OLD_AVATAR = {"VRCEmote", "DoingEmote", "Blush", "BlushLock", "Happy", "Sleepy", "BlinkEnabled", "Blink",
+              "ExpModL", "ExpModR", "Emotion", "VRCFaceBlendH", "VRCFaceBlendV", "Headpat", "Boop", "Slap",
+              "Sticc", "EmoteRand_Boop", "EmoteRand_Slap"}
 
 
-def make_osc(use_vr=False):
+def make_osc(use_vr=False, data=None, walk=False):
     sent = []
     osc = object.__new__(VRChatOSC)
     osc.use_vr = use_vr
     osc.client = types.SimpleNamespace(send_message=lambda a, v: sent.append((a, v)))
     osc.recent_self_sets = {}
-    osc.current_emotion = "smug"
     osc.approach_hook = None
     osc._move_lock = asyncio.Lock()
     osc._drive_target, osc._drive_target_ts, osc._drive_task, osc.drive_state = (0.0, 0.0), 0.0, None, (0.0, 0.0)
+    osc.poses = []
     osc.vr_tracker = types.SimpleNamespace(speaking=False, HOLD_POSES=(),
-                                           trigger_pose=lambda *a, **k: None, set_locomotion=lambda **k: None,
+                                           trigger_pose=lambda a, **k: osc.poses.append(a),
+                                           set_locomotion=lambda **k: None,
                                            reset_locomotion=lambda: None, end_hold_pose=lambda *a, **k: None)
+    osc.face, osc.hands = Face(osc.set_param), Hands(osc.set_param)
+    osc.set_avatar(None, data)
+    if not walk:                                # walking itself is test_vrchat_walk / test_vrchat_drive
+        osc.steps = []
+
+        async def step(*a, **k):
+            osc.steps.append((a, k))
+        osc.move = osc.turn = osc.jump = step
+    sent.clear()
     return osc, sent
 
 
-def emotes(sent):
-    return [v for a, v in sent if a == "/avatar/parameters/VRCEmote" and v]
+def params(sent):
+    return {a[len("/avatar/parameters/"):] for a, _ in sent if a.startswith("/avatar/parameters/")}
 
 
 async def run(osc, action):
     await osc.perform(action)
 
 
-# 1. Desktop: every action with a default emote plays exactly that emote, and resets to 0 afterwards
-for action, emote_id in DESKTOP_EMOTE.items():
-    osc, sent = make_osc()
-    asyncio.run(run(osc, action))
-    assert emotes(sent) == [emote_id], (action, emotes(sent))
-    assert sent[-1] != ("/avatar/parameters/VRCEmote", emote_id), f"{action}: emote left running"
-print(f"desktop emotes OK ({len(DESKTOP_EMOTE)} actions)")
+# 1. Every action the brain may send runs in Desktop and in VR, and only ever touches the face and
+#    hand parameters named in her avatar file: never the old avatar's emotes or face controls
+handled = (set(osc_mod.GESTURE_SECONDS) | set(osc_mod.FIXED_STEPS) | set(NEW_BODY_MOVES)
+           | {"stop", "hug", "happy_hop", "look_around", "wander_step", "curious_approach", "step_back"})
+assert VALID_ACTIONS <= handled, f"no body code for: {VALID_ACTIONS - handled}"
+touched = set()
+for use_vr in (False, True):
+    for action in sorted(VALID_ACTIONS):
+        osc, sent = make_osc(use_vr, LUNA)
+        asyncio.run(run(osc, action))
+        used = params(sent)
+        assert used <= HER_PARAMS, (action, used - HER_PARAMS)
+        assert not used & OLD_AVATAR, (action, used & OLD_AVATAR)
+        touched |= used
+        assert osc.poses and osc.poses[0] == action or action == "hug", f"{action}: the pose stream is told"
+assert {"Luna/Face", "Luna/HandL", "Luna/HandR"} <= touched, touched
+for gone in ("DESKTOP_EMOTE", "EMOTE_ONLY", "ARM_GESTURES", "EMOTION_FACE"):
+    assert not hasattr(osc_mod, gone), f"{gone} belonged to the old avatar"
+for gone in ("emote", "desktop_emote", "apply_cutesy_smug_face", "trigger_colibri_blink", "restore_face"):
+    assert not hasattr(VRChatOSC, gone), f"VRChatOSC.{gone} belonged to the old avatar"
+for gone in ("backflip", "sad_kick", "play_dead"):         # they were nothing but the old avatar's clips
+    assert gone not in VALID_ACTIONS and osc_mod.detect_movement_request(f"do a {gone}")[1] != gone
+print(f"every action in Desktop and VR OK ({len(VALID_ACTIONS)} actions, old avatar controls never sent)")
 
-# 2. Desktop moves with no built-in clip still make a face (and never a stray emote)
-for action in ("shrug_big", "crouch", "sit_floor"):
-    assert action in NEW_BODY_MOVES and action not in DESKTOP_EMOTE
-    osc, sent = make_osc()
-    asyncio.run(run(osc, action))
-    assert not emotes(sent) and any(a.endswith("/Emotion") for a, _ in sent), (action, sent)
-print("face-only desktop moves OK")
+# 2. An avatar she has no notes on: the same actions send no avatar parameter at all
+for use_vr in (False, True):
+    for action in sorted(VALID_ACTIONS):
+        osc, sent = make_osc(use_vr, None)
+        asyncio.run(run(osc, action))
+        assert not params(sent), (action, params(sent))
+print("unknown avatar: no avatar parameters OK")
 
-# 4. VR mode keeps its live poses: no emote for arm moves, and a removed leg move does nothing
-osc, sent = make_osc(use_vr=True)
-for action in ("wave", "hug", "kick", "flex"):
-    asyncio.run(run(osc, action))
-assert not emotes(sent), emotes(sent)
-print("VR mode unchanged OK")
+# 3. Desktop has no arms to pose: a bounce becomes a real jump, and a removed leg move does nothing
+osc, sent = make_osc(use_vr=False, data=LUNA)
+asyncio.run(run(osc, "squat_bounce"))
+assert len(osc.steps) == 1, "Desktop squat_bounce = one jump"
+osc, sent = make_osc(use_vr=True, data=LUNA)
+asyncio.run(run(osc, "squat_bounce"))
+assert osc.steps == [], "VR: the pose stream bounces her, no jump"
+for use_vr in (False, True):
+    osc, sent = make_osc(use_vr, LUNA)
+    asyncio.run(run(osc, "kick"))
+    assert sent == [] and osc.steps == [], "an action that no longer exists is a no-op"
+# a hug opens her hands when the hug pose starts (after she has walked up), not before
+osc, sent = make_osc(use_vr=True, data=LUNA)
+order = []
+osc.vr_tracker.trigger_pose = lambda a, **k: order.append(("pose", a))
+_send = osc.client.send_message
+osc.client.send_message = lambda a, v: (order.append(("osc", a, v)), _send(a, v))
+
+
+async def walked_up(_stop_hr):
+    order.append(("walked",))
+osc.approach_hook = walked_up
+asyncio.run(run(osc, "hug"))
+assert order[0] == ("walked",) and order[1] == ("pose", "hug"), order
+assert ("osc", "/avatar/parameters/Luna/HandL", 2) in order[2:], order
+print("Desktop jump, removed move, hug order OK")
 
 # 4b. The 60 Hz pose stream only starts when there is a VR body to drive (nothing listens in Desktop mode)
 started = []
@@ -97,7 +156,6 @@ try:
             os.environ["VRCHAT_OSC_PORT"] = _saved_port
 finally:
     osc_mod.VirtualVRPoseController.start = _real_start
-assert set(osc_mod.ARM_GESTURES) | set(osc_mod.EMOTE_ONLY) <= set(osc_mod.DESKTOP_EMOTE), "every emote has a clip"
 for name, (method, kwargs) in osc_mod.FIXED_STEPS.items():
     assert callable(getattr(VRChatOSC, method)), name
 print("pose stream only in VR OK")

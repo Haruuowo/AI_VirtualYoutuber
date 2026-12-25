@@ -95,6 +95,9 @@ class FakeOSC:
     def apply_emotion_face(self, e):
         pass
 
+    def settle_look(self):
+        pass
+
     def send_chatbox(self, text):
         ev(f"chatbox:{text}")
 
