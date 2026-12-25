@@ -683,7 +683,8 @@ class LunaInVRChat:
         except Exception as e:
             log.warning("[mic] talk gate failed (%s): using the old rule", e)
             return self.vrc_is_unmuted or (time.time() - self.last_vrc_talk_ts <= 2.5)
-        evidence.update(gate=heard.how, meter_s=heard.shown_s, meter_peak=heard.peak)
+        evidence.update(gate=heard.how, meter_s=heard.shown_s, meter_peak=heard.peak,
+                        meter_ok=heard.how == "meter")   # his avatar's meter vouches for this clip
         if not heard.ok and heard.how != "muted" and speech_check.enabled():
             self._mic_checker().gated(clip, heard.why, evidence)
         return heard.ok
@@ -697,6 +698,9 @@ class LunaInVRChat:
         if check and check.skip(clip):
             return ""   # a tick or the fan: not worth a speech-to-text call
         groq_key = os.getenv("GROQ_API_KEY", "").strip()
+        spell = getattr(self, "_backup_spell", None)   # says when the backup recogniser takes over, and ends
+        if spell is None:
+            spell = self._backup_spell = hearing.BackupSpell()
         # Rate limited (429): Google STT for a bit instead of 3 s retries that delay every reply
         if groq_key and time.time() >= getattr(self, "_groq_stt_cooldown_until", 0.0):
             try:
@@ -720,6 +724,7 @@ class LunaInVRChat:
                         last = i == len(hearing.stt_models()) - 1
                         if last or not ("429" in str(e) or "rate_limit" in str(e).lower()):
                             raise
+                spell.answered(time.time())
                 text = (getattr(resp, "text", None) or "").strip()
                 stock = text.lower() in self._WHISPER_NOISE or hearing.is_prompt_echo(text, prompt)
                 if check:
@@ -728,7 +733,7 @@ class LunaInVRChat:
             except Exception as e:
                 if "429" in str(e) or "rate_limit" in str(e).lower():
                     self._groq_stt_cooldown_until = time.time() + STT_RATE_LIMIT_PAUSE_S
-                    print(f"[ears] Groq speech-to-text rate limited: using Google STT for {STT_RATE_LIMIT_PAUSE_S:.0f}s")
+                    spell.limited(time.time(), STT_RATE_LIMIT_PAUSE_S)
                 else:
                     log.warning("Groq Whisper STT failed (%s); falling back to Google STT", e)
         import speech_recognition as sr
@@ -738,6 +743,8 @@ class LunaInVRChat:
             if rec is None:
                 rec = sr.Recognizer()
                 self._fallback_recognizer = rec
+        if check and check.skip_backup(clip):
+            return ""   # by its sound not Kai, and the backup recogniser could not tell us otherwise
         try:
             text = rec.recognize_google(audio_data)
         except sr.UnknownValueError:
