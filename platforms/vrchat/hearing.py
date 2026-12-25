@@ -6,6 +6,9 @@ Whisper guesses between sound-alikes ("hate lions" / "hit lines"). Two things ti
     an accent or a far-away laptop microphone, for about 0.1-0.3 s more;
   - context: the names in the room and the last thing Luna said, passed as Whisper's "prompt". If
     she just talked about a lion, "lions" beats "lines".
+    Her line is only passed as finished sentences: handed half a sentence ("...but honestly
+    he's j"), Whisper finishes it by itself on any scrap of sound ("n't.", "and I'm not sure.").
+    (VRCHAT_SPEECH_CHECK=false passes it cut off wherever it was, as before.)
 
 Settings: LUNA_STT_MODEL (default whisper-large-v3; whisper-large-v3-turbo = the old, faster one),
 LUNA_STT_CONTEXT=false to send no context. Pure logic, no audio or API calls.
@@ -30,6 +33,19 @@ def context_enabled() -> bool:
     return env_flag("LUNA_STT_CONTEXT")
 
 
+def _finished(line: str) -> str:
+    """The line cut back to where a sentence (or at least a clause) ends; "" if it has no such place.
+    Her remembered lines are cut at 70 letters (luna/variety.py), so most long ones arrive unfinished."""
+    line = " ".join((line or "").split())
+    if not line or line[-1] in ".?!":
+        return line
+    end = max(line.rfind(ch) for ch in ".?!")
+    if end >= 0:
+        return line[:end + 1]
+    end = max(line.rfind(ch) for ch in ",;:")
+    return line[:end].rstrip() + "." if end > 0 else ""
+
+
 def stt_prompt(names, last_line: str | None = None) -> str:
     """Whisper reads this as 'what was said just before': names first, then Luna's last line."""
     if not context_enabled():
@@ -42,6 +58,11 @@ def stt_prompt(names, last_line: str | None = None) -> str:
             keep.append(n)
     prompt = ", ".join(keep[:8]) + "."
     line = " ".join((last_line or "").split())
+    if env_flag("VRCHAT_SPEECH_CHECK"):   # speech_check.py's off switch brings the old hint back too
+        line = _finished(line)
+    room = MAX_PROMPT_CHARS - len(prompt) - 1
+    if len(line) > room and env_flag("VRCHAT_SPEECH_CHECK"):
+        line = _finished(line[:max(0, room)])
     if line:
         prompt = f"{prompt} {line}"
     return prompt[:MAX_PROMPT_CHARS]
