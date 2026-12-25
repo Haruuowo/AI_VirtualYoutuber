@@ -76,6 +76,7 @@ Supporting modules:
 | `flags.py` | `env_flag(name, default)`: every on/off switch reads its value the same way. |
 | `quiet_mode.py` | "Stop talking" makes her go quiet until her name is said or a few minutes pass (`VRCHAT_QUIET_MODE`). |
 | `ear_gate.py`, `turn_taking.py`, `hearing.py` | Whose voice a heard line was, waiting until people stop talking, and hints for speech-to-text. |
+| `talk_gate.py` | Ear mode "only while I talk in VRChat": push to talk as before; with VRChat's mic on Toggle a clip counts only when Kai's avatar voice meter held his talking level during it (`VRCHAT_TALK_METER`). Reads his VRChat's OSC output, never sends to it. |
 | `speech_check.py` | Was that really someone speaking? Drops a microphone clip when both speech-to-text and the sound itself doubt it (`VRCHAT_SPEECH_CHECK`), and notes every clip's figures in `data/logs/ears_*.jsonl`. |
 | `osc.py` | OSC out: walking/turning sticks with eased movement, chatbox, avatar parameters (faces). |
 | `mic_key.py` | Her talk key: opens her VRChat mic for each reply in either mic mode (Push to Talk or Toggle), checking her own mute state. |

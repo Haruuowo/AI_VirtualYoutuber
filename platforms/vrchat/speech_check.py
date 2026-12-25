@@ -22,6 +22,7 @@ What happens to a clip, in order:
                console as  [mic] (not speech: <why>) "<text>".
   5. notes     one line per clip in data/logs/ears_<date>_<time>.jsonl with every figure, so the
                next odd line can be traced to its cause. Nothing she does depends on that file.
+               (Clips that talk_gate.py turned away before all this are noted there as "gated".)
 
 VRCHAT_SPEECH_CHECK=false   everything as before: no measuring, no dropping, no notes, her last
                             line always sent as a hint (cut off wherever it was)
@@ -220,6 +221,11 @@ class MicCheck:
         self._evidence, self._hint = dict(evidence or {}), False
         return measure_audio(audio)
 
+    def gated(self, clip: Clip | None, why: str, evidence: dict | None = None):
+        """Notes a clip that never got this far: talk_gate.py said it was not Kai talking in VRChat."""
+        self._evidence, self._hint = dict(evidence or {}), False
+        self._record("gated", why, "", clip, Figures(), "")
+
     def skip(self, clip: Clip | None) -> bool:
         """True = not worth sending to speech-to-text at all."""
         if clip is None or clip.sound_s >= TICK_S:
@@ -287,7 +293,8 @@ class MicCheck:
                "level_db": clip.level_db if clip else None, "room_db": clip.room_db if clip else None,
                "usual_db": usual, "no_speech": _round(figures.no_speech), "logprob": _round(figures.logprob),
                "repeat": _round(figures.repeat), "avatar": ev.get("avatar"), "own_voice": ev.get("own_voice"),
-               "since_luna": ev.get("since_luna"), "hint": self._hint, "model": model}
+               "since_luna": ev.get("since_luna"), "hint": self._hint, "model": model,
+               "gate": ev.get("gate"), "meter_s": ev.get("meter_s"), "meter_peak": _round(ev.get("meter_peak"))}
         try:
             if self._path is None:
                 self._path = LOG_DIR / time.strftime("ears_%Y-%m-%d_%H-%M-%S.jsonl")
@@ -322,6 +329,8 @@ def describe(clip: Clip | None, usual_db: float | None, figures: Figures, eviden
                      f"repeat {(figures.repeat or 0.0):.1f}")
     avatar = evidence.get("avatar")
     parts.append("avatar meter " + ("unknown" if avatar is None else f"{avatar:.0%}"))
+    if evidence.get("meter_s") is not None:
+        parts.append(f"held talking level {evidence['meter_s']:.2f} s (peak {(evidence.get('meter_peak') or 0.0):.2f})")
     parts.append(f"her voice {(evidence.get('own_voice') or 0.0):.0%}")
     since = evidence.get("since_luna")
     if since is not None:
