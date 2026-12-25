@@ -158,11 +158,21 @@ import os  # noqa: E402
 from platforms.vrchat.skills import engaged_skills  # noqa: E402
 
 ALL = ["approach_person", "follow_for_a_while", "look_for_people", "explore", "chill", "show_off"]
-assert engaged_skills(ALL, seen_ago_s=0.5, talked_ago_s=20) == \
-    ["approach_person", "follow_for_a_while", "chill", "show_off"], "person in view: stay"
+assert engaged_skills(ALL, seen_ago_s=0.5, talked_ago_s=20) == ["chill", "show_off"], \
+    "person in view, in a conversation: stay, and no walking up to them either (she is with them)"
+assert engaged_skills(ALL, seen_ago_s=0.5, talked_ago_s=600) == \
+    ["approach_person", "follow_for_a_while", "chill", "show_off"], "someone in view, nobody talking: she may walk up"
 assert "explore" not in engaged_skills(ALL, seen_ago_s=60, talked_ago_s=30) and \
     "look_for_people" in engaged_skills(ALL, seen_ago_s=60, talked_ago_s=30), "talked recently, out of view: may look"
 assert engaged_skills(ALL, seen_ago_s=60, talked_ago_s=600) == ALL, "alone and quiet: free to wander"
+WALKS = ("approach_person", "follow_for_a_while", "greet_newcomer")
+MORE = ALL + ["greet_newcomer"]
+talking = engaged_skills(MORE, seen_ago_s=60, talked_ago_s=30)
+assert not any(w in talking for w in WALKS), "in a conversation she does not start walking up to / following people"
+close = engaged_skills(MORE, seen_ago_s=60, talked_ago_s=600, near_m=1.1)
+assert close == ["chill", "show_off"], f"someone's head within reach of her sensors: she is with them already ({close})"
+assert engaged_skills(MORE, seen_ago_s=60, talked_ago_s=600, near_m=None) == MORE
+assert engaged_skills(MORE, seen_ago_s=60, talked_ago_s=600, near_m=2.9) == MORE, "nobody close: free to go and find people"
 
 luna2 = object.__new__(vl.LunaInVRChat)
 luna2._last_join, luna2.games, luna2.is_seated = ("", 0.0), None, False
