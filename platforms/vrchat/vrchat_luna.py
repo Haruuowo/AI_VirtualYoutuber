@@ -48,7 +48,7 @@ from platforms.vrchat.person_tracker import PersonTracker  # noqa: E402
 from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_request  # noqa: E402
 from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_engaged_enabled  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
-from platforms.vrchat import radar_log  # noqa: E402
+from platforms.vrchat import body_fit, radar_log  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
 from platforms.vrchat import stay_close  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
@@ -2235,6 +2235,11 @@ class LunaInVRChat:
         if avatar_profile_enabled():
             self.load_avatar_profile(startup_avatar_id())
             self.avatar.on_avatar_change(self.load_avatar_profile)
+        if body_fit.enabled():                              # her arm poses sized to the avatar she wears
+            def fit_body(avatar_id):
+                body_fit.wear(avatar_id, getattr(self.osc, "vr_tracker", None))
+            fit_body(startup_avatar_id())
+            self.avatar.on_avatar_change(fit_body)
         if self.avatar.start(self.loop):
             touch = touch_enabled()
             if touch:
