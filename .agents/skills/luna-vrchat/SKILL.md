@@ -29,7 +29,7 @@ python -u platforms/vrchat/vrchat_luna.py --listen --vr
 - Default autonomy mode is **`roam`**; in-game voice/chatbox commands switch modes:
   - `"chill"` / `"stay here"` -> `chill` (stationary gaze + expressions)
   - `"follow"` / `"follow me"` / `"come here"` -> `follow` (closed-loop curved following via `steer_walk`)
-  - `"roam"` / `"wander"` -> `roam` (follows recent speaker, otherwise explores & avoids walls)
+  - `"roam"` / `"wander"` -> `roam` (stays with whoever spoke to her in the last 90 s and only walks after them once they really walk away, see `stay_close.py`; otherwise explores & avoids walls)
 - Always verify modified Python modules compile cleanly before relaunching:
   ```powershell
   python -m py_compile luna/brain.py platforms/vrchat/vr_tracker.py platforms/vrchat/vision.py platforms/vrchat/osc.py platforms/vrchat/vrchat_luna.py
@@ -49,6 +49,8 @@ python -u platforms/vrchat/vrchat_luna.py --listen --vr
 - **`platforms/vrchat/vision.py`**: Local RTX 4060 CUDA YOLOv8-nano (`conf=0.12`, `imgsz=480`) + VRChat glowing nametag pill fallback returning `(found, offset_x, offset_y, height_ratio)` via `track_target_person_2d()`.
 - **`platforms/vrchat/osc.py`**: Sends **both** SteamVR Touch thumbsticks and OSC `/input/*` axes/buttons. `trigger_colibri_blink()` and `apply_cutesy_smug_face()` preserve `_last_eye_pitch` / `_last_eye_yaw` and avoid random facial parameter scrambling.
 - **`platforms/vrchat/head_radar.py`** (`VRCHAT_HEAD_RADAR`, default on, does nothing on an avatar without the sensors): turns six `Head`-tagged proximity contact receivers on her own avatar (`Radar/R L U D F B`, 0.5 m out from her Head bone, 3 m radius, others only, local only) into the nearest player's direction and distance in her head's frame. The module's constants must match the receivers built in Unity. Maths only so far: not wired into gaze or walking.
+
+- **`platforms/vrchat/eye_contact.py`** (`VRCHAT_EYE_CONTACT`, default on): YOLO track numbers are NOT people (one person in the room gets a new number about ten times a minute). Her person is remembered by `EyeContact` (`reacquire` / `holding`), and their bearing from her body comes from `sight()` in real degrees with the head angle of the same frame. Do not go back to `screen offset - head_yaw / 34`: her view is 90 degrees wide (`GetProjectionRaw` in `driver_luna.cpp`), and that sum made her body follow her own thinking glance. Check with `python tests/test_vrchat_eye_contact.py` (closed-loop simulation).
 
 ### 3. Voice Pipeline (`luna/voice.py`, `luna/rvc_infer/converter.py`)
 - Active `.env`: `TTS_ENGINE=gura` (`luna/models/rvc/GuraTalkV2.pth`), `EDGE_VOICE=en-US-AnaNeural`, `RVC_PITCH_SHIFT=0.0`, `RVC_PROTECT=0.33`.

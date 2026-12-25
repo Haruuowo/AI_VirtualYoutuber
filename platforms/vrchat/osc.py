@@ -298,6 +298,13 @@ class VRChatOSC:
         btns = buttons or []
         async with self._move_lock:
             try:
+                # The smooth drive (following) may be mid-walk, and it goes silent while a discrete move
+                # holds the lock. VRChat keeps moving on the last axis value it was sent, so let go of
+                # the drive's sticks here: a turn used to leave /input/Vertical held and she walked on.
+                mine = {addr for addr, _ in axes}
+                for addr in ("/input/Vertical", "/input/LookHorizontal"):
+                    if addr not in mine:
+                        self.client.send_message(addr, 0.0)
                 if run:
                     self.client.send_message("/input/Run", 1)
                 for btn in btns:

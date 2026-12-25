@@ -50,8 +50,10 @@ from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_enga
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
 from platforms.vrchat import radar_log  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
+from platforms.vrchat import stay_close  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
+from platforms.vrchat import eye_contact  # noqa: E402
 from platforms.vrchat.launcher import (  # noqa: E402
     LUNA_H, LUNA_W, configure_vrchat_registry_for_luna, ensure_luna_vrchat_window, kill_other_luna_brains,
     mute_luna_vrchat_process, travel_luna_to_instance,
@@ -253,10 +255,16 @@ class LunaInVRChat:
         self._trk_last_yaw: float | None = None
         self._body_turn_ts = 0.0   # when her body last turned (the tracker allows bigger jumps then)
         self._lock_since = 0.0     # when her eyes last locked onto a new person
+        self._nearest_hr: float | None = None   # how much of her view the closest body in sight fills
+        # In a conversation her legs stay put unless the person really walks away (stay_close.py)
+        self.stay_close = stay_close.make()
         # In a group: who gets her eyes and for how long (group_gaze.py), when she answers or just
         # listens (crowd.py), and whose voice is whose (voices.py). Each has its own off switch.
         self.group_gaze = (GroupGaze(self.person_tracker)
                            if group_gaze_enabled() else None)
+        # Her person stays her person when the detector blinks (eye_contact.py)
+        self.eye_contact = (eye_contact.EyeContact(self.person_tracker, self.group_gaze)
+                            if eye_contact.enabled() else None)
         self.crowd = crowd.Crowd() if crowd.enabled() else None
         self.quiet = quiet_mode.QuietMode()   # "stop talking" works (quiet_mode.py)
         self._others_spoke_ts = 0.0           # last time a player other than Kai was heard in the room
@@ -564,6 +572,10 @@ class LunaInVRChat:
                 return False  # only a glance: never turn her body for it
         if self._facing[0] == key and now - self._facing[1] < 3.0:
             return False
+        ec = getattr(self, "eye_contact", None)
+        if ec is not None and ec.with_speaker(now, gg.bindings.get(key) if gg is not None else None,
+                                              len(self.world.snapshot()["players"]) == 1):
+            return True  # her detector blinked: they are right where she is looking, no turning away
         if gg is None and ox is not None and abs(ox) <= 1.05:
             before = pt.locked_id
             tid = pt.lock_nearest(max(-1.0, min(1.0, ox)), 640.0)
@@ -1211,6 +1223,9 @@ class LunaInVRChat:
     def _target_bearing(self) -> float:
         """Where the person is relative to Luna's BODY, in screen-offset units (+ = right).
         In VR the camera is her head, so add the neck turn back in."""
+        ec = getattr(self, "eye_contact", None)
+        if ec is not None and self.use_vr and ec.bearing_units() is not None:
+            return ec.bearing_units()  # real degrees, head turn taken from the same frame (eye_contact.py)
         bearing = self._ema_ox
         if self.use_vr:
             bearing -= self._cap_head_yaw / 34.0
@@ -1242,7 +1257,15 @@ class LunaInVRChat:
                     # Exponential moving average removes single-frame YOLO/nametag box jitter
                     if new_lock:
                         self._lock_since = now
-                    if new_lock or self._ema_ox is None or now - self._last_person_seen_ts > 2.5:
+                    fresh = new_lock or self._ema_ox is None or now - self._last_person_seen_ts > 2.5
+                    ec = getattr(self, "eye_contact", None)
+                    if ec is not None and self.use_vr:
+                        still = (not self._approaching and not self.osc._move_lock.locked()
+                                 and max(abs(v) for v in self.osc.drive_state) < 0.05)
+                        ec.sight(now, raw_ox, head_yaw, head_extra[0], fresh=fresh, steady=still)
+                        for news in ec.news(now):
+                            print(f"[eyes] {news}")
+                    if fresh:
                         self._ema_ox, self._ema_oy, self._ema_hr = raw_ox, raw_oy, raw_hr
                         self._hr_rate = 0.0
                     else:
@@ -1274,13 +1297,21 @@ class LunaInVRChat:
         shift = 0.0
         if self.use_vr and self._trk_last_yaw is not None:
             # Her head turned left (+yaw) -> everyone slid right in her camera
-            shift = (head_yaw - self._trk_last_yaw) / 34.0 * (w / 2.0)
+            ec = getattr(self, "eye_contact", None)
+            turned = head_yaw - self._trk_last_yaw
+            shift = (ec.shift(turned) if ec is not None else turned / 34.0) * (w / 2.0)
         self._trk_last_yaw = head_yaw
         pt = self.person_tracker
         # Her own body turning slides everyone sideways: tell the tracker, and for a moment after
         if self.osc._move_lock.locked() or abs(self.osc.drive_state[1]) > 0.1:
             self._body_turn_ts = now
-        pt.update(boxes, now, w, shift, turning=now - self._body_turn_ts < 0.4)
+        turning = now - self._body_turn_ts < 0.4
+        pt.update(boxes, now, w, shift, turning=turning)
+        ec = getattr(self, "eye_contact", None)
+        if ec is not None:
+            # Her person's box under a new number is still her person: no 2 s of looking at nothing
+            ec.reacquire(now, w, one_on_one=len(self.world.snapshot()["players"]) == 1, turning=turning)
+        self._nearest_hr = max(((t.box[3] - t.box[1]) / h for t in pt.tracks if t.seen_now), default=None)
         gg = getattr(self, "group_gaze", None)
         if gg is not None:
             # No wandering glances while she is walking up to / following someone
@@ -1288,6 +1319,8 @@ class LunaInVRChat:
             target = gg.target(now, w, h, speaking=self.speaking, allow_glance=not walking)
         else:
             target = pt.target(now, w)
+        if ec is not None:
+            ec.note(now, w)
         if target is not None:
             if pt.lock_changed:
                 print(f"[eyes] locked on person #{target.id} ({sum(t.seen_now for t in pt.tracks)} in view)")
@@ -1310,7 +1343,9 @@ class LunaInVRChat:
         away = self.use_vr and self.osc.vr_tracker.looking_away()
         if self.use_vr and not away:
             # head-relative, minus any deliberate head turn (gesture / thinking glance) at capture time
-            self.osc.vr_tracker.nudge_gaze(gx, gy, head_extra=self._cap_head_extra)
+            ec = getattr(self, "eye_contact", None)
+            self.osc.vr_tracker.nudge_gaze(gx if ec is None else ec.units(gx), gy,
+                                           head_extra=self._cap_head_extra)
         if getattr(self, "group_gaze", None) is not None and self.group_gaze.glancing:
             # A glance is eyes and neck only: hands, feet and the walk learner stay on her person
             if not self._approaching and self._approach_goal is None:
@@ -1326,6 +1361,12 @@ class LunaInVRChat:
         following = goal is not None or (self._should_follow(now) and not (self.speaking and mode != "follow"))
         if getattr(self, "is_seated", False) or now < getattr(self, "_stuck_until", 0.0):
             following = False
+        stay = getattr(self, "stay_close", None)
+        if stay is not None:
+            stay.look(now, hr, getattr(self, "_lock_since", 0.0), getattr(self, "_nearest_hr", None))
+            if following and goal is None:
+                # Talking to her is not a reason to walk: only a steady look at someone far away is
+                following = stay.may_walk(now, mode, self._approaching)
         if following:
             stop_hr = goal[0] if goal is not None else FOLLOW_STOP_HR
             was = self._approaching
@@ -1345,7 +1386,8 @@ class LunaInVRChat:
             # Idle: neck/eyes do the work; only turn the body when the person is well off to the side,
             # and never for a lock under a second old (a flicker of scenery is not someone to face)
             if (not away and abs(bearing) > 0.45 and now - self._last_turn_ts > 1.5 and not self.osc._move_lock.locked()
-                    and now - getattr(self, "_lock_since", 0.0) > 1.0):
+                    and now - getattr(self, "_lock_since", 0.0) > 1.0
+                    and (stay is None or stay.may_turn(now, now - self.last_user_activity))):
                 self._last_turn_ts = now
                 dur = min(0.45, max(0.16, (abs(bearing) - 0.18) * 0.42))
                 self._bg(self.osc.turn(speed=0.42 if bearing > 0 else -0.42, duration=dur))
@@ -1389,6 +1431,10 @@ class LunaInVRChat:
         if lost_for > 20.0 and not getattr(self, "_lost_wake_sent", True):
             self._lost_wake_sent = True
             self._wake_will()
+        ec = getattr(self, "eye_contact", None)
+        if ec is not None and ec.holding(now):
+            return  # her detector blinked on someone standing in front of her: keep facing them, no search
+        stay = getattr(self, "stay_close", None)
         if (
             self._should_follow(now)
             and self._last_person_seen_ts > 0.0
@@ -1396,6 +1442,7 @@ class LunaInVRChat:
             and now - self._last_search_ts > 1.8
             and not self.speaking
             and not self.osc._move_lock.locked()
+            and (stay is None or stay.may_search(self._last_seen_offset_x))   # only the side they left on
         ):
             # Wait 2.5s first so 1-2 dropped YOLO frames never cause erratic spinning
             self._last_search_ts = now

@@ -82,10 +82,12 @@ Supporting modules:
 | `natural_motion.py` | How she gets into those poses and what she does in between: springs with a wind-up and a small overshoot, a living idle (weight shifts, resting arm poses, glances, fidgets), hand strokes on stressed words, irregular listening nods. VR mode only. Off: `VRCHAT_NATURAL_MOTION=false`. |
 | `vision.py` | Window capture (Win32 `PrintWindow`), YOLOv8n detection, wall avoidance, cloud vision. |
 | `person_tracker.py` | Gives YOLO boxes IDs across frames so she stays locked on one person. |
+| `eye_contact.py` | Keeps her person when the detector's number for them changes or it loses them for a few seconds, and works out where they are from her body in real degrees (her own glances cancel out; her view width is measured) (`VRCHAT_EYE_CONTACT`, `VRCHAT_VIEW_FOV`). |
 | `group_gaze.py` | On top of the tracker in a group: who gets her eyes (answering > addressed > heard), a minimum hold, listening glances, ignores far-away boxes (`VRCHAT_GROUP_GAZE`). |
 | `crowd.py` | Decides whether a line is hers to answer. One-on-one: the simple rules. With 2+ other players: decides whether an overheard line is answered or only remembered, and builds the short `[Room: ...]` note sent with her next reply (`VRCHAT_CROWD`). |
 | `voices.py` | Speaker fingerprints (small ONNX model on CPU, in memory only) so lines in a group get a name or a stable "voice A" label (`VRCHAT_VOICE_ID`). |
 | `motion.py` | Walking controller that learns its own stopping distance (saved to `data/luna_motion.json`). |
+| `stay_close.py` | Keeps her with the person she is talking to: in a conversation the follow controller may only move her legs after a steady look at someone who really is far away, her body only turns to people at talking distance, and she only "searches" the side they left on (`VRCHAT_STAY_CLOSE`). |
 | `skills.py` | Small async routines her autonomy can choose; cancelled when someone talks to her. `engaged_skills` stops her wandering off while someone is in view or talked recently (`VRCHAT_STAY_ENGAGED`). |
 | `avatar_sense.py` | Listens on OSC 9003 for her avatar's parameters (contacts, Seated, Grounded, ...) and `/avatar/change`. |
 | `avatar_profile.py` | Reads VRChat's OSC config for her current avatar (`LocalLow/VRChat/VRChat/OSC/usr_*/Avatars/<id>.json`) so `osc.py` only sends parameters the avatar has, as the right type. Optional per-avatar faces/emotes in `data/avatars/<id>.json`. Reloads on avatar change. |
