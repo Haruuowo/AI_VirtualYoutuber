@@ -52,6 +52,7 @@ from platforms.vrchat import radar_log  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
 from platforms.vrchat import stay_close  # noqa: E402
 from platforms.vrchat import personal_space  # noqa: E402
+from platforms.vrchat import radar_face  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat import eye_contact  # noqa: E402
@@ -263,6 +264,8 @@ class LunaInVRChat:
         self.personal_space = personal_space.for_avatar(self.avatar, self.osc.vr_tracker.head_yaw if self.use_vr else None)
         if self.personal_space is not None:
             self.osc.forward_gate = self.personal_space.gate
+        # Her head sensors turn her to face someone beside or behind her (radar_face.py)
+        self.radar_face = radar_face.make(self.avatar.get)
         # In a group: who gets her eyes and for how long (group_gaze.py), when she answers or just
         # listens (crowd.py), and whose voice is whose (voices.py). Each has its own off switch.
         self.group_gaze = (GroupGaze(self.person_tracker)
@@ -594,6 +597,8 @@ class LunaInVRChat:
         # Once only: the stored bearing is relative to her body, so it is wrong as soon as she turns
         # (reusing it turned her the same way again on every line they said: she spun on the spot).
         side = ox if ox is not None else (seen[0] if seen is not None and now - seen[1] < 6.0 else None)
+        if side is not None:
+            side = radar_face.side_for(self, side, searching=True)   # her head sensors know the side better
         if side is not None and abs(side) > 0.3 and not self.osc._move_lock.locked() \
                 and getattr(self, "_approach_goal", None) is None:
             self._facing = (key, now)
@@ -1295,11 +1300,13 @@ class LunaInVRChat:
                         *lb, personal_space.eye_height(getattr(self, "avatar", None), getattr(tracker, "eye_height", 1.187)), pitch)
                     if space is not None:
                         space.see(now, self._look, abs(self._last_seen_offset_x) <= personal_space.AHEAD_UNITS, tape, taken)
-                    self._on_target_seen(now)
+                    if not radar_face.steer(self, now, True):
+                        self._on_target_seen(now)
                 else:
                     if space is not None:
                         space.lost(now)
-                    self._on_target_lost(now)
+                    if not radar_face.steer(self, now, False):
+                        self._on_target_lost(now)
                 for line in (space.news() if space is not None else ()):
                     print(f"[legs] {line}")
             except Exception:
@@ -1425,6 +1432,7 @@ class LunaInVRChat:
                 self.osc.stop_drive()
             # Idle: neck/eyes do the work; only turn the body when the person is well off to the side,
             # and never for a lock under a second old (a flicker of scenery is not someone to face)
+            bearing = radar_face.side_for(self, bearing)    # not away from a head her sensors feel in front of her
             if (not away and abs(bearing) > 0.45 and now - self._last_turn_ts > 1.5 and not self.osc._move_lock.locked()
                     and now - getattr(self, "_lock_since", 0.0) > 1.0
                     and (stay is None or stay.may_turn(now, now - self.last_user_activity))):
@@ -1489,8 +1497,9 @@ class LunaInVRChat:
         ):
             # Wait 2.5s first so 1-2 dropped YOLO frames never cause erratic spinning
             self._last_search_ts = now
-            direction = 1.0 if self._last_seen_offset_x >= 0.0 else -1.0
-            self._bg(self.osc.turn(speed=0.42 * direction, duration=0.40))
+            direction = radar_face.side_for(self, 1.0 if self._last_seen_offset_x >= 0.0 else -1.0, searching=True)
+            if direction:
+                self._bg(self.osc.turn(speed=0.42 if direction > 0 else -0.42, duration=min(0.40, 0.2 + 0.2 * abs(direction))))
         elif lost_for > 4.0:
             # Gently relax neck & eyes back toward straight ahead
             if self.use_vr:
@@ -1744,7 +1753,8 @@ class LunaInVRChat:
             names = [n for n in names if not SKILLS[n].moves]  # she's in a seat: nothing that walks
         if stay_engaged_enabled():  # don't wander off / look around while someone's hanging out with her
             names = engaged_skills(names, seen_ago_s=now - getattr(self, "_last_person_seen_ts", 0.0),
-                                   talked_ago_s=now - getattr(self, "last_user_activity", 0.0))
+                                   talked_ago_s=now - getattr(self, "last_user_activity", 0.0),
+                                   near_m=radar_face.nearest_m(self))
         return names
 
     def _will_context(self, mode: str, now: float) -> str:

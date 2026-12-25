@@ -127,6 +127,8 @@ SKILLS: dict[str, Skill] = {s.name: s for s in (
 
 ENGAGED_TALK_S = 120.0   # someone talked to her this recently: she's still in a conversation
 IN_VIEW_S = 3.0          # YOLO saw a person this recently: someone is right in front of her
+WITH_SOMEONE_M = 2.5     # a head this close by her head sensors: she is with someone
+WALK_UP = ("approach_person", "follow_for_a_while", "greet_newcomer")   # goals that walk her at people
 
 
 def stay_engaged_enabled() -> bool:
@@ -134,17 +136,24 @@ def stay_engaged_enabled() -> bool:
     return env_flag("VRCHAT_STAY_ENGAGED")
 
 
-def engaged_skills(names: list[str], seen_ago_s: float, talked_ago_s: float) -> list[str]:
+def engaged_skills(names: list[str], seen_ago_s: float, talked_ago_s: float, near_m: float | None = None) -> list[str]:
     """
     Drops goals that turn her away from someone she's hanging out with: no wandering off while a
     person is in view or talked in the last 2 minutes, and no 'looking for people' with one in front of her.
+    She does not start walking up to / tagging along behind people either (WALK_UP) while she is in
+    a conversation or someone's head is within reach of her head sensors (`near_m`, metres; None =
+    nobody / no sensors): she is with them already, and those walks took her into and past them.
     """
     in_view = seen_ago_s < IN_VIEW_S
+    talking = talked_ago_s < ENGAGED_TALK_S
+    with_someone = near_m is not None and near_m <= WITH_SOMEONE_M
     out = list(names)
-    if in_view or talked_ago_s < ENGAGED_TALK_S:
+    if in_view or talking or with_someone:
         out = [n for n in out if n != "explore"]
-    if in_view:
+    if in_view or with_someone:
         out = [n for n in out if n != "look_for_people"]
+    if talking or with_someone:
+        out = [n for n in out if n not in WALK_UP]
     return out
 
 
