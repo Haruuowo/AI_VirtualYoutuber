@@ -37,6 +37,7 @@ from platforms.vrchat.flags import env_flag
 CLIP_DIR = Path(__file__).resolve().parents[2] / "data" / "motion_clips"
 BLEND_S = 0.45            # seconds to cross-fade into a clip, between clips, or back out
 MAX_HEAD_DEG = 20.0       # the clip may turn her head at most this far from where she is already looking
+SEAM_S = 0.4              # a clip that ends away from where it began is eased back over its last SEAM_S
 DEFAULT_ACTIONS = {"wave": "waving"}    # [action:x] -> clip key
 DEFAULT_IDLE = "happy_idle"
 
@@ -225,6 +226,17 @@ class Clip:
             for p in _POSITIONS:
                 r[p] -= mean_x
                 r[p + 2] -= mean_z
+        # Loop seam: a clip that does not end where it began would jump every time it repeats. The
+        # difference is spread over its last SEAM_S, so the last frame lands exactly on the first.
+        # (Not for a clip shorter than two seams: there would be nothing left of it.)
+        gap = [a - b for a, b in zip(rows[0], rows[-1])]
+        n = max(1, int(round(SEAM_S * self.fps)))
+        if max(abs(g) for g in gap) > 1e-9 and len(rows) - 1 >= 2 * n:
+            for j in range(1, n + 1):
+                k = _smooth(j / n)
+                r = rows[len(rows) - 1 - n + j]
+                for c in range(FRAME_FLOATS):
+                    r[c] += gap[c] * k
         self._frames = [tuple(r) for r in rows]
         self.period = (len(rows) - 1) / self.fps    # seconds until it loops
         if not self.period > 0.0:

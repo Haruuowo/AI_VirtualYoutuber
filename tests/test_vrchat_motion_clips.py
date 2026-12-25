@@ -527,6 +527,24 @@ assert finite(out, 25) and out[21:] == [0.1, 0.2, 0.3, 1.0] and out[:21] != base
 assert step(p, base[:10], late + 3 / HZ, calm=True) == base[:10]
 print("robustness OK")
 
+# ── 11b. Loop seam: a clip that does not end where it starts must not jump when it repeats ──────
+sdir = Path(tmp.name) / "seam"
+sdir.mkdir()
+N = 121                                             # 2 s; the right hand drifts 6 cm and never comes back
+open_frames = [frame(rw=(0.25 + 0.06 * k / (N - 1), 1.0, 0.2)) for k in range(N)]
+closed_frames = [frame(rw=(0.25 + 0.03 * math.sin(2 * math.pi * k / (N - 1)), 1.0, 0.2)) for k in range(N)]
+write(sdir, "open", open_frames)
+write(sdir, "closed", closed_frames)
+seam = mc.load_clips(sdir)
+RWX = mc.R_WRIST
+xs = [seam["open"].sample(k / 240.0)[RWX] for k in range(0, 4 * 240 + 1)]      # two full loops, finely
+assert max(abs(b - a) for a, b in zip(xs, xs[1:])) < 0.002, "no jump where it loops (it was 6 cm in one step)"
+assert abs(seam["open"].sample(1.0)[RWX] - seam["open"].sample(0.0)[RWX] - 0.03) < 1e-6, "the middle of the clip is untouched"
+assert max(xs) - min(xs) > 0.04, "and the motion is still there"
+for k in range(N):                                  # a clip that already loops is left exactly as it was
+    assert abs(seam["closed"].sample(k / 60.0)[RWX] - (closed_frames[k][18] - 0.0)) < 1e-9, k
+print("loop seam OK")
+
 # ── 12. In her body (vr_tracker.py): off by default, her wave and her idle play their clips ──────
 from platforms.vrchat.vr_tracker import VirtualVRPoseController  # noqa: E402
 

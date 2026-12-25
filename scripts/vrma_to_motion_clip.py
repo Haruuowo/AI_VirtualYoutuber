@@ -3,6 +3,7 @@ Turn a VRM Animation file (.vrma) into a motion clip Luna can replay (data/motio
 
     python scripts/vrma_to_motion_clip.py "D:/Unity/Clips/VRoid/vrma/VRMA_02.vrma" --name greeting
     python scripts/vrma_to_motion_clip.py <folder with .vrma files>          # every file, named after the file
+    python scripts/vrma_to_motion_clip.py VRMA_02.vrma --name vroid_wave --start 3.9   # only part of a clip
 
 A .vrma is a glTF binary: a T-posed skeleton plus rotation tracks. This reads it directly (no Unity, no
 extra packages), works out where the head and both wrists are 60 times a second, and writes the same JSON
@@ -73,6 +74,30 @@ def q_look(forward):
     return q_mul(qy, qx)
 
 
+def straighten(rows, hips, rest_offset):
+    """Takes a clip's AVERAGE lean out of it. `rows` are frames of nine xyz tuples (eye, 2 head
+    directions, then wrist + 2 directions per hand), `hips` the hip position per frame, `rest_offset`
+    where the eyes are from the hips when the character simply stands (all in the same space).
+
+    These clips are full-body acting and Luna only has a head and two hands on an upright body. A
+    character that leans forward for the whole clip would leave a hip-height hand far behind her. So the
+    body is sheared straight: her head goes back to where it is over her hips when standing, a hand at
+    head height moves with the head, a hand at hip height stays by the hip, anything between moves in
+    proportion. Only the average is removed, so every movement inside the clip is kept."""
+    n = float(len(rows))
+    hx, hy, hz = (sum(h[k] for h in hips) / n for k in range(3))
+    ex, ey, ez = (sum(r[0][k] for r in rows) / n for k in range(3))
+    # where her head is from her hips on average, against where it is when she stands
+    dx, dy, dz = (ex - hx) - rest_offset[0], (ey - hy) - rest_offset[1], (ez - hz) - rest_offset[2]
+    span = ey - hy
+    for r in rows:
+        for i in (0, 3, 6):
+            x, y, z = r[i]
+            h = 1.0 if i == 0 else (max(0.0, min(1.0, (y - hy) / span)) if span > 1e-6 else 0.0)
+            r[i] = (x - hx - h * dx, y - h * dy, z - hz - h * dz)
+    return rows
+
+
 # ── Reading the file ─────────────────────────────────────────────────────────────────────────────
 def read_glb(path: Path):
     raw = path.read_bytes()
@@ -131,7 +156,7 @@ class Track:
         return q_nlerp(vs[lo], vs[hi], k) if rotation else tuple(a + (b - a) * k for a, b in zip(vs[lo], vs[hi]))
 
 
-def convert(path: Path, name: str | None = None) -> dict:
+def convert(path: Path, name: str | None = None, start: float = 0.0, end: float | None = None) -> dict:
     doc, blob = read_glb(path)
     nodes = doc["nodes"]
     bones = doc.get("extensions", {}).get("VRMC_vrm_animation", {}).get("humanoid", {}).get("humanBones", {})
@@ -189,10 +214,15 @@ def convert(path: Path, name: str | None = None) -> dict:
     def to_unity(v):
         return (-v[0], v[1], v[2])
 
-    rows, eye_max, fwd_sum = [], 0.0, [0.0, 0.0, 0.0]
-    count = max(2, int(round(length * FPS)) + 1)
+    # Only part of the clip, if asked: many of these are little performances with one usable gesture in them
+    start = max(0.0, min(float(start), length))
+    end = length if end is None else max(start, min(float(end), length))
+    if end - start < 2.0 / FPS:
+        raise ValueError(f"nothing left between {start:.2f} s and {end:.2f} s (the clip is {length:.2f} s long)")
+    rows, hips, fwd_sum = [], [], [0.0, 0.0, 0.0]
+    count = max(2, int(round((end - start) * FPS)) + 1)
     for i in range(count):
-        t = min(length, i / FPS)
+        t = min(end, start + i / FPS)
         hp, hr = world(idx["head"], t)
         d = q_mul(hr, q_inv(rest["head"][1]))                    # head turn relative to the T-pose
         eye = tuple(a + b for a, b in zip(hp, q_rot(d, eye_local)))
@@ -202,11 +232,16 @@ def convert(path: Path, name: str | None = None) -> dict:
             dh = q_mul(wr, q_inv(rest[bone][1]))
             row += [to_unity(wp), to_unity(q_rot(dh, (side, 0.0, 0.0))), to_unity(q_rot(dh, (0.0, -1.0, 0.0)))]
         rows.append(row)
-        eye_max = max(eye_max, row[0][1])
+        hips.append(to_unity(world(idx["hips"], t)[0]) if "hips" in idx else (row[0][0], 0.0, row[0][2]))
         for k in range(3):
             fwd_sum[k] += row[1][k]
     # Same as the Unity exporter: take out the clip's average look direction so she keeps eye contact
     unlook = q_inv(q_look(tuple(fwd_sum)))
+    upright_eye = head_y + eye_local[1]
+    rest_eye = tuple(a + b for a, b in zip(rest["head"][0], eye_local))
+    rest_hips = world(idx["hips"], None)[0] if "hips" in idx else (rest_eye[0], 0.0, rest_eye[2])
+    straighten(rows, hips, to_unity(tuple(a - b for a, b in zip(rest_eye, rest_hips))))
+    eye_max = max(upright_eye, max(row[0][1] for row in rows))   # she never rises above standing height
     frames = []
     for row in rows:
         row[1], row[2] = q_rot(unlook, row[1]), q_rot(unlook, row[2])
@@ -216,8 +251,8 @@ def convert(path: Path, name: str | None = None) -> dict:
         "name": label,
         "source": f"{path.name} (VRM Animation), converted by scripts/vrma_to_motion_clip.py",
         "credit": "Character animation credits to pixiv Inc.'s VRoid Project" if "vrma_" in path.stem.lower() else "",
-        "fps": FPS, "length": round(length, 4),
-        "eye_height": round(eye_max, 4), "bind_eye_height": round(head_y + eye_local[1], 4),
+        "fps": FPS, "length": round(end - start, 4),
+        "eye_height": round(eye_max, 4), "bind_eye_height": round(upright_eye, 4),
         "layout": "eye xyz, head forward xyz, head up xyz, then per hand (left, right): wrist xyz, "
                   "finger direction xyz, palm normal xyz",
         "frames": frames,
@@ -238,6 +273,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("source", help="a .vrma file, or a folder of them")
     ap.add_argument("--name", help="clip name (single file only); default: the file name")
+    ap.add_argument("--start", type=float, default=0.0, help="seconds into the clip to start at")
+    ap.add_argument("--end", type=float, default=None, help="seconds into the clip to stop at")
     ap.add_argument("--out", default=str(OUT_DIR), help="folder to write to")
     args = ap.parse_args()
     src = Path(args.source)
@@ -247,7 +284,7 @@ def main() -> int:
         return 1
     for f in files:
         try:
-            clip = convert(f, args.name if len(files) == 1 else None)
+            clip = convert(f, args.name if len(files) == 1 else None, args.start, args.end)
         except Exception as e:
             print(f"skipped {f.name}: {type(e).__name__}: {e}")
             continue
