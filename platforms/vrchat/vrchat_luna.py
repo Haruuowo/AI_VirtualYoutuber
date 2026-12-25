@@ -49,7 +49,7 @@ from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_reque
 from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_engaged_enabled  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
 from platforms.vrchat import body_fit, radar_log  # noqa: E402
-from platforms.vrchat import speech_check  # noqa: E402
+from platforms.vrchat import speech_check, talk_gate  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
 from platforms.vrchat import stay_close  # noqa: E402
 from platforms.vrchat import personal_space  # noqa: E402
@@ -317,6 +317,7 @@ class LunaInVRChat:
         self.vrc_talk_only = not getattr(args, "always_listen", False)
         self.last_vrc_talk_ts = 0.0
         self.vrc_is_unmuted = False
+        self._talk_gate = talk_gate.TalkGate()   # ... also with VRChat's microphone on Toggle (talk_gate.py)
         self.voice = None
         if not getattr(args, "no_voice", False):
             from luna.voice import VoiceHandler
@@ -354,6 +355,7 @@ class LunaInVRChat:
                 disp = Dispatcher()
 
                 def _on_mute(_addr, val):
+                    self._gate().mute(bool(val), time.time())
                     self.vrc_is_unmuted = not bool(val)
                     if self.vrc_is_unmuted:
                         self.last_vrc_talk_ts = time.time()
@@ -361,6 +363,7 @@ class LunaInVRChat:
                 def _on_voice(_addr, val):
                     self._kai_voice_msg_ts = time.time()   # the meter is reporting (speech_check.py)
                     try:
+                        self._gate().voice(float(val), time.time())
                         if float(val) > 0.02:
                             self.last_vrc_talk_ts = time.time()
                         if self._kai_voice_level.is_talking(float(val), time.time()):
@@ -397,6 +400,7 @@ class LunaInVRChat:
                 # Track V (VRChat Push-To-Talk key)
                 if user32.GetAsyncKeyState(VK_V) & 0x8000:
                     self.last_vrc_talk_ts = time.time()
+                    self._gate().key(time.time())
 
                 # Track F8 toggle hotkey (edge-triggered)
                 f8_down = bool(user32.GetAsyncKeyState(VK_F8) & 0x8000)
@@ -669,19 +673,46 @@ class LunaInVRChat:
         except Exception:
             return {}
 
+    def _gate(self):
+        gate = getattr(self, "_talk_gate", None)
+        if gate is None:
+            gate = self._talk_gate = talk_gate.TalkGate()
+        return gate
+
+    def _mic_checker(self):
+        check = getattr(self, "_speech_check", None)
+        if check is None:
+            check = self._speech_check = speech_check.MicCheck()
+        return check
+
+    def _talking_in_vrchat(self, audio, t_heard: float, pause_s: float, evidence: dict) -> bool:
+        """Ear mode "VRC talk only": was this microphone clip you talking in VRChat? (talk_gate.py)"""
+        try:
+            span = len(audio.frame_data) / float(audio.sample_rate * audio.sample_width)
+            clip = speech_check.measure_audio(audio)
+            heard = self._gate().decide(t_heard - span, t_heard - pause_s, t_heard,
+                                        self._kai_voice_level.threshold(), clip)
+        except Exception as e:
+            log.warning("[mic] talk gate failed (%s): using the old rule", e)
+            return self.vrc_is_unmuted or (time.time() - self.last_vrc_talk_ts <= 2.5)
+        evidence.update(gate=heard.how, meter_s=heard.shown_s, meter_peak=heard.peak,
+                        meter_ok=heard.how == "meter")   # his avatar's meter vouches for this clip
+        if not heard.ok and heard.how != "muted" and speech_check.enabled():
+            self._mic_checker().gated(clip, heard.why, evidence)
+        return heard.ok
+
     def _transcribe_audio(self, rec, audio_data, source: str = "mic", evidence: dict | None = None) -> str:
         """Uses fast Groq whisper-large-v3-turbo (~0.18s) when GROQ_API_KEY is set, else Google STT.
         source "mic": checked for phantom speech (speech_check.py, "" = not someone speaking);
         "world" (her VRChat ears): as it always was."""
-        check = None
-        if source == "mic" and speech_check.enabled():
-            check = getattr(self, "_speech_check", None)
-            if check is None:
-                check = self._speech_check = speech_check.MicCheck()
+        check = self._mic_checker() if source == "mic" and speech_check.enabled() else None
         clip = check.start(audio_data, evidence) if check else None
         if check and check.skip(clip):
             return ""   # a tick or the fan: not worth a speech-to-text call
         groq_key = os.getenv("GROQ_API_KEY", "").strip()
+        spell = getattr(self, "_backup_spell", None)   # says when the backup recogniser takes over, and ends
+        if spell is None:
+            spell = self._backup_spell = hearing.BackupSpell()
         # Rate limited (429): Google STT for a bit instead of 3 s retries that delay every reply
         if groq_key and time.time() >= getattr(self, "_groq_stt_cooldown_until", 0.0):
             try:
@@ -705,6 +736,7 @@ class LunaInVRChat:
                         last = i == len(hearing.stt_models()) - 1
                         if last or not ("429" in str(e) or "rate_limit" in str(e).lower()):
                             raise
+                spell.answered(time.time())
                 text = (getattr(resp, "text", None) or "").strip()
                 stock = text.lower() in self._WHISPER_NOISE or hearing.is_prompt_echo(text, prompt)
                 if check:
@@ -713,7 +745,7 @@ class LunaInVRChat:
             except Exception as e:
                 if "429" in str(e) or "rate_limit" in str(e).lower():
                     self._groq_stt_cooldown_until = time.time() + STT_RATE_LIMIT_PAUSE_S
-                    print(f"[ears] Groq speech-to-text rate limited: using Google STT for {STT_RATE_LIMIT_PAUSE_S:.0f}s")
+                    spell.limited(time.time(), STT_RATE_LIMIT_PAUSE_S)
                 else:
                     log.warning("Groq Whisper STT failed (%s); falling back to Google STT", e)
         import speech_recognition as sr
@@ -723,6 +755,8 @@ class LunaInVRChat:
             if rec is None:
                 rec = sr.Recognizer()
                 self._fallback_recognizer = rec
+        if check and check.skip_backup(clip):
+            return ""   # by its sound not Kai, and the backup recogniser could not tell us otherwise
         try:
             text = rec.recognize_google(audio_data)
         except sr.UnknownValueError:
@@ -764,11 +798,11 @@ class LunaInVRChat:
                         # No barge-in, but nothing is thrown away either: lines said while Luna is
                         # talking are queued and answered after her current reply.
                         # If VRChat Talk-Only mode is active, ignore mic speech unless you held V or unmuted in VRChat!
-                        if tag == "mic" and self.vrc_talk_only:
-                            if not self.vrc_is_unmuted and (time.time() - self.last_vrc_talk_ts > 2.5):
-                                continue
-                        text = self._transcribe_audio(
-                            rec, audio, evidence=self._mic_evidence(audio, t_heard, rec.pause_threshold))
+                        evidence = self._mic_evidence(audio, t_heard, rec.pause_threshold)
+                        if tag == "mic" and self.vrc_talk_only and not self._talking_in_vrchat(
+                                audio, t_heard, rec.pause_threshold, evidence):
+                            continue
+                        text = self._transcribe_audio(rec, audio, evidence=evidence)
                         timing = {
                             "src": "mic" if tag == "mic" else "",
                             # listen() returns after pause_threshold of silence, so speech really ended earlier

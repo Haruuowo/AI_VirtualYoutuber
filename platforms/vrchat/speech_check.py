@@ -22,9 +22,33 @@ What happens to a clip, in order:
                console as  [mic] (not speech: <why>) "<text>".
   5. notes     one line per clip in data/logs/ears_<date>_<time>.jsonl with every figure, so the
                next odd line can be traced to its cause. Nothing she does depends on that file.
+               (Clips that talk_gate.py turned away before all this are noted there as "gated".)
+
+The backup recogniser. While Groq is rate limited (or has no key) the clip goes to Google instead,
+which returns words and nothing else: no model witness, so step 4 could never drop anything and the
+family talking across the room came back as "Kai said ...". On that path the sound has to convince
+on its own (backup_doubt()):
+  - his avatar's voice meter showed him talking (talk_gate.py)      -> his, however quiet
+  - that meter can be believed and stayed flat                      -> not his
+  - under a fifth of a second of sound                              -> not his
+  - 12 dB or more under his usual loudness (once she knows it)      -> not his
+  - she was talking herself for half the clip                       -> not his, unless the words
+    are for her ("stop", "wait", "Luna ..."): the backup makes scraps of her own voice
+  - nothing to go by (no meter, usual loudness not learned yet)     -> his, as before
+All but the own-voice rule are known before recognising, so such a clip is never sent to Google at
+all (cheaper, and nobody else's talk leaves the PC). Shown as
+  [mic] (not speech: not sent to the backup recogniser, <why>)      at most one line per 30 s
+  [mic] (not speech: the backup recogniser gives no confidence figures, and <why>) "<text>"
+What the backup hears teaches her nothing about how loud Kai is, unless his meter vouched for it.
+The figures are set from her notes of 26 Dec so that none of Kai's real lines on the backup would
+have been lost (quietest: 0.28 s of sound, 7 dB under his usual). On that microphone the room is
+only about 14 dB under his voice, so loudness has little room to tell him from someone further off:
+there his avatar's meter is the witness that counts (talk_gate.py turns those clips away first).
+hearing.BackupSpell says once when the backup takes over and once when Groq is back.
 
 VRCHAT_SPEECH_CHECK=false   everything as before: no measuring, no dropping, no notes, her last
                             line always sent as a hint (cut off wherever it was)
+VRCHAT_BACKUP_CHECK=false   keep the check, treat the backup recogniser as before (believe it)
 VRCHAT_EARS_LOG=false       keep the check, write no notes file
 VRCHAT_EARS_DEBUG=true      show the figures in the console for every clip (default: dropped ones only)
 
@@ -34,6 +58,7 @@ Pure logic: no audio device and no API call in here.
 from __future__ import annotations
 
 import json
+import re
 import statistics
 import time
 from collections import deque
@@ -42,6 +67,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from platforms.vrchat.flags import env_flag
+from platforms.vrchat.talk_gate import SHOWN_S
 
 LOG_DIR = Path(__file__).resolve().parents[2] / "data" / "logs"
 
@@ -57,6 +83,10 @@ REPEATING = 2.4       # Whisper's compression ratio: text looping on itself (its
 METER_FLAT = 0.1      # share of the clip with his avatar's voice meter up, below this = flat
 METER_TALKING = 0.45  # ... above this = he was talking, however quiet the clip measured
 OWN_VOICE = 0.45      # share of the clip during which Luna herself was talking
+BACKUP_QUIET_DB = 12.0   # on the backup recogniser: this far under his usual loudness = not him
+BACKUP_BRIEF_S = 0.2     # ... and less sound than this = not worth sending
+SKIP_SAY_S = 30.0        # clips not sent to the backup recogniser: one console line per this long
+FOR_HER = frozenset({"luna", "lunar", "stop", "wait", "quiet", "hush", "shut", "enough", "hey", "listen"})
 
 
 def enabled() -> bool:
@@ -69,6 +99,10 @@ def notes_enabled() -> bool:
 
 def debug_enabled() -> bool:
     return env_flag("VRCHAT_EARS_DEBUG", False)
+
+
+def backup_enabled() -> bool:
+    return env_flag("VRCHAT_BACKUP_CHECK")
 
 
 @dataclass(frozen=True)
@@ -201,8 +235,43 @@ def too_quiet(clip: Clip | None, usual_db: float | None, evidence: dict) -> str:
     return ""
 
 
+def meter_vouches(evidence: dict) -> bool | None:
+    """Did his avatar's voice meter show him talking during the clip? None = it cannot tell us."""
+    if evidence.get("meter_ok"):               # talk_gate.py: the meter has shown his voice this session
+        return (evidence.get("meter_s") or 0.0) >= SHOWN_S
+    avatar = evidence.get("avatar")
+    return True if avatar is not None and avatar >= METER_TALKING else None
+
+
+def for_her(text: str) -> bool:
+    """Words worth hearing over her own voice: her name, or telling her to stop."""
+    return bool(FOR_HER & set(re.findall(r"[a-z]+", (text or "").lower())))
+
+
+def backup_doubt(clip: Clip | None, usual_db: float | None, evidence: dict, text: str | None = None) -> str:
+    """
+    The backup recogniser gives no figures, so the sound must convince on its own: why this clip
+    cannot be taken for Kai ("" = take it). text None = asked before recognising.
+    """
+    if clip is None:
+        return ""
+    vouched = meter_vouches(evidence)
+    if vouched is False:
+        return "your avatar's voice meter did not show you talking"
+    if text is not None and (evidence.get("own_voice") or 0.0) >= OWN_VOICE and not for_her(text):
+        return "she was talking herself at the time"
+    if vouched:
+        return ""
+    if clip.sound_s < BACKUP_BRIEF_S:
+        return f"there was only {clip.sound_s:.2f} s of sound"
+    if usual_db is not None and clip.level_db <= usual_db - BACKUP_QUIET_DB:
+        return f"it was {usual_db - clip.level_db:.0f} dB quieter than you usually are"
+    return ""
+
+
 class MicCheck:
-    """One per microphone listener. start() -> skip() -> wants_hint() -> ask() -> judge(), per clip."""
+    """One per microphone listener. start() -> skip() -> wants_hint() -> ask() -> judge(), per clip
+    (on the backup recogniser: start() -> skip() -> skip_backup() -> judge(model="google"))."""
 
     def __init__(self, log_path: Path | None = None, out: Callable[[str], None] = print,
                  clock: Callable[[], float] = time.time):
@@ -213,12 +282,18 @@ class MicCheck:
         self._details = True          # the service returns its doubt figures when asked
         self._evidence: dict = {}
         self._hint = False
+        self._skip_said, self._skipped = float("-inf"), 0
 
     # -- per clip ---------------------------------------------------------------------------
 
     def start(self, audio: Any, evidence: dict | None = None) -> Clip | None:
         self._evidence, self._hint = dict(evidence or {}), False
         return measure_audio(audio)
+
+    def gated(self, clip: Clip | None, why: str, evidence: dict | None = None):
+        """Notes a clip that never got this far: talk_gate.py said it was not Kai talking in VRChat."""
+        self._evidence, self._hint = dict(evidence or {}), False
+        self._record("gated", why, "", clip, Figures(), "")
 
     def skip(self, clip: Clip | None) -> bool:
         """True = not worth sending to speech-to-text at all."""
@@ -227,6 +302,15 @@ class MicCheck:
         why = "nothing stood out from the room" if clip.sound_s == 0 else "only a tick"
         self._record("skipped", why, "", clip, Figures(), "")
         return True
+
+    def skip_backup(self, clip: Clip | None) -> bool:
+        """True = not worth sending to the backup recogniser: by its sound it cannot be Kai."""
+        if not backup_enabled():
+            return False
+        why = backup_doubt(clip, self.usual.value(), self._evidence)
+        if why:
+            self._record("skipped", why, "", clip, Figures(), "backup")
+        return bool(why)
 
     def wants_hint(self, clip: Clip | None) -> bool:
         """Should her last line go along as a hint? Only with a clip that clearly holds speech."""
@@ -257,16 +341,24 @@ class MicCheck:
         if stock or not text:
             self._record("stock" if text else "nothing", "", text, clip, figures, model)
             return ""
+        backup = model == "google" and backup_enabled()
         model_why = model_doubts(text, figures, whisper=model != "google")
         sound_why = sound_doubts(clip, self.usual.value(), self._evidence)
+        if backup:
+            doubt = backup_doubt(clip, self.usual.value(), self._evidence, text)
+            model_why = ["the backup recogniser gives no confidence figures"] if doubt else []
+            sound_why = [doubt]
         if model_why and sound_why:
             why = f"{model_why[0]}, and {sound_why[0]}"
             self._record("dropped", why, text, clip, figures, model)
             return ""
         avatar = self._evidence.get("avatar")
-        if (clip is not None and not model_why and clip.sound_s >= BRIEF_S and len(text.split()) >= 3
-                and (self._evidence.get("own_voice") or 0.0) < OWN_VOICE
-                and (avatar is None or avatar >= METER_FLAT)):
+        own = (self._evidence.get("own_voice") or 0.0) >= OWN_VOICE
+        if backup:   # no figures to say these were words of his: only his avatar's meter can
+            proper = meter_vouches(self._evidence) is True
+        else:
+            proper = not model_why and len(text.split()) >= 3 and (avatar is None or avatar >= METER_FLAT)
+        if clip is not None and proper and not own and clip.sound_s >= BRIEF_S:
             self.usual.note(clip.level_db)   # a proper sentence of his: this is how loud he is
         self._record("heard", "", text, clip, figures, model)
         return text
@@ -280,6 +372,14 @@ class MicCheck:
                      f"{describe(clip, usual, figures, ev)}")
         elif verdict == "dropped":
             self.out(f"[mic] (not speech: {why}) \"{text}\"")
+        elif verdict == "skipped" and model == "backup":
+            now = self.clock()
+            if now - self._skip_said < SKIP_SAY_S:
+                self._skipped += 1      # a room full of talk would fill the console: counted instead
+            else:
+                more = f" (and {self._skipped} more like it since)" if self._skipped else ""
+                self.out(f"[mic] (not speech: not sent to the backup recogniser, {why}){more}")
+                self._skip_said, self._skipped = now, 0
         if not notes_enabled():
             return
         row = {"t": round(self.clock(), 2), "verdict": verdict, "why": why, "text": text,
@@ -287,7 +387,8 @@ class MicCheck:
                "level_db": clip.level_db if clip else None, "room_db": clip.room_db if clip else None,
                "usual_db": usual, "no_speech": _round(figures.no_speech), "logprob": _round(figures.logprob),
                "repeat": _round(figures.repeat), "avatar": ev.get("avatar"), "own_voice": ev.get("own_voice"),
-               "since_luna": ev.get("since_luna"), "hint": self._hint, "model": model}
+               "since_luna": ev.get("since_luna"), "hint": self._hint, "model": model,
+               "gate": ev.get("gate"), "meter_s": ev.get("meter_s"), "meter_peak": _round(ev.get("meter_peak"))}
         try:
             if self._path is None:
                 self._path = LOG_DIR / time.strftime("ears_%Y-%m-%d_%H-%M-%S.jsonl")
@@ -322,6 +423,8 @@ def describe(clip: Clip | None, usual_db: float | None, figures: Figures, eviden
                      f"repeat {(figures.repeat or 0.0):.1f}")
     avatar = evidence.get("avatar")
     parts.append("avatar meter " + ("unknown" if avatar is None else f"{avatar:.0%}"))
+    if evidence.get("meter_s") is not None:
+        parts.append(f"held talking level {evidence['meter_s']:.2f} s (peak {(evidence.get('meter_peak') or 0.0):.2f})")
     parts.append(f"her voice {(evidence.get('own_voice') or 0.0):.0%}")
     since = evidence.get("since_luna")
     if since is not None:
