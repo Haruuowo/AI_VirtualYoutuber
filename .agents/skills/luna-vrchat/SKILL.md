@@ -49,6 +49,8 @@ python -u platforms/vrchat/vrchat_luna.py --listen --vr
 - **`platforms/vrchat/vision.py`**: Local RTX 4060 CUDA YOLOv8-nano (`conf=0.12`, `imgsz=480`) + VRChat glowing nametag pill fallback returning `(found, offset_x, offset_y, height_ratio)` via `track_target_person_2d()`.
 - **`platforms/vrchat/osc.py`**: Sends **both** SteamVR Touch thumbsticks and OSC `/input/*` axes/buttons. `trigger_colibri_blink()` and `apply_cutesy_smug_face()` preserve `_last_eye_pitch` / `_last_eye_yaw` and avoid random facial parameter scrambling.
 
+- **`platforms/vrchat/eye_contact.py`** (`VRCHAT_EYE_CONTACT`, default on): YOLO track numbers are NOT people (one person in the room gets a new number about ten times a minute). Her person is remembered by `EyeContact` (`reacquire` / `holding`), and their bearing from her body comes from `sight()` in real degrees with the head angle of the same frame. Do not go back to `screen offset - head_yaw / 34`: her view is 90 degrees wide (`GetProjectionRaw` in `driver_luna.cpp`), and that sum made her body follow her own thinking glance. Check with `python tests/test_vrchat_eye_contact.py` (closed-loop simulation).
+
 ### 3. Voice Pipeline (`luna/voice.py`, `luna/rvc_infer/converter.py`)
 - Active `.env`: `TTS_ENGINE=gura` (`luna/models/rvc/GuraTalkV2.pth`), `EDGE_VOICE=en-US-AnaNeural`, `RVC_PITCH_SHIFT=0.0`, `RVC_PROTECT=0.33`.
 - Uses parallel per-clause Edge TTS (`+2Hz..+13Hz`) concatenated in memory into **one single continuous RVC pass** on CUDA (`torch==2.10.0+cu128`), with 3-frame `medfilt` on voiced F0 and `155–410 Hz` pitch clamp to prevent voice cracks.
