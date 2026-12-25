@@ -43,7 +43,7 @@ Good ideas that aren't a priority right now. Saved for the future.
 - **Added:** 2026-12-03
 - **Area:** VRChat
 - **Why:** a custom resting pose and more emote clips than VRChat's built-in 8, which matters most in Desktop mode
-- **Notes:** needs the avatar's source files (.unitypackage). Use VRChat Creator Companion to set up Unity and the SDK, add clips to the Action/FX layer, then re-upload. Canned clips play the same every time, so VR-mode hugs and gestures stay better. New emotes can be hooked up through `data/avatars/<avatar_id>.json`. From the "AI VTuber Setup Guide" artifact.
+- **Notes:** needs the avatar's source files (.unitypackage). Use VRChat Creator Companion to set up Unity and the SDK, add clips to the Action/FX layer, then re-upload. Canned clips play the same every time, so VR-mode hugs and gestures stay better. New clips can be hooked up through her avatar file, `platforms/vrchat/avatars/<avatar id>.json`. From the "AI VTuber Setup Guide" artifact.
 
 ### Hip and chest trackers through VRChat's OSC tracker input
 - **Added:** 2026-12-24
@@ -57,7 +57,7 @@ Good ideas that aren't a priority right now. Saved for the future.
 Ideas that shipped. Add the commit or PR.
 
 - **Avatar auto-discovery** from VRChat's OSC avatar .json: only sends parameters she has, reloads on avatar swap
-- **Desktop "light mode"**: `start_vrchat_desktop.bat`, built-in emotes for every action, automatic fallback when SteamVR can't start
+- **Desktop "light mode"**: `start_vrchat_desktop.bat`, automatic fallback when SteamVR can't start (the old avatar's built-in emotes went away with it)
 - **Cheaper vision**: background looks skip the cloud when the view hasn't changed
 
 - **Moves like a person** (2026-12-24): gestures wind up, overshoot and settle and never repeat exactly; idle weight shifts, glances and fidgets; hand strokes on stressed words; irregular nods. Off: `VRCHAT_NATURAL_MOTION=false` — `natural_motion.py`, `c0a4785`, `72924fd`, `7d312ba`

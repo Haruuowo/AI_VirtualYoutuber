@@ -317,7 +317,7 @@ def ensure_luna_vrchat_window(use_vr: bool = True) -> bool:
     configure_vrchat_registry_for_luna()
     if use_vr and not _ensure_steamvr_running() and vr_fallback_enabled():
         print("[steamvr] Falling back to DESKTOP MODE: no hugs or live hand/head moves, "
-              "built-in emotes instead. (VRCHAT_VR_FALLBACK=false to disable)")
+              "only her face and fingers. (VRCHAT_VR_FALLBACK=false to disable)")
         use_vr = False
     vrc_dir = _find_vrc_dir()
     if not vrc_dir:

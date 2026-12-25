@@ -76,7 +76,7 @@ Supporting modules:
 | `flags.py` | `env_flag(name, default)`: every on/off switch reads its value the same way. |
 | `quiet_mode.py` | "Stop talking" makes her go quiet until her name is said or a few minutes pass (`VRCHAT_QUIET_MODE`). |
 | `ear_gate.py`, `turn_taking.py`, `hearing.py` | Whose voice a heard line was, waiting until people stop talking, and hints for speech-to-text. |
-| `osc.py` | OSC out: walking/turning sticks with eased movement, chatbox, avatar parameters (faces). |
+| `osc.py` | OSC out: walking/turning sticks with eased movement, chatbox, avatar parameters (her face and fingers, through `face.py` and `hands.py`). |
 | `mic_key.py` | Her talk key: opens her VRChat mic for each reply in either mic mode (Push to Talk or Toggle), checking her own mute state. |
 | `vr_tracker.py` | Procedural head + hand poses for every action: hug, wave, clap, dance, ... (no leg trackers) |
 | `natural_motion.py` | How she gets into those poses and what she does in between: springs with a wind-up and a small overshoot, a living idle (weight shifts, resting arm poses, glances, fidgets), hand strokes on stressed words, irregular listening nods. VR mode only. Off: `VRCHAT_NATURAL_MOTION=false`. |
@@ -90,8 +90,10 @@ Supporting modules:
 | `stay_close.py` | Keeps her with the person she is talking to: in a conversation the follow controller may only move her legs after a steady look at someone who really is far away, her body only turns to people at talking distance, and she only "searches" the side they left on (`VRCHAT_STAY_CLOSE`). |
 | `skills.py` | Small async routines her autonomy can choose; cancelled when someone talks to her. `engaged_skills` stops her wandering off while someone is in view or talked recently (`VRCHAT_STAY_ENGAGED`). |
 | `avatar_sense.py` | Listens on OSC 9003 for her avatar's parameters (contacts, Seated, Grounded, ...) and `/avatar/change`. |
-| `avatar_profile.py` | Reads VRChat's OSC config for her current avatar (`LocalLow/VRChat/VRChat/OSC/usr_*/Avatars/<id>.json`) so `osc.py` only sends parameters the avatar has, as the right type. Optional per-avatar faces/emotes in `data/avatars/<id>.json`. Reloads on avatar change. |
-| `touch.py` | Reacts to headpats, boops and slaps instantly (no LLM), then says one short line. |
+| `avatar_profile.py` | Reads VRChat's OSC config for her current avatar (`LocalLow/VRChat/VRChat/OSC/usr_*/Avatars/<id>.json`) so `osc.py` only sends parameters the avatar has, as the right type. Also loads our own notes per avatar, `platforms/vrchat/avatars/<avatar id>.json` (face numbers, hand parameters, touch sensors): a new avatar is a new file, and one without a file gets no face, finger or touch messages. Says once when VRChat's saved list is older than the avatar (it lacks new parameters until the owner resets it) and reloads by itself. Reloads on avatar change. |
+| `face.py` | Her `[emo:]` as a face on her avatar: one Int parameter picks an expression, shown for a few seconds and then back to the normal face with tracking eyes (`VRCHAT_FACE`). Pure; the emotion → face table is in the avatar file. |
+| `hands.py` | Her fingers: a hand shape per gesture on the hand that makes it, relaxed when it ends, and a rare loose open hand while idle (`VRCHAT_HANDS`). Pure; the action → shape table is in the avatar file. |
+| `touch.py` | Reacts to headpats, boops and slaps instantly (no LLM), then says one short line. Which avatar parameter is which touch comes from the avatar file (her current avatar has no touch sensors yet). |
 | `head_radar.py` | Works out where the nearest other player's head is (direction and distance, in her head's frame) from six proximity sensors built into her avatar (`Radar/R L U D F B`, read through `avatar_sense.py`). Pure maths; `None` on an avatar without the sensors (`VRCHAT_HEAD_RADAR`). Not yet wired into her gaze or walking. |
 | `games.py` | Voice mini-games. The game state lives in Python, and the brain only gets a short `[Game: ...]` note. |
 | `world_watcher.py` | Reads VRChat's `output_log` (read-only) to know the world and who joins or leaves. |
@@ -103,7 +105,7 @@ Most features are switched with `VRCHAT_*` env flags (see each module's docstrin
 
 | | VR mode (`start_vrchat.bat`, `--vr`) | Desktop mode (`start_vrchat_desktop.bat`) |
 | --- | --- | --- |
-| Arms and head | Live, from code (`vr_tracker.py` → driver): hugs that reach toward you, hand gestures while talking, head tilts toward the speaker | None. Actions play the avatar's built-in `VRCEmote` clips (`DESKTOP_EMOTE` in `osc.py`) |
+| Arms and head | Live, from code (`vr_tracker.py` → driver): hugs that reach toward you, hand gestures while talking, head tilts toward the speaker | None: actions only change her face and fingers |
 | Faces, eyes, walking, chatbox, voice | Yes | Yes (same OSC) |
 | Cost | SteamVR + a tiny 854x480 virtual headset | Lighter: no SteamVR |
 
