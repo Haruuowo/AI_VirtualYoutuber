@@ -13,6 +13,10 @@ much further between frames, and when she knows of one person and sees one box, 
 
 Always on (the old biggest-box-each-frame mode and VRCHAT_LOCK_ON were removed). Group gaze on
 top of it has its own switch: VRCHAT_GROUP_GAZE=false.
+
+The numbers are not people: on real avatars the detector keeps dropping and re-finding the same
+body. eye_contact.py decides when a new number is her person again (`adopt`) and asks for her
+person to be remembered longer than anyone else (`keep_id`); VRCHAT_EYE_CONTACT=false turns both off.
 """
 from __future__ import annotations
 
@@ -59,6 +63,8 @@ class PersonTracker:
         self.tracks: list[Track] = []
         self.locked_id: int | None = None
         self.lock_changed = False             # True on the frame a new person was locked
+        self.keep_id: int | None = None       # this track is remembered for keep_s instead (eye_contact.py)
+        self.keep_s = 0.0
         self._next_id = 1
         self._last_t: float | None = None
 
@@ -121,8 +127,15 @@ class PersonTracker:
         for ti, tr in enumerate(self.tracks[:len(preds)]):
             if not tr.seen_now:
                 tr.box = preds[ti]
-        self.tracks = [t for t in self.tracks if now - t.last_seen < self.forget_after_s]
+        self.tracks = [t for t in self.tracks if now - t.last_seen < (
+            max(self.forget_after_s, self.keep_s) if t.id == self.keep_id else self.forget_after_s)]
         return self.tracks
+
+    def adopt(self, person_id: int, track: Track) -> None:
+        """`track` is the person known as `person_id` (the caller decided so): it takes over that
+        number, and the stale track that carried it is dropped."""
+        self.tracks = [t for t in self.tracks if t is track or t.id != person_id]
+        track.id, track.hits = person_id, max(track.hits, 2)
 
     # ── lock-on ────────────────────────────────────────────────────────────
 
