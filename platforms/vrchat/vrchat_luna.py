@@ -52,6 +52,7 @@ from platforms.vrchat import body_fit, radar_log  # noqa: E402
 from platforms.vrchat import speech_check  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
 from platforms.vrchat import stay_close  # noqa: E402
+from platforms.vrchat import personal_space  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat import eye_contact  # noqa: E402
@@ -260,6 +261,10 @@ class LunaInVRChat:
         self._nearest_hr: float | None = None   # how much of her view the closest body in sight fills
         # In a conversation her legs stay put unless the person really walks away (stay_close.py)
         self.stay_close = stay_close.make()
+        # The last check on her forward stick: she stops in front of people (personal_space.py)
+        self.personal_space = personal_space.for_avatar(self.avatar, self.osc.vr_tracker.head_yaw if self.use_vr else None)
+        if self.personal_space is not None:
+            self.osc.forward_gate = self.personal_space.gate
         # In a group: who gets her eyes and for how long (group_gaze.py), when she answers or just
         # listens (crowd.py), and whose voice is whose (voices.py). Each has its own off switch.
         self.group_gaze = (GroupGaze(self.person_tracker)
@@ -1279,6 +1284,11 @@ class LunaInVRChat:
             try:
                 # Where her head (= camera) points as this frame is taken
                 head_yaw, head_extra = (tracker.head_yaw(), tracker.head_extra()) if self.use_vr else (0.0, (0.0, 0.0))
+                space = getattr(self, "personal_space", None)
+                tape = space.odometer if space is not None else 0.0     # where she stands as the picture is taken
+                taken = time.time()
+                pitch = (getattr(tracker, "gaze_pitch_deg", 0.0) + head_extra[1]) if self.use_vr else 0.0
+                self._locked_box = None
                 frame = await asyncio.to_thread(capture_luna_vrchat_frame, 640, 360, False)
                 found, new_lock = False, False
                 if frame is not None:
@@ -1311,9 +1321,19 @@ class LunaInVRChat:
                     self._last_person_seen_ts = now
                     self._lost_wake_sent = False
                     self._last_seen_offset_x = self._target_bearing()
+                    # What this one box says about how far they are (floor line, cut off by the picture's edge)
+                    self._raw_hr, lb = raw_hr, self._locked_box
+                    self._look = None if lb is None else personal_space.read_box(
+                        *lb, personal_space.eye_height(getattr(self, "avatar", None), getattr(tracker, "eye_height", 1.187)), pitch)
+                    if space is not None:
+                        space.see(now, self._look, abs(self._last_seen_offset_x) <= personal_space.AHEAD_UNITS, tape, taken)
                     self._on_target_seen(now)
                 else:
+                    if space is not None:
+                        space.lost(now)
                     self._on_target_lost(now)
+                for line in (space.news() if space is not None else ()):
+                    print(f"[legs] {line}")
             except Exception:
                 log.debug("perception_loop iteration failed", exc_info=True)
 
@@ -1342,7 +1362,9 @@ class LunaInVRChat:
         ec = getattr(self, "eye_contact", None)
         if ec is not None:
             # Her person's box under a new number is still her person: no 2 s of looking at nothing
-            ec.reacquire(now, w, one_on_one=len(self.world.snapshot()["players"]) == 1, turning=turning)
+            self._adopted = ec.reacquire(now, w, one_on_one=len(self.world.snapshot()["players"]) == 1, turning=turning)
+            if self._adopted:
+                print(f"[eyes] person #{ec.person_id} again: a new box where they stood took their number")
         self._nearest_hr = max(((t.box[3] - t.box[1]) / h for t in pt.tracks if t.seen_now), default=None)
         gg = getattr(self, "group_gaze", None)
         if gg is not None:
@@ -1356,6 +1378,7 @@ class LunaInVRChat:
         if target is not None:
             if pt.lock_changed:
                 print(f"[eyes] locked on person #{target.id} ({sum(t.seen_now for t in pt.tracks)} in view)")
+            self._locked_box = (target.box, w, h)
             return (True, *box_offsets(target.box, w, h), pt.lock_changed)
         if not pt.any_live(now):
             found, ox, oy, hr = await asyncio.to_thread(detect_nametag_2d, frame)
@@ -1394,8 +1417,12 @@ class LunaInVRChat:
         if getattr(self, "is_seated", False) or now < getattr(self, "_stuck_until", 0.0):
             following = False
         stay = getattr(self, "stay_close", None)
+        space = getattr(self, "personal_space", None)
+        look = getattr(self, "_look", None)
         if stay is not None:
-            stay.look(now, hr, getattr(self, "_lock_since", 0.0), getattr(self, "_nearest_hr", None))
+            stay.look(now, hr, getattr(self, "_lock_since", 0.0), getattr(self, "_nearest_hr", None),
+                      raw_hr=getattr(self, "_raw_hr", None), cut_off=look is not None and look.cut,
+                      adopted=getattr(self, "_adopted", False))
             if following and goal is None:
                 # Talking to her is not a reason to walk: only a steady look at someone far away is
                 following = stay.may_walk(now, mode, self._approaching)
@@ -1404,17 +1431,30 @@ class LunaInVRChat:
             was = self._approaching
             cmd = compute_approach(hr, self._hr_rate, bearing, stop_hr, self.motion.lookahead_s,
                                    self._approaching, speaking=self.speaking and goal is None)
+            there = cmd.forward > 0.0 and space is not None and space.resting(now)
+            if there:
+                cmd.forward, cmd.approaching = 0.0, False      # the tape measure says she is there: this walk is over
             self._approaching = cmd.approaching
-            if was and not cmd.approaching:
+            if was and not cmd.approaching and not there:
                 self.motion.on_stop(stop_hr, self._hr_rate, bearing, now)
-            elif cmd.approaching and not was:
+            elif there or (cmd.approaching and not was):
                 self.motion.cancel()
+            if cmd.forward > 0.0 and not getattr(self, "_legs_moving", False):
+                why = ("a walk-up (hug / her will)" if goal is not None else
+                       stay.reason(now, mode) if stay is not None else f"{mode} mode")
+                who = getattr(getattr(self, "person_tracker", None), "locked_id", None)
+                print(personal_space.walk_line(who, why, hr, space.distance(now) if space is not None else None))
+            self._legs_moving = cmd.forward > 0.0
             self.osc.set_drive(cmd.forward, cmd.turn)
         else:
             if self._approaching:
                 self.motion.cancel()
-            self._approaching = False
-            self.osc.stop_drive()
+            self._approaching = self._legs_moving = False
+            back = space.back_off(now, hr) if space is not None else 0.0
+            if back:
+                self.osc.set_drive(back, 0.0)   # her own walk ended on top of them: one small step back
+            else:
+                self.osc.stop_drive()
             # Idle: neck/eyes do the work; only turn the body when the person is well off to the side,
             # and never for a lock under a second old (a flicker of scenery is not someone to face)
             if (not away and abs(bearing) > 0.45 and now - self._last_turn_ts > 1.5 and not self.osc._move_lock.locked()
@@ -1441,6 +1481,9 @@ class LunaInVRChat:
         if (self._ema_hr or 0.0) >= stop_hr - 0.10:
             return  # already close enough
         deadline = time.time() + timeout
+        space = getattr(self, "personal_space", None)
+        if space is not None and stop_hr > FOLLOW_STOP_HR + 0.1:
+            space.come_close(deadline)      # a hug: she may come nearer than talking distance
         self._approach_goal = (stop_hr, deadline)
         self._approaching = False
         try:

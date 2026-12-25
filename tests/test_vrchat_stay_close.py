@@ -207,9 +207,39 @@ sc = stay_close.StayClose()
 assert not ask(sc, 10.0) and not ask(sc, 10.2, hr=0.95), "in a conversation, near or very near: legs stay put"
 assert ask(sc, 10.4, approaching=True), "a walk she already started is finished"
 times = [10.4 + 0.2 * k for k in range(1, 30)]
-got = [ask(sc, t, hr=0.25) for t in times]                       # the lock she saw near is now far
-went = times[got.index(True)]
-assert abs(went - (10.6 + stay_close.CONVO_STEADY_S)) < 0.21 and all(got[got.index(True):]), went
+sizes = [max(0.25, 0.62 - 0.08 * k) for k in range(1, 30)]       # the lock she saw near gets smaller, bit by bit
+got = [ask(sc, t, hr=hr) for t, hr in zip(times, sizes)]
+went, far_from = times[got.index(True)], times[next(i for i, hr in enumerate(sizes) if hr < FAR)]
+assert abs(went - (far_from + stay_close.CONVO_STEADY_S)) < 0.21 and all(got[got.index(True):]), went
+sc = stay_close.StayClose()
+ask(sc, 10.0)
+got = [ask(sc, 10.0 + 0.2 * k, hr=0.25) for k in range(1, 60)]    # ... all at once: part of them, not walking
+assert abs(got.index(True) * 0.2 - stay_close.CONVO_SUSPECT_S) < 0.21, got.index(True) * 0.2
+sc = stay_close.StayClose()
+ask(sc, 10.0)
+assert not any(ask(sc, 10.0 + 0.2 * k, hr=0.25) for k in range(1, 30)), "a head-sized box for 6 s: she stays"
+sc = stay_close.StayClose()
+ask(sc, 10.0)
+got = []
+for k in range(1, 60):                                           # the box was handed her person's number
+    sc.look(10.0 + 0.2 * k, 0.30, 0.0, raw_hr=0.30, adopted=(k == 1))
+    got.append(sc.may_walk(10.0 + 0.2 * k, "roam"))
+assert abs(got.index(True) * 0.2 - stay_close.CONVO_SUSPECT_S) < 0.21, got.index(True) * 0.2
+sc = stay_close.StayClose()
+got = []
+for k in range(60):                                              # small, but cut off by her picture's edge: near
+    sc.look(10.0 + 0.2 * k, 0.30, 0.0, cut_off=True)
+    got.append(sc.may_walk(10.0 + 0.2 * k, "roam") or not sc.may_turn(10.0 + 0.2 * k, 3.0))
+assert not any(got), "a box cut off by the edge of her view is a close person"
+sc = stay_close.StayClose()
+got = []
+for k in range(60):                                              # far, seen 2.4 s at a time under new numbers
+    t = 100.0 + 0.2 * k
+    if k % 16 < 12:
+        sc.look(t, 0.25, 100.0 + 3.2 * (k // 16))
+        got.append(sc.may_walk(t, "roam"))
+went = got.index(True) if True in got else None
+assert went is not None and 4.5 <= went * 0.2 <= 6.5, "far looks add up across her detector's dropouts"
 sc = stay_close.StayClose()
 got = [ask(sc, 20.0 + 0.2 * k, hr=0.25, lock=19.0) for k in range(40)]   # a lock she never saw near
 assert abs(got.index(True) * 0.2 - stay_close.CONVO_UNSEEN_S) < 0.21, got.index(True) * 0.2
