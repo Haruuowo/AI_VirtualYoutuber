@@ -139,6 +139,8 @@ class _GatedClient:
 class VRChatOSC:
     # Class-level defaults so bare instances (tests build one with object.__new__) still work
     avatar_profile: AvatarProfile | None = None
+    # personal_space.py: (forward stick, now, walking by sight) -> the forward stick she may push
+    forward_gate = None
 
     def __init__(self, host: str | None = None, port: int | None = None, use_vr: bool = True):
         self.host = host or os.getenv("VRCHAT_OSC_HOST", "127.0.0.1")
@@ -226,6 +228,17 @@ class VRChatOSC:
         self._drive_target = (0.0, 0.0)
         self._drive_target_ts = time.monotonic()
 
+    def _gated(self, forward: float, by_sight: bool) -> float:
+        """The last check on her forward stick (she stops in front of people); untouched when not wired."""
+        gate = self.forward_gate
+        if gate is None:
+            return forward
+        try:
+            return float(gate(forward, time.time(), by_sight))
+        except Exception:
+            log.debug("forward gate failed", exc_info=True)
+            return forward
+
     def _send_drive(self, forward: float, turn: float):
         if self.use_vr:
             self.vr_tracker.set_locomotion(strafe=0.0, forward=forward, turn=turn)
@@ -247,6 +260,7 @@ class VRChatOSC:
             tf, tt = self._drive_target
             if time.monotonic() - self._drive_target_ts > self.DRIVE_STALE_S:
                 tf = tt = 0.0
+            tf = self._gated(tf, True)
             cur_f = ramp_step(cur_f, tf, dt, self.DRIVE_ACCEL, self.DRIVE_DECEL)
             cur_t = ramp_step(cur_t, tt, dt, self.DRIVE_TURN_ACCEL, self.DRIVE_TURN_ACCEL * 1.5)
             moving = abs(cur_f) > 0.02 or abs(cur_t) > 0.02
@@ -295,7 +309,8 @@ class VRChatOSC:
     ):
         """Streams ~40 Hz cosine-eased locomotion via native SteamVR Oculus Touch sticks (VR) or OSC (Desktop)."""
         dur = max(0.05, float(duration))
-        btns = buttons or []
+        btns = list(buttons or [])
+        blocked = False                 # personal_space.py has cut this step short
         async with self._move_lock:
             try:
                 # The smooth drive (following) may be mid-walk, and it goes silent while a discrete move
@@ -315,6 +330,15 @@ class VRChatOSC:
                     if elapsed >= dur:
                         break
                     scale = _ease_scale(elapsed / dur, dur)
+                    if "/input/MoveForward" in btns or blocked:
+                        # A blind step forward is checked too; the digital button walks her on its own
+                        stop = self._gated(1.0, False) <= 0.0       # the button is a full stick
+                        if stop != blocked:
+                            blocked = stop
+                            self.client.send_message("/input/MoveForward", 0 if blocked else 1)
+                            btns = [b for b in btns if b != "/input/MoveForward"] if blocked else btns + ["/input/MoveForward"]
+                        if blocked:
+                            scale = 0.0
                     if self.use_vr:
                         strafe = 0.0
                         forward = 0.0
@@ -333,6 +357,8 @@ class VRChatOSC:
                         self.client.send_message(addr, float(target * scale))
                     await asyncio.sleep(min(0.025, dur - elapsed))
             finally:
+                if "/input/MoveForward" in btns or blocked:
+                    self._gated(0.0, False)             # the step is over
                 if self.use_vr:
                     self.vr_tracker.reset_locomotion()
                 for addr, _ in axes:
