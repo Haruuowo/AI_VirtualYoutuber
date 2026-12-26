@@ -12,14 +12,20 @@ import io
 import os
 import random
 import statistics
+
+import numpy as np
 import sys
 import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-for key in ("VRCHAT_GROUP_TALK", "VRCHAT_EYE_STRICT", "VRCHAT_ATTENTION_DWELL_S", "VRCHAT_ATTENTION_COOLDOWN_S"):
+from platforms.vrchat import attention, group_talk, people, radar_face  # noqa: E402
+import platforms.vrchat.vrchat_luna as vl  # noqa: E402  (loads the owner's .env: defaults are set after it)
+import platforms.vrchat.vr_tracker as vt  # noqa: E402
+
+for key in ("VRCHAT_GROUP_TALK", "VRCHAT_EYE_STRICT", "VRCHAT_ATTENTION_DWELL_S", "VRCHAT_ATTENTION_COOLDOWN_S",
+            "VRCHAT_EAR_SIDE", "VRCHAT_KAI_BY_VOICE"):
     os.environ.pop(key, None)
-from platforms.vrchat import attention, group_talk, radar_face  # noqa: E402
 from platforms.vrchat.eye_contact import EyeContact  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze  # noqa: E402
 from platforms.vrchat.head_radar import Fix  # noqa: E402
@@ -31,6 +37,8 @@ ACCOUNT = "DumAlcoholicPa3"          # Kai's VRChat account: his nametag says th
 
 
 class World:
+    main_account = ACCOUNT
+
     def __init__(self, guests, kai=True):
         self.guests, self.kai = list(guests), kai
 
@@ -43,8 +51,11 @@ class World:
     def is_host_account(self, name):
         return (name or "").lower() in (ACCOUNT.lower(), "kai")
 
-    def display_name(self, name):
-        return "Kai" if self.is_host_account(name) else name
+    def is_host_player(self, name):          # a name from VRChat itself: his account, not anyone called "Kai"
+        return (name or "").lower() == ACCOUNT.lower() or ((name or "").lower() == "kai" and not self.kai)
+
+    def display_name(self, name):            # as the real one: for the model, without account tags
+        return "Kai" if self.is_host_account(name) else people.call_name(name)
 
     def is_self(self, name):
         return name == "Luna"
@@ -67,10 +78,13 @@ class Body:
         self.speaking, self.use_vr, self._approach_goal = False, False, None
         self.fix, self.turns = None, []
         self.radar_face = types.SimpleNamespace(read=lambda: self.fix, steering=lambda: False)
-        self.osc = types.SimpleNamespace(_move_lock=types.SimpleNamespace(locked=lambda: False), turn=self._turn)
-        self.group = group_talk.make(self)
+        self.glances = []
+        tracker = types.SimpleNamespace(glance_to=lambda deg, secs=1.2: self.glances.append(deg), head_yaw=lambda: 0.0)
+        self.osc = types.SimpleNamespace(_move_lock=types.SimpleNamespace(locked=lambda: False), turn=self._turn,
+                                         vr_tracker=tracker)
+        self.group = group_talk.make(self, ear_path=None)     # no file: her ears start from nothing here
         os.environ.pop("VRCHAT_EYE_STRICT"), os.environ.pop("VRCHAT_GROUP_TALK")
-        self.t, self.out = 0.0, io.StringIO()
+        self.t, self.out, self.boxes = 0.0, io.StringIO(), []
 
     async def _turn(self, speed, duration):
         self.turns.append((self.t, speed, duration))
@@ -91,6 +105,22 @@ class Body:
     def face(self, user, role="addressed", named=False, offset_x=None, since=None):
         with contextlib.redirect_stdout(self.out):
             return asyncio.run(self.group.face(user, offset_x, role, named, since, now=self.t))
+
+    def voice(self, left, right, secs=1.2):
+        """A second of quiet, then a voice this loud in her left / right ear, while she keeps looking
+        at `self.boxes`. Returns when the voice ended."""
+        rng, n = np.random.default_rng(int(self.t * 10)), 480
+        for _ in range(5):
+            self.frame(self.boxes)
+        for _ in range(int(round(secs / DT))):
+            for k in range(int(DT * 100)):
+                mono = rng.standard_normal(n)
+                pcm = np.empty(n * 2, dtype=np.int16)
+                pcm[0::2] = np.clip(mono * left * 32767, -32767, 32767).astype(np.int16)
+                pcm[1::2] = np.clip(mono * right * 32767, -32767, 32767).astype(np.int16)
+                self.group.ear(pcm, 2, self.t + k / 100.0)
+            self.frame(self.boxes)
+        return self.t
 
 
 def box(cx, kind="on", j=0.0):
@@ -128,6 +158,8 @@ assert b.group.circle.ties() == {"mika": ids[0], "kai": ids[1]}
 b.frame(THREE)
 home0 = b.group_gaze.home_id
 assert b.group.attention.current() is None, "nobody has spoken: no target"
+b.group.tags([("Kai", off(SPOTS[2]), 40)], 0.0, b.t)     # a stranger whose name tag reads "Kai": not HIS body
+assert b.group.circle.ties()["kai"] == ids[1]
 
 # 1c. Kai speaks to her: her eyes go to HIS body at once, and stay there while she answers
 assert b.face("Kai") is True
@@ -271,8 +303,6 @@ print("an error in the group code switches it off, loudly, and her eyes keep wor
 
 # 1j. The lines added to vrchat_luna.py itself: her real _on_heard, face_speaker, note_nametags and
 #     _locate_locked, with three people in front of her
-import platforms.vrchat.vrchat_luna as vl  # noqa: E402
-
 clock = {"t": 50.0}
 vl.time = group_talk.time = types.SimpleNamespace(time=lambda: clock["t"], monotonic=lambda: clock["t"])
 shown = {"boxes": [b_ + (0.5,) for b_ in THREE]}
@@ -322,6 +352,160 @@ real_frame()
 found, ox, _oy, _hr, _new = real_frame()
 assert found and abs(ox - off(SPOTS[0])) < 0.05 and luna.group.target().name == "Mika"
 print("the lines added to vrchat_luna.py do their job in her real perception code OK")
+
+# 1k. A voice she cannot name: the side it came from picks the person, once her ears have earned it
+LEFT, RIGHT, BOTH = (0.10, 0.02), (0.02, 0.10), (0.08, 0.08)
+
+
+def circle_of_three():
+    """Kai in the middle (named by his tag), Mika on her left (named), a third guest on her right (no name)."""
+    b = Body(["Mika", "sea biscuit fda7"])
+    for _ in range(3):
+        b.frame(THREE)
+    b.group.tags([("Mika", off(SPOTS[0]), 40), (ACCOUNT, off(SPOTS[1]), 40)], 0.0, b.t)
+    for _ in range(10):
+        b.frame(THREE)
+    b.boxes = THREE
+    return b, {who_is(t, SPOTS): t.id for t in b.person_tracker.tracks}
+
+
+def teach(b, times=5):
+    """Mika, whom she can name and see on her left, speaks: her ears hear it on the left each time."""
+    for _ in range(times):
+        b.face("Mika", role="heard", since=b.voice(*LEFT))
+
+
+b, ids = circle_of_three()
+b.face(UNKNOWN, since=b.voice(*RIGHT))
+b.frame(THREE)
+assert b.group.attention.current() is None and not b.glances, "her ears are not trusted yet: an unnamed voice moves nothing"
+teach(b, 4)
+assert not b.group.ear_check.trusted()
+teach(b, 1)
+assert b.group.ear_check.trusted() and "agreed with where the speaker stood" in b.out.getvalue()
+b.face(UNKNOWN, since=b.voice(*RIGHT))
+seen = b.frame(THREE)
+f = b.group.attention.current()
+assert f is not None and f.place.track_id == ids[2] and seen.id == ids[2], \
+    "a voice from her right: the one body there, and her eyes go to it"
+assert f.name == "sea biscuit fda7", "(the two others have names, so that body is the third guest's)"
+for _ in range(12):
+    b.frame(THREE)
+b.face(UNKNOWN, since=b.voice(*LEFT), named=True)
+for _ in range(3):
+    seen = b.frame(THREE)
+assert b.group.attention.current().name == "Mika" and seen.id == ids[0], "from her left: that body has a name"
+b.speaking = True
+b.face(UNKNOWN, since=b.voice(*RIGHT), named=True)
+for _ in range(15):
+    b.frame(THREE)
+assert b.group.attention.current().name == "Mika", "the lock holds for unnamed voices too"
+b.speaking = False
+# no clear side, or two bodies on that side: nothing changes
+b, ids = circle_of_three()
+teach(b)
+b.face(UNKNOWN, since=b.voice(*BOTH))
+b.frame(THREE)
+assert b.group.attention.current() is None and not b.glances
+b.face(UNKNOWN, since=None)                           # a line with no time (the chat box): no side
+assert b.group.attention.current() is None
+# nobody she can see on that side: a glance that way with her head, no target, no body turn
+b.boxes = THREE[:2]
+for _ in range(40):
+    b.frame(b.boxes)                                 # the guest on her right has been out of sight for 8 s
+b.face(UNKNOWN, since=b.voice(*RIGHT))
+assert b.group.attention.current() is None and b.glances == [group_talk.GLANCE_DEG] and not b.turns
+b.face(UNKNOWN, since=b.voice(*RIGHT))
+assert len(b.glances) == 1, "not again for every word"
+b.t += 10.0
+b.speaking = True
+b.face(UNKNOWN, since=b.voice(*LEFT))
+assert len(b.glances) == 1, "never while she is speaking"
+# ears that are wrong half the time are never used
+b, ids = circle_of_three()
+for k in range(10):
+    b.face("Mika", role="heard", since=b.voice(*(LEFT if k % 2 else RIGHT)))
+assert not b.group.ear_check.trusted() and "not used" in b.out.getvalue()
+b.face(UNKNOWN, since=b.voice(*RIGHT))
+assert b.group.attention.current() is None and not b.glances
+# alone with Kai, her head sensors say where he is: his own voice teaches her ears
+b = Body([])
+b.fix = Fix(right=0.0, up=0.0, forward=0.0, distance=1.0, yaw_deg=-60.0, pitch_deg=0.0,
+            head_radius=0.1, error=0.0, sensors=6, sure=True)
+b.boxes = [box(320.0)]
+for _ in range(5):
+    assert b.face("Kai", since=b.voice(*LEFT)) is None
+assert b.group.ear_check.tested == 5 and b.group.ear_check.trusted()
+# off switch
+os.environ["VRCHAT_EAR_SIDE"] = "false"
+b, ids = circle_of_three()
+os.environ.pop("VRCHAT_EAR_SIDE")
+assert b.group.ears is None
+b.group.ear(np.zeros(960, dtype=np.int16), 2, b.t)
+b.face(UNKNOWN, since=b.t)
+assert b.group.attention.current() is None
+print("an unnamed voice turns her eyes to the one person on that side, once her ears have proved themselves OK")
+
+# 1k2. Which body is Kai's: his microphone line + the side his voice reached her from
+b = Body(["Mika", "sea biscuit fda7"])
+for _ in range(3):
+    b.frame(THREE)
+b.boxes = THREE
+ids = {who_is(t, SPOTS): t.id for t in b.person_tracker.tracks}
+b.group.tags([("sea biscuit fda7", off(SPOTS[2]), 40)], 0.0, b.t)       # only the guest on her right has a name
+b.face("Kai", since=b.voice(*LEFT))
+assert "kai" not in b.group.circle.ties(), "her ears have proved nothing yet: no claim"
+for _ in range(5):
+    b.face("sea biscuit fda7", role="heard", since=b.voice(*RIGHT))    # ...now they have
+assert b.group.ear_check.trusted()
+b.face("Kai", since=b.voice(*BOTH))
+assert "kai" not in b.group.circle.ties(), "his voice from no clear side: no claim"
+SPLIT = [box(120.0), box(250.0), box(448.0)]                           # two bodies on her left
+b.boxes = SPLIT
+for _ in range(12):
+    b.frame(SPLIT)
+b.face("Kai", since=b.voice(*LEFT))
+assert "kai" not in b.group.circle.ties(), "two people on that side: no claim"
+b = Body(["Mika", "sea biscuit fda7"])
+for _ in range(3):
+    b.frame(THREE)
+b.boxes = THREE
+ids = {who_is(t, SPOTS): t.id for t in b.person_tracker.tracks}
+b.group.tags([("sea biscuit fda7", off(SPOTS[2]), 40)], 0.0, b.t)
+for _ in range(5):
+    b.face("sea biscuit fda7", role="heard", since=b.voice(*RIGHT))
+tested = b.group.ear_check.tested
+b.face("Kai", since=b.voice(0.10, 0.058))
+assert "kai" not in b.group.circle.ties(), "a little louder on one side is not 'clearly from there': no claim"
+assert b.face("Kai", since=b.voice(*LEFT)) is True, "his line, his voice from her left, one body there: that is him"
+assert b.group.circle.ties()["kai"] == ids[0] and "the one person there is Kai" in b.out.getvalue()
+assert b.frame(THREE).id == ids[0], "and her eyes are on HIS body for his line"
+b.face("Kai", since=b.voice(*LEFT))
+assert b.group.ear_check.tested == tested, "a body named by her ears does not get to vouch for her ears"
+os.environ["VRCHAT_KAI_BY_VOICE"] = "false"
+b2 = Body(["Mika", "sea biscuit fda7"])
+for _ in range(3):
+    b2.frame(THREE)
+b2.boxes = THREE
+b2.group.tags([("sea biscuit fda7", off(SPOTS[2]), 40)], 0.0, b2.t)
+for _ in range(5):
+    b2.face("sea biscuit fda7", role="heard", since=b2.voice(*RIGHT))
+b2.face("Kai", since=b2.voice(*LEFT))
+os.environ.pop("VRCHAT_KAI_BY_VOICE")
+assert "kai" not in b2.group.circle.ties(), "switched off"
+print("Kai's own voice says which body is his: one person on that side, proven ears, never a guess OK")
+
+# 1l. The glance itself: her head turns that way and the gaze loop leaves it alone for the moment
+pose = vt.VirtualVRPoseController(natural=False)
+pose.gaze_yaw_deg = 5.0
+pose.glance_to(28.0, 1.2)
+assert abs(pose.gaze_yaw_deg + 23.0) < 1e-6 and pose.looking_away(), "28 degrees to her right of where she looked"
+pose.glance_to(-90.0, 1.2)
+assert pose.gaze_yaw_deg == 36.0, "never past what her neck can do"
+src = Path(vl.__file__).read_text(encoding="utf-8")
+assert 0 < src.index("self.group.ear(arr, channels, now)") < src.index("arr.reshape(-1, channels).mean(axis=1)"), \
+    "her ears are fed both channels, before they are mixed into one"
+print("a glance to a side is head only OK")
 
 
 # ── 2. Five minutes with 2 and 3 people ───────────────────────────────────

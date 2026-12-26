@@ -339,6 +339,13 @@ class VirtualVRPoseController:
         she used to end up turning on the spot. Always False with natural movement off."""
         return (time.monotonic() if now is None else now) < self._away_until
 
+    def glance_to(self, right_deg: float, seconds: float = 1.2):
+        """A look to one side with her head only (group_talk.py: a voice from there, nobody in sight).
+        right_deg: how far to her right of where her head points now (negative = left). For `seconds`
+        the gaze loop leaves her neck alone (looking_away), then brings her back to her person."""
+        self.gaze_yaw_deg = float(max(-36.0, min(36.0, self.gaze_yaw_deg - right_deg)))
+        self._away_until = time.monotonic() + max(0.0, seconds)
+
     def relax_gaze(self, factor: float = 0.85):
         """Ease the neck back toward straight ahead (called repeatedly while no one is visible)."""
         self.gaze_yaw_deg *= factor
