@@ -26,19 +26,36 @@ and it hands the result to the code that moves her:
   face_speaker   asks `face()` first. With fewer than two other people in the room it answers None
                  and the old one-on-one code runs exactly as before.
 
-It keeps nothing: names and two timestamps per person, in memory, while they are in the room.
+A voice she cannot name ("Someone nearby": 9 of 10 guest lines on 26 Dec) used to move nothing.
+Her ears are stereo, so ear_side.py can say which side a line came from. Once that has proved itself
+against people she CAN place (ear_side.EarCheck: 5 checks, 4 in 5 right), an unnamed voice from her
+left or right becomes "the one person on that side": their body if her camera has exactly one there
+(not Kai's: his words come from his own microphone), the head her sensors feel there, and only when
+everybody else in the room is accounted for. It then follows the same rules as any speaker (one
+target, dwell, cooldown, locked while she speaks). Nobody she can see on that side: her head
+glances that way once (GLANCE_DEG, GLANCE_S), no target, no body turn. No clear side, or ears not
+proved yet: nothing, exactly as before.
+
+It keeps nothing about people: names and two timestamps per person, in memory, while they are in
+the room. (data/luna_ear_side.json holds how often her own ears were right: see ear_side.py.)
 
 VRCHAT_GROUP_TALK=false          off: face_speaker and group_gaze work out who to look at as before
 VRCHAT_ATTENTION_DWELL_S=2       how long someone else must be the better choice before she turns to them
 VRCHAT_ATTENTION_COOLDOWN_S=2    after turning to someone, no other change of target for this long
+VRCHAT_EAR_SIDE=false            an unnamed voice has no side again: it moves nothing (ear_side.py)
+VRCHAT_KAI_BY_VOICE=false        the side Kai's own voice comes from no longer says which body is his
+                                 (people.Circle.host_spoke); nametags, his place and the radar still do
 """
 from __future__ import annotations
 
 import logging
 import time
 
-from platforms.vrchat import people, turn_size
+from pathlib import Path
+
+from platforms.vrchat import ear_side, people, turn_size
 from platforms.vrchat.attention import Attention, Focus
+from platforms.vrchat.flags import env_flag
 from platforms.vrchat.people import Circle, Sight, call_name
 
 log = logging.getLogger(__name__)
@@ -47,11 +64,21 @@ HOLD_AHEAD_S = 0.6      # while the target is held: group_gaze may not glance aw
 VIEW_HALF_DEG = 42.0    # a place further than this from where her head points is out of her view
 TURN_AGAIN_S = 3.0      # one turn toward where the target stood, then not again for this long
 MIN_ACTIVE = 2          # this many other people around her (Kai counts): a group
+GLANCE_DEG = 28.0       # a voice from a side with nobody she can see there: her head turns this far that way
+GLANCE_S = 1.4          # ...for this long
+GLANCE_EVERY_S = 4.0    # ...and not again sooner than this
+PAIR_RANGE_M = 2.5      # alone with one person: their head within this range teaches her ears
+UNNAMED_KEEP_S = 15.0   # the place of an unnamed voice is remembered this long, for when she answers it
+EAR_FILE = Path(__file__).resolve().parents[2] / "data" / "luna_ear_side.json"
 
 
 class GroupTalk:
-    def __init__(self, luna, host_name: str = "Kai"):
+    def __init__(self, luna, host_name: str = "Kai", ear_path=EAR_FILE):
         self.luna = luna
+        self.ears = ear_side.EarSide() if ear_side.enabled() else None
+        self.ear_check = ear_side.EarCheck(ear_path) if self.ears is not None else None
+        self._glanced = -1e9
+        self._unnamed: tuple[str, people.Heard, float] | None = None
         self.circle = Circle(host_name)
         self.attention = Attention(self.circle)
         self.now = 0.0
@@ -112,10 +139,19 @@ class GroupTalk:
                 return
             world = self.luna.world
             for name, ox, _top in tags:
-                if not world.is_self(name):
-                    self.circle.tag(world.display_name(name), self._angle(ox) - head_yaw + self._head_yaw, now)
+                label = None if world.is_self(name) else self._tag_label(name)
+                if label:
+                    self.circle.tag(label, self._angle(ox) - head_yaw + self._head_yaw, now)
         except Exception:
             self._fault()
+
+    def ear(self, pcm, channels: int, ts: float) -> None:
+        """Her VRChat's sound as it arrives, both channels (the audio thread; must never raise)."""
+        if self.ears is not None:
+            try:
+                self.ears.feed(pcm, channels, ts)
+            except Exception:
+                self.ears = None
 
     async def face(self, user: str, offset_x: float | None = None, role: str = "addressed",
                    named: bool = False, since: float | None = None, now: float | None = None) -> bool | None:
@@ -125,18 +161,66 @@ class GroupTalk:
         now = time.time() if now is None else now
         try:
             self._sync(now)
+            pan = self.ears.side_before(since) if (self.ears is not None and since is not None) else None
+            side = pan.side if pan is not None else 0
             if not self.active():
+                self._teach_ears_alone(side)
                 return None
-            return await self._face(user, offset_x, role, named, since, now)
+            return await self._face(user, offset_x, role, named, since, now, side,
+                                    pan is not None and pan.one_voice)
         except Exception:
             self._fault()
             return None
 
-    async def _face(self, user, offset_x, role, named, since, now) -> bool:
-        label = self.luna.world.display_name(user) if user else user
+    def _teach_ears_alone(self, side: int) -> None:
+        """One other person in the room: the head her sensors feel IS the one who spoke."""
+        face = getattr(self.luna, "radar_face", None)
+        fix = face.read() if (face is not None and side and self.circle.size == 1) else None
+        if fix is not None and fix.sure and fix.distance <= PAIR_RANGE_M:
+            self._ear_sample(side, float(fix.yaw_deg))
+
+    def _ear_sample(self, side: int, angle: float) -> None:
+        self.ear_check.sample(side, angle)
+        news = self.ear_check.news()
+        if news:
+            print(f"[group] {news}")
+
+    def _label(self, name: str | None) -> str | None:
+        """A player's name as the circle knows it: Kai's account is Kai, everyone else unchanged."""
+        return self.circle.host_name if (name and self.luna.world.is_host_account(name)) else name
+
+    def _tag_label(self, name: str) -> str | None:
+        """A name read off a name tag: his account is Kai; a stranger whose tag reads "Kai" while
+        his own account is in the room is not him (None: that tag names nobody she tracks by it)."""
+        world = self.luna.world
+        if getattr(world, "is_host_player", world.is_host_account)(name):
+            return self.circle.host_name
+        return None if name.strip().lower() == self.circle.host_name.lower() else name
+
+    async def _face(self, user, offset_x, role, named, since, now, side: int = 0, one_voice: bool = False) -> bool:
+        label = self._label(user)
         if offset_x is not None:            # their chat bubble floats over their head
             self.circle.tag(label, self._angle(offset_x), now, how="bubble")
-        heard = self.circle.heard(label, now, to_her=role != "heard")
+        trusted = bool(side) and self.ear_check is not None and self.ear_check.trusted()
+        who = self.circle.get(label)
+        if side and who is not None and not who.by_voice:
+            was = self.circle.place(who, now)       # someone she can place by other means: check her ears
+            if was.kind in ("seen", "radar") and was.bearing is not None:
+                self._ear_sample(side, was.bearing + self._head_yaw)
+        if trusted and one_voice and who is not None and who.host and env_flag("VRCHAT_KAI_BY_VOICE"):
+            got = self.circle.host_spoke(side, now)     # his own microphone, so it IS him: which body is his?
+            if got in ("tied", "radar"):
+                print(f"[group] {who.name}'s voice came from her {'right' if side > 0 else 'left'}: the one person "
+                      f"there is {who.name}" + (f" (person #{who.track_id})" if got == "tied" else " (beside her)"))
+        heard = self.circle.heard(label, now, to_her=role != "heard", side=side if trusted else None)
+        if heard.how == "side":
+            self._unnamed = (label, heard, now)
+        elif heard.how in ("unknown", "voice") and not heard.place.known:
+            kept = self._unnamed
+            if role == "answering" and kept is not None and kept[0] == label and now - kept[2] <= UNNAMED_KEEP_S:
+                heard = kept[1]             # she answers the unnamed voice she placed a moment ago
+            elif role == "addressed" and trusted:
+                self._glance(side, now)
         if role == "heard":
             self.attention.spoke(heard, now, False)
             return False
@@ -151,6 +235,16 @@ class GroupTalk:
         if theirs:
             await self._turn_to(focus, now)
         return False
+
+    def _glance(self, side: int, now: float) -> None:
+        """A voice from that side and nobody she can see there: her head looks that way for a moment."""
+        luna = self.luna
+        tracker = getattr(luna.osc, "vr_tracker", None)
+        if getattr(luna, "speaking", False) or now - self._glanced < GLANCE_EVERY_S or not hasattr(tracker, "glance_to"):
+            return
+        self._glanced = now
+        print(f"[group] a voice to her {'right' if side > 0 else 'left'} and nobody she can see there: a glance that way")
+        tracker.glance_to(GLANCE_DEG * side, GLANCE_S)
 
     def radar_says(self, now: float) -> bool | None:
         """For radar_face: is the nearest head (the only one her sensors know) the one to turn to?
@@ -172,7 +266,8 @@ class GroupTalk:
     def _sync(self, now: float) -> None:
         world = self.luna.world
         players = world.snapshot().get("players") or ()
-        self.circle.sync(world.other_players(), any(world.is_host_account(p) for p in players), now)
+        host_here = getattr(world, "is_host_player", world.is_host_account)
+        self.circle.sync(world.other_players(), any(host_here(p) for p in players), now)
 
     def _angle(self, offset_x: float) -> float:
         """Degrees to the right of where her head points, for a spot in her view (-1 .. 1)."""
@@ -234,10 +329,10 @@ class GroupTalk:
         self._ties = ties
 
 
-def make(luna) -> GroupTalk | None:
+def make(luna, ear_path=EAR_FILE) -> GroupTalk | None:
     """Her GroupTalk, or None when switched off or when she has no group gaze to steer."""
     if not people.enabled() or getattr(luna, "group_gaze", None) is None \
             or getattr(luna, "person_tracker", None) is None:
         return None
     world = getattr(luna, "world", None)
-    return GroupTalk(luna, getattr(world, "host_name", None) or "Kai")
+    return GroupTalk(luna, getattr(world, "host_name", None) or "Kai", ear_path)

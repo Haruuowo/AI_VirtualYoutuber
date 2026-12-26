@@ -59,6 +59,17 @@ assert ears.side(300.0, t).side == 0
 mono = EarSide()
 mono.feed(np.zeros(480, dtype=np.int16), 1, 1.0)
 assert mono.side(0.0, 2.0) is None
+# 3b. "One voice, clearly on one side" is a higher bar (used to say which body is Kai's)
+ears = EarSide()
+t = voice(ears, 350.0, 1.5, 0.10, 0.03)
+assert ears.side(350.0, t).one_voice
+t = 360.0
+for k in range(15):                                  # mostly from the left, someone on the right cuts in
+    t = voice(ears, t, 0.1, *((0.02, 0.10) if k % 5 == 0 else (0.12, 0.02)), seed=k)
+pan = ears.side(360.0, t)
+assert pan.side == -1 and not pan.one_voice, pan
+t = voice(ears, 370.0, 1.5, 0.10, 0.058)             # 4.7 dB: a side, but not a clear one
+assert ears.side(370.0, t).side == -1 and not ears.side(370.0, t).one_voice
 print("mixed voices and mono sound give no side OK")
 
 # 4. She does not trust her ears until they have agreed with her eyes: a voice whose owner she can
@@ -80,6 +91,34 @@ for k in range(40):
     bad.sample(-1, -40.0)                           # ...and it can earn trust back later
 assert bad.trusted()
 print("her ears are believed only after they matched what she saw OK")
+
+# 4b. A line's own stretch of sound is found from its end alone (that is all a heard line carries)
+ears = EarSide()
+t = voice(ears, 400.0, 1.0, 0.10, 0.02)            # an earlier voice, on her left
+t = voice(ears, t, 1.0, 0.0005, 0.0005)            # a second of quiet
+t = voice(ears, t, 1.5, 0.02, 0.10)                # the line: from her right
+end = t
+voice(ears, t, 0.6, 0.0005, 0.0005)
+assert ears.side_before(end).side == +1, "only the line, not the voice before the pause"
+assert ears.side_before(end - 0.3).side == +1, "the microphone's clock and her ears' are a little apart"
+assert ears.side_before(end + 5.0) is None and ears.side_before(390.0) is None, "no sound then"
+print("the side of a line is found from when it ended OK")
+
+# 4c. What she has learned about her ears is kept between sessions: two numbers about HER sound
+#     (how often the side matched), nothing about anyone's voice or words
+import json  # noqa: E402
+import tempfile  # noqa: E402
+
+path = Path(tempfile.mkdtemp()) / "ear_side.json"
+check = EarCheck(path)
+for k in range(6):
+    check.sample(-1, -40.0)
+assert check.trusted() and set(json.loads(path.read_text())) == {"hits"}
+again = EarCheck(path)
+assert again.trusted() and again.news() is None, "known from last time: trusted from the first line, no repeat of the news"
+path.write_text("not json")
+assert not EarCheck(path).trusted(), "a broken file is an empty one"
+print("her ears' record carries over to the next session OK")
 
 # 5. Off switch, and nothing kept: levels only, for half a minute
 os.environ["VRCHAT_EAR_SIDE"] = "false"

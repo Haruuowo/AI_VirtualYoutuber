@@ -61,6 +61,7 @@ from platforms.vrchat import turn_size  # noqa: E402
 from platforms.vrchat import wall_sense  # noqa: E402
 from platforms.vrchat import group_talk  # noqa: E402
 from platforms.vrchat import initiative  # noqa: E402
+from platforms.vrchat import reply_wording  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat import eye_contact  # noqa: E402
@@ -287,6 +288,8 @@ class LunaInVRChat:
                             if eye_contact.enabled() else None)
         # Two or three people around her: whose body is whose, and her one target (group_talk.py)
         self.group = group_talk.make(self)
+        # A name only when it does work, and no account tags out loud (reply_wording.py)
+        self.wording = reply_wording.make()
         self.crowd = crowd.Crowd() if crowd.enabled() else None
         self.quiet = quiet_mode.QuietMode()   # "stop talking" works (quiet_mode.py)
         self._others_spoke_ts = 0.0           # last time a player other than Kai was heard in the room
@@ -435,7 +438,7 @@ class LunaInVRChat:
     def _only_kai_here(self) -> bool:
         """Kai is the only other player in the room: any voice her VRChat plays is his (the mic has it)."""
         players = self.world.snapshot()["players"]
-        return bool(players) and all(self.world.is_host_account(p) for p in players)
+        return bool(players) and all(self.world.is_host_player(p) for p in players)
 
     def _room_size(self, now: float | None = None) -> str:
         """'pair' (old one-on-one rules), 'group' or 'crowd' (crowd.py)."""
@@ -885,7 +888,10 @@ class LunaInVRChat:
             return
         now = time.time()
         d = crowd.mic_for_luna(text, is_luna_mentioned(text), self.world.other_players(),
-                               now - self._others_spoke_ts, now - self._last_speak_end_ts)
+                               now - self._others_spoke_ts, now - self._last_speak_end_ts,
+                               circle=crowd.room_size(len(self.world.other_players())) in ("pair", "circle"))
+        if d.reason == "about her":   # said about her to the others: the turn's note says so (crowd.py)
+            timing = dict(timing or {}, why=d.reason)
         mine = quiet_mode.is_hush(text) or getattr(self.games, "active", False)   # "stop talking" and game
         if not d.speak and not mine:                                              # answers always reach her
             print(f"[mic] side chat ({d.reason}): \"{text}\"")
@@ -945,6 +951,8 @@ class LunaInVRChat:
                 if self.speaking or now - self._last_speak_end_ts < ear_gate.SELF_TAIL_S:
                     self._self_voice_log.mark(now)
                 arr = np.frombuffer(in_data, dtype=np.int16)
+                if getattr(self, "group", None) is not None:
+                    self.group.ear(arr, channels, now)   # both channels: which side a voice is on (ear_side.py)
                 if channels > 1:
                     arr = arr.reshape(-1, channels).mean(axis=1).astype(np.int16)
                 rms = float(np.sqrt(np.mean((arr.astype(np.float32) / 32768.0) ** 2))) if len(arr) else 0.0
@@ -1092,8 +1100,12 @@ class LunaInVRChat:
         # reply_guard.py: this reply is dropped if the person she answers carries on before her first sound
         guard, self._turn_guard = getattr(self, "_turn_guard", None), None
         extra = {"guard": guard} if guard is not None else {}
+        # reply_wording.py: the name of the person she answers only when it does work, no account tags
+        wording = getattr(self, "wording", None)
+        said_to = wording.begin(user, time.time(), self._room_size(), self.world.snapshot()["players"]) \
+            if wording is not None else None
         gen = asyncio.ensure_future(
-            asyncio.to_thread(self.ai.generate_response_stream, prompt, "VRChat", user, on_sentence,
+            asyncio.to_thread(self.ai.generate_response_stream, prompt, "VRChat", reply_wording.shown(user), on_sentence,
                               **({"context": context} if context else {}),
                               **({"ticket": guard.ticket} if guard is not None else {}))
         )
@@ -1110,6 +1122,10 @@ class LunaInVRChat:
                     first = False
                     t["llm"] = time.time()
                     self.osc.typing(False)
+                if said_to is not None:
+                    item = (wording.say(said_to, item[0]), item[1])
+                    if not item[0]:
+                        continue   # the sentence was only their name
                 yield item
 
         try:
@@ -1699,7 +1715,7 @@ class LunaInVRChat:
             tag="luna",
             allow_roam_action=bool(requested_action),
             timing=t,
-            context=self._crowd_context(user),
+            context=self._crowd_context(user, t.get("why", "")),
         )
 
     # ── Liveliness: face moments, finger life + attentive listening nods ───
@@ -1809,7 +1825,7 @@ class LunaInVRChat:
                     if author and author.strip().lower() == main_user:
                         who = HOST_NAME
                     elif author:
-                        who = author
+                        who = reply_wording.not_host(author, HOST_NAME)   # a stranger called "Kai" is not him
                         self.ai.long_term_memory.remember_friend(author, world=self.world.snapshot().get("world", ""))
                     else:
                         who = self._world_speaker_label()
@@ -1918,7 +1934,7 @@ class LunaInVRChat:
         if scene:
             lines.append(f"What she sees: {scene[0]}")
         if self._last_join[0] and now - self._last_join[1] < 60.0:
-            lines.append(f"{self._last_join[0]} just joined.")
+            lines.append(f"{reply_wording.shown(self._last_join[0])} just joined.")
         if getattr(self, "is_seated", False):
             lines.append("You're sitting down, so you can't walk anywhere right now.")
         return " ".join(lines)
@@ -2129,8 +2145,8 @@ class LunaInVRChat:
             self.enqueue(LunaEvent(
                 priority=P_EVENT, kind="prompt", ttl=15.0, action="wave", tag="luna (greet)",
                 text=(f"[System: {HOST_NAME} just joined the room. Greet him.]"
-                      if self.world.is_host_account(value) else
-                      f"[System: A player named '{value}' just joined the room. Greet them briefly; you know "
+                      if self.world.is_host_player(value) else
+                      f"[System: A player named '{reply_wording.shown(value)}' just joined the room. Greet them briefly; you know "
                       f"nothing else about them unless your memory says so.]"),
             ))
 
@@ -2315,13 +2331,15 @@ class LunaInVRChat:
             ev.user, since, said_more=said_more,
             talk_s=(lambda a, b: voice.coverage(a, b) * (b - a)) if voice is not None else None)
 
-    def _crowd_context(self, user: str) -> str | None:
+    def _crowd_context(self, user: str, why: str = "") -> str | None:
         """What the room was saying since she last spoke, plus how to answer in a group (crowd.py)."""
         if getattr(self, "crowd", None) is None:
             return None
         now = time.time()
-        return self.crowd.turn_context(user, now, self._room_size(now),
-                                       len(self.world.other_players()) + 1) or None
+        size = self._room_size(now)
+        wording = getattr(self, "wording", None)
+        return self.crowd.turn_context(user, now, size, len(self.world.other_players()) + 1, why=why,
+                                       name_ok=wording is None or wording.would_name(user, now, size)) or None
 
     def _idle_ok(self) -> bool:
         if getattr(self, "crowd", None) is None:

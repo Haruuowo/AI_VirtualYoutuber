@@ -164,7 +164,8 @@ def short_name(speaker: str | None) -> str:
     """How a speaker is written in the room note: their name, 'Voice A', or 'Someone'."""
     kind = speaker_kind(speaker)
     if kind == "name":
-        return str(speaker).strip()
+        from platforms.vrchat.people import call_name   # (people.py imports this module)
+        return call_name(str(speaker))                  # without a new account's four extra characters
     if kind == "anon":
         m = re.search(r"[(]voice ([^)]+)[)]", str(speaker), re.IGNORECASE)
         return f"Voice {m.group(1).strip()}" if m else "Someone"
@@ -221,8 +222,12 @@ def side_chat_enabled() -> bool:
     return _flag("VRCHAT_SIDE_CHAT")
 
 
+_HER = frozenset("she she's shes her hers herself".split())
+_YOU = frozenset("you your you're youre yours yourself u ur".split())
+
+
 def mic_for_luna(text: str, called_luna: bool, players, other_spoke_ago_s: float,
-                 luna_spoke_ago_s: float) -> Decision:
+                 luna_spoke_ago_s: float, circle: bool = False) -> Decision:
     """
     Is this line from Kai's microphone meant for Luna, or is he talking with his friends?
     (His mic used to be answered every time, so she cut into every side conversation.)
@@ -230,6 +235,10 @@ def mic_for_luna(text: str, called_luna: bool, players, other_spoke_ago_s: float
       - he names another player in the room -> for them
       - another player spoke in the last few seconds, more recently than she did -> he is
         answering them
+      - with others around, "she" / "her" and no "you" -> he is telling THEM about her ("her arms
+        are better" was answered "Kai, your arms are better."). In a small circle (`circle`) she
+        (or with a single guest) she may chime in as the one being talked about; in a bigger
+        room she lets it pass.
     `players` = the other players in the room (not Kai, not Luna). Off: VRCHAT_SIDE_CHAT=false.
     """
     if called_luna:
@@ -238,6 +247,9 @@ def mic_for_luna(text: str, called_luna: bool, players, other_spoke_ago_s: float
         return Decision(True, "one on one", True)
     if mentions_other(text, players):
         return Decision(False, "said to another player")
+    words = set(_words(text))
+    if words & _HER and not words & _YOU:
+        return Decision(True, "about her", False) if circle else Decision(False, "about her, to the others")
     if other_spoke_ago_s < SIDE_CHAT_S and other_spoke_ago_s < luna_spoke_ago_s:
         return Decision(False, "answering another player")
     return Decision(True, "addressed", True)
@@ -456,11 +468,18 @@ class Crowd:
                 return False      # she already spoke since: that reply covered the moment
         return not still_talking  # a "maybe" line isn't worth cutting in for
 
-    def turn_context(self, user: str, now: float, size: str, n_people: int = 0) -> str:
+    def turn_context(self, user: str, now: float, size: str, n_people: int = 0, why: str = "",
+                     name_ok: bool = True) -> str:
         """Short note for the brain to read with this turn (never stored in memory): what was said
-        around her since she last spoke, and how to answer in a group. '' when not in a group."""
-        if size == "pair":
-            return ""
+        around her since she last spoke, and how to answer in a group. '' when not in a group.
+        why: the reason this line is answered ('about her': it was said about her, not to her).
+        name_ok: saying the speaker's name does some work this time (reply_wording.py)."""
+        if size == "pair":   # one on one, or Kai with a single guest
+            if why != "about her":
+                return ""
+            who = short_name(user) if speaker_kind(user) == "name" else "Someone"
+            return (f"[{who} said this ABOUT you to someone else, not to you: you overheard it. One light "
+                    f"remark as the one being talked about; it is not a question put to you.]")
         parts: list[str] = []
         if context_enabled():
             with self._lock:
@@ -485,14 +504,23 @@ class Crowd:
                 parts.append("[Room: others nearby were talking to each other, NOT to you (background "
                              "only, don't answer these): " + " | ".join(said) + "]")
         count = f"{n_people} people" if n_people else "several people"
-        if size == "circle":   # she is one of the circle: her normal length, the guest by name
-            who = (f"You are answering {user}: use their name when it helps."
-                   if speaker_kind(user) == "name" else "You can't tell who said this, so don't use a name.")
+        named = speaker_kind(user) == "name"
+        name = short_name(user)
+        naming = "Say their name once." if name_ok else "Answer without saying their name."
+        if why == "about her":   # said about her to the others: she overheard it
+            about = (f"{name} said this ABOUT you to the others, not to you" if named
+                     else "This was said ABOUT you, not to you")
+            parts.append(f"[{'Small group' if size == 'circle' else 'Group chat'}, {count} here. {about}: you "
+                         f"overheard it. One light remark as the one being talked about; it is not a "
+                         f"question put to you.]")
+            return "\n".join(parts)
+        if size == "circle":   # she is one of the circle: her normal length
+            who = (f"You are answering {name}. {naming}"
+                   if named else "You can't tell who said this, so don't use a name.")
             parts.append(f"[Small group, {count} here, all chatting together. {who} Your normal length.]")
             return "\n".join(parts)
-        if speaker_kind(user) == "name":
-            parts.append(f"[Group chat, {count} here. Answer {user} only, in ONE short sentence. "
-                         f"Say their name if it makes clear who you're answering.]")
+        if named:
+            parts.append(f"[Group chat, {count} here. Answer {name} only, in ONE short sentence. {naming}]")
         else:
             parts.append(f"[Group chat, {count} here. You can't tell who said this, so don't use a "
                          f"name. Answer in ONE short sentence.]")

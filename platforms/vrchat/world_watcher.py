@@ -247,13 +247,29 @@ class VRChatWorldState:
     def is_host_account(self, name: str) -> bool:
         return bool(name) and name.strip().lower() in (self.main_account.lower(), self.host_name.lower())
 
+    def is_host_player(self, account: str) -> bool:
+        """For a name that comes from VRChat itself (the player list, a name tag, a chat bubble):
+        his account is him. Someone whose VRChat name is the name she calls him ('Kai') is only
+        taken for him while his own account is not in the room."""
+        name, main = (account or "").strip().lower(), self.main_account.strip().lower()
+        if not name or name == main:
+            return bool(name)
+        if name != self.host_name.lower():
+            return False
+        return main not in {p.strip().lower() for p in self.snapshot()["players"]}
+
     def display_name(self, name: str) -> str:
-        """How Luna should refer to a player account (Kai's main account -> 'Kai')."""
-        return self.host_name if self.is_host_account(name) else name
+        """How Luna should refer to a player account (Kai's main account -> 'Kai'; a new account's
+        four extra characters are left off: 'FaN514 5f16' -> 'FaN514')."""
+        if self.is_host_player(name):
+            return self.host_name
+        from platforms.vrchat.people import call_name
+        shown = call_name(name)
+        return f"{shown} (a different player)" if shown.strip().lower() == self.host_name.lower() else shown
 
     def other_players(self) -> list[str]:
         """Players in the room who are NOT Kai (and not Luna)."""
-        return [p for p in self.snapshot()["players"] if not self.is_host_account(p)]
+        return [p for p in self.snapshot()["players"] if not self.is_host_player(p)]
 
     def fresh_scene(self, max_age_s: float = 40.0) -> tuple[str, float] | None:
         """(description, age_s) of a recent CLOUD vision description, or None if stale / only a rough guess."""
@@ -306,7 +322,11 @@ class VRChatWorldState:
     def display_name_text(self, text: str) -> str:
         """Replaces Kai's account name inside event strings ('DumAlcoholicPa3 joined' -> 'Kai joined')."""
         if self.main_account and self.main_account in text:
-            return text.replace(self.main_account, self.host_name)
+            text = text.replace(self.main_account, self.host_name)
+        from platforms.vrchat.people import call_name
+        for player in self.snapshot()["players"]:
+            if player in text and call_name(player) != player:
+                text = text.replace(player, call_name(player))
         return text
 
 

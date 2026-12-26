@@ -193,6 +193,65 @@ assert c2.heard("Someone nearby", t2, to_her=True, side=+1).place.kind == "unkno
 assert c2.heard("Someone nearby", t2, to_her=True, side=-1).place.kind == "unknown", "and nobody on the other"
 print("the side a voice came from picks a body only when it leaves one candidate OK")
 
+# 7b. Which body is Kai's: his own microphone says WHEN he speaks, her ears say from which side.
+#     The one person on that side is him; never when it could be two, never onto a named guest
+c = room("Mika", "Rob")
+t = watch(c, 0.0, {1: -25.0, 2: 0.0, 3: 24.0}, frames=3)
+assert c.host_spoke(-1, t) == "tied" and c.ties() == {"kai": 1} and c.get("Kai").tie == "voice"
+assert c.host_spoke(-1, t + 5) == "confirmed"
+assert c.host_spoke(0, t) == "" and c.host_spoke(None, t) == "", "no clear side: nothing"
+t = watch(c, t, {1: -25.0, 2: 0.0, 3: 24.0}, frames=5)
+assert c.heard("Kai", t, to_her=True).place.track_id == 1, "his next line is tied to his own body"
+# his body is renumbered by the detector: still his, and still only on his voice's word
+t = watch(c, t, {2: 0.0, 3: 24.0}, frames=4)
+t = watch(c, t, {2: 0.0, 3: 24.0, 8: -24.0}, frames=3)
+assert c.ties()["kai"] == 8 and c.get("Kai").by_voice
+# not confirmed again: after a while it is nobody's (he may have walked off, people may have swapped)
+t0 = t
+t = watch(c, t, {2: 0.0, 3: 24.0, 8: -24.0}, frames=int((people.VOICE_TIE_S - 8.0) / DT))
+assert c.ties().get("kai") == 8
+c.host_spoke(-1, t)                                   # confirmed in time: the clock starts again
+t = watch(c, t, {2: 0.0, 3: 24.0, 8: -24.0}, frames=int((people.VOICE_TIE_S - 2.0) / DT))
+assert c.ties().get("kai") == 8
+t = watch(c, t, {2: 0.0, 3: 24.0, 8: -24.0}, frames=20)
+assert "kai" not in c.ties(), "it decays"
+# a nametag read is better evidence and does not decay
+c.tag("Kai", -24.0, t)
+t = watch(c, t, {2: 0.0, 3: 24.0, 8: -24.0}, frames=int(2 * people.VOICE_TIE_S / DT))
+assert c.ties()["kai"] == 8 and not c.get("Kai").by_voice
+# two people on that side, or the one there has a guest's name: no claim, the guess she had stays
+c = room("Mika", "Rob")
+t = watch(c, 0.0, {1: -30.0, 2: -14.0, 3: 24.0}, frames=3)
+assert c.host_spoke(-1, t) == "" and c.ties() == {}, "two bodies on her left"
+c.tag("Rob", 24.0, t)
+assert c.host_spoke(+1, t) == "" and c.ties() == {"rob": 3}, "that body is Rob's"
+c.tag("Kai", -30.0, t)
+t = watch(c, t, {1: -30.0, 3: 24.0, 5: 0.0}, frames=3)     # his tag says left; a voice "from the middle" is no side
+assert c.host_spoke(0, t) == "" and c.ties()["kai"] == 1
+# his name is on a body she can SEE elsewhere: one contrary reading is not enough, two in a row are
+c = room("Mika")
+t = watch(c, 0.0, {1: -25.0, 2: 24.0}, frames=3)
+c.host_spoke(-1, t)
+assert c.ties() == {"kai": 1}
+assert c.host_spoke(+1, t + 2) == "pending" and c.ties()["kai"] == 1
+assert c.host_spoke(-1, t + 4) == "confirmed"
+assert c.host_spoke(+1, t + 6) == "pending", "the count started over"
+assert c.host_spoke(+1, t + 9) == "tied" and c.ties() == {"kai": 2}, "they swapped places"
+# beside her, out of view: the head her sensors feel on that side is his
+c = room("Mika", "Rob")
+t = watch(c, 0.0, {1: -10.0, 2: 5.0}, frames=3, fix=radar(100.0, 0.9))
+assert c.place(c.get("Kai"), t).kind == "unknown", "two bodies with no names and a head: it could be anyone's"
+assert c.host_spoke(+1, t) == "radar"
+assert c.place(c.get("Kai"), t).kind == "radar" and abs(c.place(c.get("Kai"), t).bearing - 100.0) < 0.1
+c2 = Circle("Kai")
+c2.sync(["Mika"], False, 0.0)
+assert c2.host_spoke(-1, 0.0) == "", "he is not in the room"
+# three people in the room but she can only account for two: he may be the one she cannot see
+c = room("Mika", "Rob")
+t = watch(c, 0.0, {1: -25.0, 2: 10.0}, frames=3)
+assert c.host_spoke(-1, t) == "" and c.ties() == {}, "the body on her left may be a guest's, with Kai further round"
+print("Kai's body is the one person on the side his own voice came from, and that wears off OK")
+
 # 8. What to call someone: VRChat's four-character tag at the end of a new account's name is not said
 assert call_name("FaN514 5f16") == "FaN514" and call_name("sea biscuit fda7") == "sea biscuit"
 assert call_name("Mika") == "Mika" and call_name("Kai") == "Kai" and call_name("dead beef") == "dead beef"

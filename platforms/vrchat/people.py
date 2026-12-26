@@ -18,8 +18,17 @@ how far away, and when they last spoke and last spoke to her. It ties these toge
   radar   the head sensors (head_radar.py) give the NEAREST head exactly, in view or not. It is that
           person's when it lines up with their body in view, or when it is out of view and exactly
           one person in the room is not accounted for
-  side    for a voice with no name: which of her ears heard it louder (ear_side.py, which nothing
-          feeds yet), used only when everybody is accounted for and exactly one of them is on that side
+  side    for a voice with no name: which of her ears heard it louder (ear_side.py), used only
+          when everybody is accounted for and exactly one of them is on that side
+  voice   for Kai's body: his own microphone says WHEN he speaks (his words are certain), her ears
+          say from which side his voice reached her. Exactly one person on that side (a body in
+          view, or the head her sensors feel out of view) is him (`host_spoke`), provided she can
+          account for as many people as are in the room (else he may be the one out of sight). Never when two
+          are there, never onto a body that carries a guest's name; a body she can see with his
+          name on it elsewhere is only given up after two such readings in a row. A body that is
+          his on his voice's word alone stops being his after VOICE_TIE_S without another reading
+          (he walked off, people swapped places). This only labels a body; it never decides who
+          gets a reply.
 
 and prefers no answer to a wrong one: a tag between two bodies names neither, a head that could be
 two people is nobody's, and after she turns with nobody in view to measure the turn by, the places
@@ -61,6 +70,8 @@ RADAR_STEP_DEG = 30.0     # ...within this angle of where it was (her own turnin
 RADAR_STEP_M = 0.35       # ...and at about the same distance
 SIDE_MIN_DEG = 12.0       # "to her left / right" starts this far from where her head points
 SIDE_FRESH_S = 3.0        # a remembered place this fresh still counts as knowing where that person is
+VOICE_TIE_S = 45.0        # a body that is Kai's only because his voice came from there: for this long
+VOICE_AGAIN_S = 30.0      # two contrary readings this close together move his name off a body in view
 
 _TAG_RE = re.compile(r"^(.*\S) ([0-9a-f]{4})$")
 
@@ -130,6 +141,8 @@ class Person:
     distance: float | None = None
     spoke_ts: float = -1e9
     to_her_ts: float = -1e9
+    by_voice: bool = False             # that body is theirs on their voice's word alone (see `voice` above)
+    voice_ts: float = -1e9
 
 
 class Circle:
@@ -142,6 +155,7 @@ class Circle:
         self._only: tuple[str, int, float] | None = None       # (person, left-over body, since)
         self._radar: tuple[float, float, float, float] | None = None   # bearing, distance, head angle, when
         self._radar_owner: str | None = None
+        self._voice_claim: tuple[int, float] | None = None     # a contrary reading of where Kai's voice came from
         self.radar_run = 0                    # goes up each time the radar's nearest head is a different head
         self._bodies: dict[int, tuple[float, float]] = {}      # every body lately in view: bearing, when
 
@@ -220,6 +234,9 @@ class Circle:
             if p.track_id is not None and (p.track_id not in known or
                                            (p.track_id not in by_id and now - p.seen_ts > TIE_KEEP_S)):
                 self._untie(p)
+            if p.track_id is not None and p.by_voice and now - p.voice_ts > VOICE_TIE_S:
+                self._untie(p)                # his voice has not come from there for a while
+                p.bearing = None
             s = by_id.get(p.track_id)
             if s is None:
                 continue
@@ -330,12 +347,14 @@ class Circle:
                 self._untie(q)
                 q.bearing = None
         p.track_id, p.tie = track_id, how
+        if how != "place":                    # the same body under a new number keeps how it was first known
+            p.by_voice = how == "voice"
         if bearing is not None:
             p.bearing, p.bearing_ts, p.bearing_by, p.seen_ts = bearing, now, "sight", now
 
     @staticmethod
     def _untie(p: Person) -> None:
-        p.track_id, p.tie = None, ""
+        p.track_id, p.tie, p.by_voice = None, "", False
 
     # ── evidence that arrives now and then ────────────────────────────────
 
@@ -353,6 +372,52 @@ class Circle:
         if p.track_id is None or now - p.seen_ts > SEEN_S:
             p.bearing, p.bearing_ts, p.bearing_by = angle - self._head_yaw, now, "tag"
         return False
+
+    def host_spoke(self, side: int | None, now: float) -> str:
+        """Kai is speaking (his own microphone) and his voice reaches her clearly from her left (-1)
+        or right (+1): the one person on that side is him. Returns what came of it: "tied" (that
+        body is his now), "confirmed" (it already was), "radar" (the head beside her is his),
+        "pending" (his name is on another body she can see: once more and it moves), "" (no claim)."""
+        host = next((p for p in self._people.values() if p.host), None)
+        if host is None or not side:
+            return ""
+        on = [s for s in self._sights if s.lasting and s.angle * side >= SIDE_MIN_DEG]
+        rad = self._radar
+        felt = (rad is not None and now - rad[3] <= RADAR_S and rad[2] * side >= SIDE_MIN_DEG
+                and not any(abs(s.angle - rad[2]) <= RADAR_MATCH_DEG for s in self._sights))
+        seen = {s.track_id for s in self._sights}
+        about = sum(1 for p in self._people.values() if p.track_id not in seen and p.bearing is not None
+                    and p.bearing_by != "radar" and now - p.bearing_ts <= SIDE_FRESH_S)
+        if len([s for s in self._sights if s.lasting]) + (1 if (rad is not None and now - rad[3] <= RADAR_S and not any(
+                abs(s.angle - rad[2]) <= RADAR_MATCH_DEG for s in self._sights)) else 0) + about < self.size:
+            return ""                         # someone is where she cannot see or feel them: it may be him
+        if len(on) + (1 if felt else 0) != 1:
+            return ""                         # nobody there, or it could be two people
+        if felt:
+            owner = self.radar_owner()
+            if owner is not None and not owner.host:
+                return ""
+            self._radar_owner = host.key
+            host.distance = rad[1]
+            if host.track_id not in {s.track_id for s in self._sights}:
+                host.bearing, host.bearing_ts, host.bearing_by = rad[0], now, "radar"
+            return "radar"
+        body = on[0]
+        owner = self.owner(body.track_id)
+        if owner is host:
+            host.voice_ts, self._voice_claim = now, None
+            return "confirmed"
+        if owner is not None:
+            return ""                         # that body carries a guest's name: say nothing
+        if host.track_id in {s.track_id for s in self._sights}:
+            claim = self._voice_claim         # his name is on a body she can see somewhere else
+            if claim is None or claim[0] != body.track_id or now - claim[1] > VOICE_AGAIN_S:
+                self._voice_claim = (body.track_id, now)
+                return "pending"
+        self._voice_claim = None
+        self._tie(host, body.track_id, "voice", now, body.angle - self._head_yaw)
+        host.voice_ts = now
+        return "tied"
 
     def heard(self, label: str | None, now: float, *, to_her: bool, side: int | None = None) -> Heard:
         """Someone spoke. label: "Kai" (his microphone), a guest's name, "Someone nearby (voice A)" or
