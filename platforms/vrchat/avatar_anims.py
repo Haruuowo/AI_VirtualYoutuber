@@ -22,6 +22,8 @@ VRCHAT_AVATAR_ANIMS=true     turn it on (default OFF: not yet tried in a live se
                              module sends nothing and every action is the streamed one, as before.
 VRCHAT_AVATAR_IDLE=<name>    an idle from the table (e.g. happy_idle) she falls into after a few calm
                              seconds; dropped the moment she talks, acts or walks. Empty = no idle.
+                             Several, with commas (cute_idle,vroid_model_pose): she takes turns.
+VRCHAT_AVATAR_IDLE_SWAP_S=45 how long one idle stays before the next takes over (0 = never swap)
 Console: `anim` lists them, `anim <name or number>` plays one (a loop stays until `anim off`).
 
 Pure: the caller hands in how to send a parameter and the clock; only changes are sent.
@@ -38,6 +40,7 @@ from pathlib import Path
 from platforms.vrchat.flags import env_flag
 
 TABLE_DIR = Path(__file__).resolve().parents[2] / "data" / "avatar_anims"
+IDLE_SWAP_S = 45.0          # with several idles named: one stays this long, then the next
 IDLE_AFTER_S = 4.0          # calm for this long before the idle starts
 MODES = ("emote", "pose", "arms")
 _IDLE = "(idle)"            # who started what is playing: an action's name, the idle or the console
@@ -120,6 +123,13 @@ def for_avatar(data, avatar_id: str) -> AnimMap | None:
     return AnimMap.build(data, load_table(avatar_id)) if _notes(data) else None
 
 
+def _idle_swap_s() -> float:
+    try:
+        return float(os.getenv("VRCHAT_AVATAR_IDLE_SWAP_S") or IDLE_SWAP_S)
+    except ValueError:
+        return IDLE_SWAP_S
+
+
 class AvatarAnims:
     """Which animation her avatar is playing. send(parameter, number) is her own OSC only."""
 
@@ -132,6 +142,8 @@ class AvatarAnims:
         self._by = ""                       # an action's name, _IDLE or _CONSOLE
         self._until: float | None = None    # None = until someone stops it
         self._calm_since: float | None = None
+        self._idle_turn = 0                 # which of the named idles is next
+        self._idle_since = 0.0
         self._sent: int | None = None
 
     @property
@@ -199,13 +211,25 @@ class AvatarAnims:
                 self.stop()
             self._calm_since = None
             return
-        idle = self.map.find(os.getenv("VRCHAT_AVATAR_IDLE") or "") if self.playing is None else None
-        if idle is None:
+        names = (os.getenv("VRCHAT_AVATAR_IDLE") or "").split(",")
+        idles = [i for i in (self.map.find(n.strip()) for n in names if n.strip()) if i is not None]
+        if not idles:
+            return
+        if self.playing is not None:        # an idle is on: with several named, the next one after its turn
+            swap = _idle_swap_s()
+            if len(idles) > 1 and swap > 0 and now - self._idle_since >= swap:
+                self._next_idle(idles, now)
             return
         if self._calm_since is None:
             self._calm_since = now
         elif now - self._calm_since >= IDLE_AFTER_S:
-            self._play(idle, _IDLE, None)
+            self._next_idle(idles, now)
+
+    def _next_idle(self, idles: list, now: float):
+        idle = idles[self._idle_turn % len(idles)]
+        self._idle_turn += 1
+        self._idle_since = now
+        self._play(idle, _IDLE, None)
 
     def console(self, text: str) -> str | None:
         """`anim`, `anim <name or number>`, `anim off`. None = not ours, the line goes to her as chat."""

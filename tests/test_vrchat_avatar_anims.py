@@ -12,14 +12,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["VRCHAT_UNITY_CLIPS"] = "false"
-for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE"):
+for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE", "VRCHAT_AVATAR_IDLE_SWAP_S"):
     os.environ.pop(key, None)
 
 from luna.brain import VALID_ACTIONS  # noqa: E402
 from platforms.vrchat import avatar_anims as aa  # noqa: E402
 
 # importing luna loads the owner's .env, which may switch these on: this suite checks the defaults
-for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE"):
+for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE", "VRCHAT_AVATAR_IDLE_SWAP_S"):
     os.environ.pop(key, None)
 import platforms.vrchat.osc as osc_mod  # noqa: E402
 from platforms.vrchat.avatar_profile import LUNA_AVATAR_ID, AvatarProfile, load_avatar_data, luna_params  # noqa: E402
@@ -193,6 +193,37 @@ for _ in range(100):
 assert sent == [], "a name the avatar does not have: no idle, no error"
 os.environ.pop("VRCHAT_AVATAR_IDLE")
 print("idle OK")
+
+# ── several idles: VRCHAT_AVATAR_IDLE=a,b  she swaps between them while she stays calm ─────
+def calm_for(seconds: float):
+    for _ in range(int(round(seconds * 10))):
+        clock.t += 0.1
+        a.tick(calm=True)
+
+
+os.environ["VRCHAT_AVATAR_IDLE"] = "happy_idle, dance, no_such_idle"
+a, sent, clock = make()
+del sent[:]
+calm_for(aa.IDLE_AFTER_S + 0.3)
+assert sent == [(P, 1)], "the first one named"
+calm_for(aa.IDLE_SWAP_S - 2.0)
+assert sent == [(P, 1)], "its turn is not over"
+calm_for(3.0)
+assert sent == [(P, 1), (P, 12)], "straight to the next one: the avatar hands over between numbers"
+calm_for(aa.IDLE_SWAP_S + 1.0)
+assert sent[-1] == (P, 1), "and round again; a name the avatar does not have is skipped"
+a.tick(calm=False)
+assert sent[-1] == (P, 0)
+calm_for(aa.IDLE_AFTER_S + 0.3)
+assert sent[-1] == (P, 12), "after she talked she takes the other one, not always the first"
+os.environ["VRCHAT_AVATAR_IDLE_SWAP_S"] = "0"
+a, sent, clock = make()
+del sent[:]
+calm_for(300.0)
+assert sent == [(P, 1)], "0 = she keeps the one she started with"
+os.environ.pop("VRCHAT_AVATAR_IDLE_SWAP_S")
+os.environ.pop("VRCHAT_AVATAR_IDLE")
+print("several idles OK")
 
 # ── console: anim <name or number>, anim off ───────────────────────────────
 a, sent, clock = make()
