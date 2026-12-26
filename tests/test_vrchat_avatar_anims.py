@@ -290,6 +290,8 @@ _real = _json.loads((Path(__file__).resolve().parents[1] / "platforms" / "vrchat
                      / "avtr_83698850-8939-4a3d-8eaf-ac3c710f950c.json").read_text(encoding="utf-8"))
 assert "wave" not in _real["anims"]["actions"], "her wave must be the streamed one, not an avatar animation"
 assert _real["anims"]["actions"].get("squat_bounce") == "vroid_squat", "the other actions keep their animations"
+# her clap too: the avatar's stock clap (VRChat swaps in its own clip) was seen broken live on 26 Dec
+assert "clap" not in _real["anims"]["actions"], "her clap must be the streamed one, not the stock emote"
 print("her wave is the streamed one OK")
 
 print("\nALL AVATAR ANIMATION CHECKS PASSED")
