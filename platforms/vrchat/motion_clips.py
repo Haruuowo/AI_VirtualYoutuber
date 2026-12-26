@@ -12,7 +12,17 @@ the result can be compared with her procedural movement (natural_motion.py):
   - while she is calm, the idle clip (happy_idle.json) does
   - every change (into a clip, from one clip to another, the same wave asked for again, back to her own
     pose) is one cross-fade of BLEND_S seconds that starts from wherever her head and hands are
-  - a clip is scaled to her eye height
+  - a clip is scaled to her eye height, and the height its head rests at becomes HER standing height:
+    recorded characters often stand a few centimetres low for a whole clip, which on her is bent knees
+    for as long as it plays. The steady drop goes completely, what dips below the resting height stays
+    as a small bounce (DIP_KEPT of its size: every centimetre of it is knee bend on her), and she never
+    rises above standing. Only an action in KEEP_HEIGHT_ACTIONS (her squat) keeps the clip's own height
+  - a clip may also carry the recorded ARM SHAPE per frame ("arms": which way each arm reaches from its
+    own shoulder, how far it is extended as a share of its length, and how the hand wobbles on the
+    forearm; written by scripts/vrma_to_motion_clip.py --arms). The player hands that on as `shape` and
+    body_fit.py rebuilds the arm from her own shoulder with her own arm length, so a clip recorded on a
+    long-armed character is not squeezed onto a short one. Without a measured avatar (or with
+    VRCHAT_BODY_FIT=false) such a clip plays like any other
   - a clip may only turn her head MAX_HEAD_DEG away from where she is already looking: her gaze stays hers
 
 Clips are JSON files in data/motion_clips/, exported by the Unity project D:\Unity\Projects\LunaMotionTrial
@@ -43,12 +53,21 @@ MAX_HEAD_DEG = 20.0       # the clip may turn her head at most this far from whe
 SEAM_S = 0.4              # a clip that ends away from where it began is eased back over its last SEAM_S
 DEFAULT_ACTIONS = {"wave": "waving", "squat_bounce": "vroid_squat", "finger_gun": "vroid_gun"}   # [action:x] -> clip key
 DEFAULT_IDLE = "happy_idle"
+DIP_KEPT = 0.5            # how much of a dip below a clip's resting head height is kept (0 = her head never dips)
+KEEP_HEIGHT_ACTIONS = ("squat_bounce",)   # going down is the point of these: their clip keeps its own head height
 
 # One exported frame: nine xyz triples (Unity space in the file, stream space once loaded).
 FRAME_FLOATS = 27
 EYE, HEAD_FWD, HEAD_UP, L_WRIST, L_FINGER, L_PALM, R_WRIST, R_FINGER, R_PALM = range(0, FRAME_FLOATS, 3)
 _POSITIONS = (EYE, L_WRIST, R_WRIST)
 _DIRECTIONS = (HEAD_FWD, HEAD_UP, L_FINGER, L_PALM, R_FINGER, R_PALM)
+
+# One frame of the optional "arms" block, per hand (left, then right): the direction from the recorded
+# shoulder to the wrist (x her right, y up, z FORWARD: body_fit.py's space, in the file and once loaded),
+# the arm's extension (wrist distance over arm length), then where the fingers and the thumb point as
+# (along the hand's average finger direction, toward its average thumb, out of its average palm).
+ARM_FLOATS = 20
+_ARM_HAND = 10
 
 # The pose stream frame: head x y z qw qx qy qz | left hand 7 | right hand 7.
 STREAM_FLOATS = 21
@@ -216,7 +235,7 @@ class Clip:
 
     `frames` are the file's frames (Unity space, 27 floats each). Raises ValueError on bad data."""
 
-    def __init__(self, name: str, fps, length, eye_height, frames):
+    def __init__(self, name: str, fps, length, eye_height, frames, arms=None):
         self.name = str(name)
         self.fps = _number(fps, "fps")
         self.eye_height = _number(eye_height, "eye_height")     # the source character's, metres
@@ -234,6 +253,15 @@ class Clip:
             for k in range(2, FRAME_FLOATS, 3):     # Unity +z forward -> stream -z forward
                 row[k] = -row[k]
             rows.append(row)
+        arm_rows = None
+        if arms is not None:
+            if not isinstance(arms, (list, tuple)) or len(arms) != len(rows):
+                raise ValueError("arms must have one row per frame")
+            arm_rows = []
+            for i, row in enumerate(arms):
+                if not isinstance(row, (list, tuple)) or len(row) != ARM_FLOATS:
+                    raise ValueError(f"arms row {i} is not {ARM_FLOATS} numbers long")
+                arm_rows.append([_number(v, f"arms row {i} value {k}") for k, v in enumerate(row)])
         # Centre: her head stays over her feet however far the source character stood from its origin.
         mean_x = sum(r[EYE] for r in rows) / len(rows)
         mean_z = sum(r[EYE + 2] for r in rows) / len(rows)
@@ -246,25 +274,51 @@ class Clip:
         # (Not for a clip shorter than two seams: there would be nothing left of it.)
         gap = [a - b for a, b in zip(rows[0], rows[-1])]
         n = max(1, int(round(SEAM_S * self.fps)))
-        if max(abs(g) for g in gap) > 1e-9 and len(rows) - 1 >= 2 * n:
+        arm_gap = [a - b for a, b in zip(arm_rows[0], arm_rows[-1])] if arm_rows is not None else []
+        if max(abs(g) for g in gap + arm_gap) > 1e-9 and len(rows) - 1 >= 2 * n:
             for j in range(1, n + 1):
                 k = _smooth(j / n)
                 r = rows[len(rows) - 1 - n + j]
                 for c in range(FRAME_FLOATS):
                     r[c] += gap[c] * k
+                if arm_rows is not None:
+                    a = arm_rows[len(rows) - 1 - n + j]
+                    for c in range(ARM_FLOATS):
+                        a[c] += arm_gap[c] * k
         self._frames = [tuple(r) for r in rows]
+        self._arms = None if arm_rows is None else [tuple(a) for a in arm_rows]
+        # Where its head rests: the middle of all its head heights. Playback puts that at her standing height.
+        heights = sorted(r[EYE + 1] for r in rows)
+        mid = len(heights) // 2
+        self.rest_eye = heights[mid] if len(heights) % 2 else 0.5 * (heights[mid - 1] + heights[mid])
         self.period = (len(rows) - 1) / self.fps    # seconds until it loops
         if not self.period > 0.0:
             raise ValueError("fps is too high for the number of frames")
         self.length = self.period if length is None else _number(length, "length")
 
-    def sample(self, t: float) -> list[float]:
-        """The 27 floats at clip time t: stream space, centred, unscaled, looping, blended between frames."""
+    @property
+    def has_arms(self) -> bool:
+        return self._arms is not None
+
+    def _between(self, t: float):
         if not math.isfinite(t):
             t = 0.0
         u = (t % self.period) * self.fps
         i = max(0, min(int(u), len(self._frames) - 2))
-        f = max(0.0, min(1.0, u - i))
+        return i, max(0.0, min(1.0, u - i))
+
+    def arms_at(self, t: float):
+        """The recorded arm shape at clip time t, per hand (left, right): (direction from the shoulder,
+        extension, finger direction, thumb direction); see ARM_FLOATS. None for a clip without it."""
+        if self._arms is None:
+            return None
+        i, f = self._between(t)
+        row = [x + (y - x) * f for x, y in zip(self._arms[i], self._arms[i + 1])]
+        return tuple(_arm_hand(row[at:at + _ARM_HAND]) for at in (0, _ARM_HAND))
+
+    def sample(self, t: float) -> list[float]:
+        """The 27 floats at clip time t: stream space, centred, unscaled, looping, blended between frames."""
+        i, f = self._between(t)
         a, b = self._frames[i], self._frames[i + 1]
         out = [x + (y - x) * f for x, y in zip(a, b)]
         for k in _DIRECTIONS:
@@ -281,7 +335,8 @@ def load_clip(path) -> Clip:
     missing = [key for key in ("fps", "eye_height", "frames") if key not in data]
     if missing:
         raise ValueError("missing " + ", ".join(missing))
-    return Clip(data.get("name") or path.stem, data["fps"], data.get("length"), data["eye_height"], data["frames"])
+    return Clip(data.get("name") or path.stem, data["fps"], data.get("length"), data["eye_height"], data["frames"],
+                data.get("arms"))
 
 
 def load_clips(folder=None) -> dict[str, Clip]:
@@ -313,11 +368,28 @@ def _smooth(u: float) -> float:
     return u * u * (3.0 - 2.0 * u)
 
 
-def _clip_pose(clip: Clip, frame, clip_t: float, eye_height: float) -> list[float]:
+def _arm_hand(v) -> tuple:
+    """One hand of an arms row, with its directions made unit length."""
+    return (_unit(v[0:3]) or (0.0, -1.0, 0.0), max(0.0, min(1.0, v[3])),
+            _unit(v[4:7]) or (1.0, 0.0, 0.0), _unit(v[7:10]) or (0.0, 1.0, 0.0))
+
+
+def _mix_arms(a, b, k: float) -> tuple:
+    """From one arm shape to another, both hands."""
+    return tuple(_arm_hand([x + (y - x) * k for x, y in zip((*p[0], p[1], *p[2], *p[3]), (*q[0], q[1], *q[2], *q[3]))])
+                 for p, q in zip(a, b))
+
+
+def _clip_pose(clip: Clip, frame, clip_t: float, eye_height: float, level: bool = True) -> list[float]:
     """Where the clip puts her head and hands at clip_t, as 21 stream floats. `frame` is the procedural
     frame: the clip's head turn is added on top of its gaze, and a hand the clip gives no direction keeps
-    its rotation."""
+    its rotation. `level`: the height the clip's head rests at is her standing height (see the top)."""
     c = clip.sample(clip_t)
+    if level:
+        # her whole upper body comes up by the same amount, so her hands stay where they are from her head
+        lift = clip.eye_height - DIP_KEPT * max(0.0, clip.rest_eye - c[EYE + 1]) - c[EYE + 1]
+        for p in _POSITIONS:
+            c[p + 1] += lift
     s = eye_height / clip.eye_height if math.isfinite(eye_height) and eye_height > 0.0 else 1.0
     pose = [0.0] * STREAM_FLOATS
 
@@ -356,6 +428,9 @@ class ClipPlayer:
         self._clips = dict(clips or {})
         self._idle = idle
         self._actions = dict(DEFAULT_ACTIONS if actions is None else actions)
+        self._keep_height = {key for act, key in self._actions.items() if act in KEEP_HEIGHT_ACTIONS}
+        self.shape = None                   # (how much of it is in the pose, the arm shape per hand) or None
+        self._shape_from = None             # `shape` when this cross-fade began
         self._want: str | None = None       # the clip she is heading to or sitting on
         self._request = (None, None)        # (clip, start of its action): a change of either is a new cross-fade
         self._origin = 0.0                  # stream time at which the wanted clip's time is 0
@@ -414,6 +489,7 @@ class ClipPlayer:
             self._request, self._want = request, request[0]
             self._origin = t if request[1] is None else request[1]
             self._from = self._last_out if self._last_out is not None else out[:STREAM_FLOATS]
+            self._shape_from = self.shape
             self._u = 0.0
         if self._u < 1.0:
             self._u = min(1.0, self._u + dt / BLEND_S) if BLEND_S > 0.0 else 1.0
@@ -424,9 +500,10 @@ class ClipPlayer:
 
         clip = self._clips.get(self._want) if self._want is not None else None
         if clip is not None:
-            target = _clip_pose(clip, out, t - self._origin, eye_height)
+            target = _clip_pose(clip, out, t - self._origin, eye_height, self._want not in self._keep_height)
         else:
             target = out[:STREAM_FLOATS]
+        self._shape(clip.arms_at(t - self._origin) if clip is not None else None)
         if self._from is not None:
             k = _smooth(self._u)
             target = _blend(self._from, target, k) if k > 0.0 else list(self._from)
@@ -436,3 +513,16 @@ class ClipPlayer:
         else:
             self._last_out = None           # never hand a broken number to the driver, or blend from one
         return out
+
+    def _shape(self, now) -> None:
+        """Sets `shape` for this frame: the wanted clip's arm shape, cross-faded like the pose itself."""
+        fading = self._from is not None
+        k = _smooth(self._u) if fading else 1.0
+        was = self._shape_from if fading else None
+        if now is None:
+            left = was[0] * (1.0 - k) if was is not None else 0.0
+            self.shape = (left, was[1]) if left > 0.0 else None
+        elif was is None:
+            self.shape = (k, now) if k > 0.0 else None
+        else:
+            self.shape = (was[0] + (1.0 - was[0]) * k, _mix_arms(was[1], now, k))

@@ -828,7 +828,8 @@ class VirtualVRPoseController:
         if fit is None:
             return floats
         try:
-            return body_fit.fit_hands(floats, fit, self.eye_height)
+            # a clip that carries the recorded arm's shape gets it rebuilt on her own arm (see body_fit.py)
+            return body_fit.fit_hands(floats, fit, self.eye_height, arms=getattr(self._clips, "shape", None))
         except Exception as e:
             self.body_fit = None
             print(f"[body] body fit switched off after an error ({type(e).__name__}: {e}); "

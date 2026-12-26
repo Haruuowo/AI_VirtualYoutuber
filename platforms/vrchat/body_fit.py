@@ -32,6 +32,15 @@ the pose is streamed. Each hand is worked out from HER shoulder in HER metres:
      made for an avatar without fingers.
   5. The controller is then put where VRChat will find that wrist and that hand.
 
+A motion clip that carries the recorded ARM SHAPE (motion_clips.py, the "arms" block) skips steps 1 and 2
+for as much of that clip as is in the pose: the wrist is put along the recorded arm's direction from HER
+shoulder at the recorded share of HER arm's length, so an arm that was half bent beside the recorded head
+is half bent beside hers, whatever the two bodies' proportions. The clip's hand position is then not
+used, so nothing is scaled twice. Her wrist is kept beside her face (her measured head width plus
+`clearance`) and out of her torso as in step 3, and the recorded wobble of the hand on the forearm is
+added to the hand of step 4, at most WAGGLE_MAX_DEG, so a wave still waggles. Code-made poses and clips
+without the block never take this path.
+
 What VRChat does with her controllers was measured from screenshots, so it is only roughly known. The
 numbers are data in the fit file and can be corrected after a look in VRChat without touching code:
     tracking_scale   her metres per streamed metre (0 = work it out from her arm span)
@@ -329,6 +338,96 @@ def controller_for(fingers: Sequence[float], thumb: Sequence[float], pitch_deg: 
     return q, forward
 
 
+WAGGLE_MAX_DEG = 35.0   # a clip's recorded hand wobble may turn her hand this far from where the fit points it
+_FACE_REACH = 0.98      # a wrist moved out beside her face stays within this share of her arm's length
+
+
+def clear_of_face(fit: Fit, wrist: Sequence[float], side: float) -> tuple:
+    """A wrist (from her eyes) kept beside her face: at the height of her head it is at least her head's
+    half width plus `clearance` out to its own side. Nothing at or below her shoulders, above her head or
+    well in front of her face moves, and the wrist stays within her reach."""
+    half, drop = fit.head_half_width, fit.shoulder_drop
+    if half <= 0.0 or drop <= 0.0:
+        return tuple(wrist)
+    x, y, z = wrist
+
+    def ramp(v: float, a: float, b: float) -> float:          # 0 at a, 1 at b, smooth
+        u = max(0.0, min(1.0, (v - a) / (b - a)))
+        return u * u * (3.0 - 2.0 * u)
+
+    # from her shoulders up to her chin, all of her head, and gone a head's half width above it
+    high = ramp(y, -drop, -0.5 * drop) * (1.0 - ramp(y, 1.2 * half, 2.0 * half))
+    face = fit.eye_forward + half                             # about where her face ends in front
+    near = 1.0 - ramp(z, face, face + 0.10)
+    out = (half + fit.clearance) * high * near
+    if side * x >= out:
+        return tuple(wrist)
+    shoulder = (side * fit.shoulder_half_width, -drop, -fit.shoulder_back)
+    dx, dy, dz = side * out - shoulder[0], y - shoulder[1], z - shoulder[2]
+    rest = math.hypot(dy, dz)
+    room = math.sqrt(max(0.0, (_FACE_REACH * fit.arm_length) ** 2 - dx * dx))
+    k = room / rest if rest > room else 1.0
+    return (side * out, shoulder[1] + dy * k, shoulder[2] + dz * k)
+
+
+def shaped_wrist(fit: Fit, direction: Sequence[float], extension: float, side: float) -> tuple:
+    """Where her wrist is (from her eyes, her metres) for an arm of the recorded shape: `direction` from
+    her shoulder, `extension` as a share of her arm's length. Beside her face, never inside her torso,
+    never folded behind her."""
+    reach = max(0.0, min(1.0, extension)) * fit.arm_length
+    to = _unit(direction, (0.0, -1.0, 0.0))
+    shoulder = (side * fit.shoulder_half_width, -fit.shoulder_drop, -fit.shoulder_back)
+    wrist = clear_of_face(fit, tuple(shoulder[i] + to[i] * reach for i in range(3)), side)
+    return clear_of_torso(fit, unfold(fit, clear_of_torso(fit, wrist, side), side), side)
+
+
+def _toward(a: Sequence[float], b: Sequence[float], k: float) -> tuple:
+    """The unit vector a turned the share k of the way to the unit vector b."""
+    angle = math.acos(max(-1.0, min(1.0, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])))
+    if angle < 1e-6 or math.pi - angle < 1e-6:
+        return tuple(a)
+    p, q = math.sin((1.0 - k) * angle) / math.sin(angle), math.sin(k * angle) / math.sin(angle)
+    return (a[0] * p + b[0] * q, a[1] * p + b[1] * q, a[2] * p + b[2] * q)
+
+
+def waggle(fingers: Sequence[float], thumb: Sequence[float], side: float, finger_to: Sequence[float],
+           thumb_to: Sequence[float], weight: float = 1.0) -> tuple:
+    """Her hand (where its fingers and thumb point, her metres) with a clip's recorded wobble on top:
+    `finger_to` and `thumb_to` say where the recorded fingers and thumb point as (along the fingers,
+    toward the thumb, out of the palm) of the hand at rest on its forearm. At most WAGGLE_MAX_DEG."""
+    f = _unit(fingers, (0.0, 0.0, 1.0))
+    t = _unit(_off(thumb, f), (0.0, 1.0, 0.0))
+    n = tuple(side * c for c in (f[1] * t[2] - f[2] * t[1], f[2] * t[0] - f[0] * t[2], f[0] * t[1] - f[1] * t[0]))
+    turned = []
+    for to in (finger_to, thumb_to):
+        turned.append(_unit(tuple(to[0] * f[i] + to[1] * t[i] + to[2] * n[i] for i in range(3)), (0.0, 0.0, 0.0)))
+    if turned[0] == (0.0, 0.0, 0.0) or turned[1] == (0.0, 0.0, 0.0):
+        return f, t
+    most = max(math.degrees(math.acos(max(-1.0, min(1.0, sum(a[i] * b[i] for i in range(3))))))
+               for a, b in ((f, turned[0]), (t, turned[1])))
+    if most < 1e-6:
+        return f, t
+    k = max(0.0, min(1.0, weight)) * min(1.0, WAGGLE_MAX_DEG / most)
+    return _toward(f, turned[0], k), _toward(t, turned[1], k)
+
+
+def _shape_in(arms: Any) -> tuple:
+    """(how much of a clip's arm shape is in the pose, the shape per hand), or (0, None) for anything else."""
+    try:
+        weight, hands = arms
+        weight = float(weight)
+        if not 0.0 < weight or not math.isfinite(weight) or len(hands) != 2:
+            return 0.0, None
+        for direction, extension, finger, thumb in hands:
+            if not all(math.isfinite(v) for v in (*direction, extension, *finger, *thumb)):
+                return 0.0, None
+            if len(direction) != 3 or len(finger) != 3 or len(thumb) != 3:
+                return 0.0, None
+        return min(1.0, weight), hands
+    except (TypeError, ValueError):
+        return 0.0, None
+
+
 _UNFOLDED = 0.93        # a hand low behind her shoulder keeps at least this share of her arm's length
 
 
@@ -372,23 +471,32 @@ def wrist_target(fit: Fit, hand: Sequence[float], side: float, scale: float) -> 
     return clear_of_torso(fit, unfold(fit, clear_of_torso(fit, hand, side), side), side)
 
 
-def fit_hands(floats: Sequence[float], fit: Fit, stream_eye: float) -> list[float]:
+def fit_hands(floats: Sequence[float], fit: Fit, stream_eye: float, arms: Any = None) -> list[float]:
     """The pose (head 0-6, left hand 7-13, right hand 14-20, then anything else) with both hand targets
     rewritten for `fit` (see the top of this file). `stream_eye` is the eye height the pose is streamed
-    at. Her torso is taken to face forward under her head. Returns a new list; the head, the sticks and
-    anything that is not a pose are handed back as they are."""
+    at. Her torso is taken to face forward under her head. `arms` is a playing clip's recorded arm shape,
+    as motion_clips.ClipPlayer.shape gives it (None for her code-made poses). Returns a new list; the
+    head, the sticks and anything that is not a pose are handed back as they are."""
     out = list(floats)
     if len(out) < 21 or not isinstance(stream_eye, (int, float)) or not math.isfinite(stream_eye) or stream_eye <= 0.0:
         return out
     scale = tracking_scale(fit, stream_eye)
     if not math.isfinite(scale) or scale <= 0.0:
         return out
-    for at, side in _HANDS:
+    weight, shapes = _shape_in(arms)
+    for index, (at, side) in enumerate(_HANDS):
         shoulder = (side * fit.shoulder_half_width, -fit.shoulder_drop, -fit.shoulder_back)
         written = ((out[at] - out[0]) * scale, (out[at + 1] - out[1]) * scale, -(out[at + 2] - out[2]) * scale)
         wrist = wrist_target(fit, written, side, scale)
+        shape = shapes[index] if shapes is not None else None
+        if shape is not None:               # the recorded arm, rebuilt on hers
+            own = shaped_wrist(fit, shape[0], shape[1], side)
+            wrist = tuple(wrist[i] + (own[i] - wrist[i]) * weight for i in range(3))
         pole, forearm = natural_arm(fit, tuple(wrist[i] - shoulder[i] for i in range(3)), side)
-        q, forward = controller_for(forearm, (-pole[0], -pole[1], -pole[2]), fit.hand_pitch_deg)
+        fingers, thumb = forearm, (-pole[0], -pole[1], -pole[2])
+        if shape is not None:
+            fingers, thumb = waggle(fingers, thumb, side, shape[2], shape[3], weight)
+        q, forward = controller_for(fingers, thumb, fit.hand_pitch_deg)
         out[at] = out[0] + wrist[0] / scale + forward[0] * fit.wrist_back
         out[at + 1] = out[1] + wrist[1] / scale + forward[1] * fit.wrist_back
         out[at + 2] = out[2] - wrist[2] / scale - forward[2] * fit.wrist_back

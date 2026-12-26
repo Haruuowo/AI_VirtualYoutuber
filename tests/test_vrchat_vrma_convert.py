@@ -98,5 +98,54 @@ except ValueError:
     pass
 print("round trip OK")
 
+# --arms: the recorded arm's shape, for a body with other proportions (body_fit.py rebuilds it on hers)
+try:
+    v.convert(f, "no_arms", arms=True)
+    raise SystemExit("a file without arm bones cannot give an arm shape")
+except ValueError:
+    pass
+# hips(0) -> head(1), left upper arm(2) -> lower arm(3) -> hand(4), right upper arm(5) -> lower arm(6) -> hand(7).
+# In one second the left elbow bends 90 degrees (forearm forward) and the left hand turns 40 degrees on the forearm.
+nodes = [{"name": "hips", "translation": [0, 1.0, 0], "children": [1, 2, 5]}, {"name": "head", "translation": [0, 0.4, 0]},
+         {"name": "lu", "translation": [0.2, 0.3, 0], "children": [3]}, {"name": "ll", "translation": [0.3, 0, 0], "children": [4]},
+         {"name": "lh", "translation": [0.3, 0, 0]},
+         {"name": "ru", "translation": [-0.2, 0.3, 0], "children": [6]}, {"name": "rl", "translation": [-0.3, 0, 0], "children": [7]},
+         {"name": "rh", "translation": [-0.3, 0, 0]}]
+about_y = lambda deg: (0, math.sin(math.radians(deg / 2)), 0, math.cos(math.radians(deg / 2)))   # noqa: E731
+blob = struct.pack("<2f", 0.0, 1.0) + b"".join(struct.pack("<4f", *q) for q in ((0, 0, 0, 1), about_y(-90), (0, 0, 0, 1), about_y(40)))
+doc = {"asset": {"version": "2.0"}, "nodes": nodes, "scenes": [{"nodes": [0]}], "buffers": [{"byteLength": len(blob)}],
+       "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 8}, {"buffer": 0, "byteOffset": 8, "byteLength": 32},
+                       {"buffer": 0, "byteOffset": 40, "byteLength": 32}],
+       "accessors": [{"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                     {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC4"},
+                     {"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC4"}],
+       "animations": [{"channels": [{"sampler": 0, "target": {"node": 3, "path": "rotation"}}, {"sampler": 1, "target": {"node": 4, "path": "rotation"}}],
+                       "samplers": [{"input": 0, "output": 1}, {"input": 0, "output": 2}]}],
+       "extensions": {"VRMC_vrm_animation": {"humanoid": {"humanBones": {
+           "hips": {"node": 0}, "head": {"node": 1}, "leftUpperArm": {"node": 2}, "leftLowerArm": {"node": 3}, "leftHand": {"node": 4},
+           "rightUpperArm": {"node": 5}, "rightLowerArm": {"node": 6}, "rightHand": {"node": 7}}}}}}
+js = json.dumps(doc).encode(); js += b" " * (-len(js) % 4); blob += b"\0" * (-len(blob) % 4)
+f2 = out / "arms.vrma"
+f2.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(js) + 8 + len(blob)) + struct.pack("<II", len(js), 0x4E4F534A) + js
+               + struct.pack("<II", len(blob), 0x004E4942) + blob)
+assert "arms" not in v.convert(f2, "plain_arms"), "only when asked for"
+shaped = v.convert(f2, "with_arms", arms=True)
+assert shaped["frames"] == v.convert(f2, "with_arms")["frames"], "the frames are the same either way"
+assert len(shaped["arms"]) == len(shaped["frames"]) and all(len(row) == mc.ARM_FLOATS for row in shaped["arms"])
+a, b = shaped["arms"][0], shaped["arms"][-1]
+k, c20, s20 = math.sqrt(0.5), math.cos(math.radians(20)), math.sin(math.radians(20))
+assert near(a[0:4], [-1, 0, 0, 1.0]), a[0:4]                       # straight out to the character's left, fully extended
+assert near(b[0:4], [-k, 0, k, k]), b[0:4]                         # elbow at 90 degrees: wrist out and forward, 71% extended
+assert near(a[10:20], [1, 0, 0, 1.0, 1, 0, 0, 0, 1, 0]) and near(b[10:20], a[10:20])     # the right arm never moves
+# the hand's wobble on the forearm, around its own average: 20 degrees toward the thumb, then 20 away from it
+assert near(a[4:10], [c20, s20, 0, -s20, c20, 0]), a[4:10]
+assert near(b[4:10], [c20, -s20, 0, s20, c20, 0]), b[4:10]
+# --reach: a gesture recorded close to the body can be opened up; an arm is never longer than an arm
+wide = v.convert(f2, "wide", arms=True, reach=1.2)["arms"]
+assert abs(wide[-1][3] - 1.2 * k) < 0.02 and wide[0][3] == 1.0 and near(wide[-1][0:3], b[0:3]) and near(wide[-1][4:10], b[4:10])
+got = mc.load_clip(v.write(shaped, out))
+assert got.has_arms and near(got.arms_at(0.0)[0][0], [-1, 0, 0])
+print("arm shape OK")
+
 tmp.cleanup()
 print("\nALL VRMA CONVERTER CHECKS PASSED")
