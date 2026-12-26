@@ -75,6 +75,7 @@ Supporting modules:
 | `launcher.py` | Starts SteamVR and her VRChat (Profile 1), sets VRChat's saved settings, finds her process. `is_luna_cmdline` is the one check that keeps everything away from the user's Profile 0. |
 | `flags.py` | `env_flag(name, default)`: every on/off switch reads its value the same way. |
 | `quiet_mode.py` | "Stop talking" makes her go quiet until her name is said or a few minutes pass (`VRCHAT_QUIET_MODE`). |
+| `one_reply.py` | In a group, when several lines are waiting for her: she answers one (the latest clearly said to her, Kai wins a tie), the others ride along in the room note, old "maybe" lines are dropped (`VRCHAT_ONE_REPLY`). One-on-one order is untouched. |
 | `reply_guard.py` | Between picking a line and her first sound: if the person she is answering carries on talking (or a new line of theirs arrives), the reply is dropped unheard (stream closed, nothing voiced, nothing in memory), the line is re-queued once and answered together with what they added (`VRCHAT_DROP_STALE_REPLY`). |
 | `ear_gate.py`, `turn_taking.py`, `hearing.py` | Whose voice a heard line was, waiting until people stop talking, and hints for speech-to-text. |
 | `talk_gate.py` | Ear mode "only while I talk in VRChat": push to talk as before; with VRChat's mic on Toggle a clip counts only when Kai's avatar voice meter held his talking level during it (`VRCHAT_TALK_METER`). Reads his VRChat's OSC output, never sends to it. |

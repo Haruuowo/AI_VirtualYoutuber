@@ -60,6 +60,7 @@ BUFFER_S = 90.0            # ...and for how long
 CONTEXT_LINES = 6          # most that ride along with one reply
 CONTEXT_LINE_CHARS = 90
 CONTEXT_CHARS = 420
+ALSO_LINES = 3             # lines said TO her that share one reply (one_reply.py); they count toward CONTEXT_CHARS
 ANSWER_SLOT_S = 12.0       # after she asks something, the next line is the answer
 PARTNER_S = 20.0           # she counts as mid-conversation with someone this long after replying
 PARTNER_CLOSE_S = 8.0      # a line this soon after her reply is very likely the follow-up
@@ -275,6 +276,7 @@ class Crowd:
         self._listening_since: float | None = None        # start of the current stretch of only listening
         self._soft_chain = 0                              # "probably for her" replies in a row
         self._side: tuple[float, str] | None = None       # (when, who) of the last line that was not for her
+        self._also: deque = deque(maxlen=ALSO_LINES)      # (ts, speaker, text) said to her, sharing her next reply
         self._reply_times: deque = deque(maxlen=12)       # when she spoke lately (small circle: per minute)
         self._last_why = ""                               # why she spoke last ("chime" = unprompted)
         self._last_chime_ts = float("-inf")
@@ -285,6 +287,12 @@ class Crowd:
         """A line that was not for her (Kai talking with his friends): remembered as room talk only."""
         with self._lock:
             self._lines.append((now, speaker, text, False))
+
+    def also(self, speaker: str, text: str, now: float):
+        """A line that WAS for her but shares one reply with a later one (one_reply.py): it rides along
+        with her next reply, so she can pick it up in the same breath."""
+        with self._lock:
+            self._also.append((now, speaker, text))
 
     def hear(self, speaker: str, text: str, now: float, *, named: bool, size: str,
              players=(), busy: float = 0.0, near: bool = False,
@@ -458,7 +466,12 @@ class Crowd:
             with self._lock:
                 recent = [(s, t) for ts, s, t, to_her in self._lines
                           if not to_her and ts > self.last_reply_ts and now - ts <= BUFFER_S]
-            said, total = [], 0
+                also = [f'{short_name(s)}: "{t.strip()[:CONTEXT_LINE_CHARS]}"' for ts, s, t in self._also
+                        if ts > self.last_reply_ts and now - ts <= BUFFER_S]
+            said, total = [], sum(len(line) for line in also)
+            if also:
+                parts.append("[Also said to you just now (pick these up in the same reply if you can): "
+                             + " | ".join(also) + "]")
             for speaker, text in recent[-CONTEXT_LINES:]:
                 line = f'{short_name(speaker)}: "{text.strip()[:CONTEXT_LINE_CHARS]}"'
                 if total + len(line) > CONTEXT_CHARS:

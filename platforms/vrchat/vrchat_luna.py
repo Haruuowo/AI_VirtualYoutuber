@@ -50,7 +50,7 @@ from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_enga
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
 from platforms.vrchat import body_fit, radar_log  # noqa: E402
 from platforms.vrchat import speech_check, talk_gate  # noqa: E402
-from platforms.vrchat import reply_guard  # noqa: E402
+from platforms.vrchat import one_reply, reply_guard  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
 from platforms.vrchat import stay_close  # noqa: E402
 from platforms.vrchat import personal_space  # noqa: E402
@@ -2214,6 +2214,38 @@ class LunaInVRChat:
             except Exception:
                 log.debug("background vision refresh failed", exc_info=True)
 
+    def _one_reply(self, ev: LunaEvent) -> LunaEvent | None:
+        """In a group with several lines waiting for her: the one she answers; the rest ride along in
+        the room note or are dropped as stale (one_reply.py). None = nothing left worth answering."""
+        if not one_reply.enabled() or ev.timing.get("restarted") or self._room_size() == "pair":
+            return ev
+        lines, rest = [ev], []
+        while True:
+            try:
+                other = self.events.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            if self._is_expired(other):
+                continue
+            # "stop talking" and her own prompts keep their place in the queue
+            (lines if other.kind == "chat" and not quiet_mode.is_hush(other.text) else rest).append(other)
+        for other in rest:
+            self.events.put_nowait(other)
+        now = time.time()
+        heard = [e.timing.get("heard", e.created) for e in lines]
+        choice = one_reply.choose(
+            [one_reply.Line(e.user, bool(e.timing.get("hard", True)), ts) for e, ts in zip(lines, heard)],
+            now, HOST_NAME)
+        for i in choice.stale:
+            print(f"[queue] dropped stale chat from {lines[i].user} ({now - heard[i]:.1f}s old): {lines[i].text[:60]}")
+        for i in choice.also:
+            self.crowd.also(lines[i].user, lines[i].text, now)
+        if choice.answer is None:
+            return None
+        if choice.also:
+            print(f"[queue] one reply for {1 + len(choice.also)} waiting lines: answering {lines[choice.answer].user}")
+        return lines[choice.answer]
+
     def _new_reply_guard(self, ev: LunaEvent, since: float):
         """Watches this chat turn until her first sound (reply_guard.py). None = off, or already restarted once."""
         if not reply_guard.enabled() or ev.timing.get("restarted"):
@@ -2283,7 +2315,10 @@ class LunaInVRChat:
                     log.info("[quiet] staying out of it: %s", ev.text[:60])
                 continue
             if ev.kind == "chat":
-                ev = self._merge_pending_chat(ev)
+                ev = self._one_reply(self._merge_pending_chat(ev))
+                if ev is None:
+                    self.osc.typing(False)
+                    continue
                 src = ev.timing.get("src")
                 waited = 0.0
                 # Still talking? Let them finish, then answer the whole thing once (turn_taking.py).
