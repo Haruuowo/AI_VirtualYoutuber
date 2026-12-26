@@ -4,6 +4,14 @@ Turn a VRM Animation file (.vrma) into a motion clip Luna can replay (data/motio
     python scripts/vrma_to_motion_clip.py "D:/Unity/Clips/VRoid/vrma/VRMA_02.vrma" --name greeting
     python scripts/vrma_to_motion_clip.py <folder with .vrma files>          # every file, named after the file
     python scripts/vrma_to_motion_clip.py VRMA_02.vrma --name vroid_wave --start 3.9   # only part of a clip
+    python scripts/vrma_to_motion_clip.py VRMA_02.vrma --name vroid_wave_fit --start 3.9 --arms
+        # the same, plus the recorded ARM SHAPE per frame: which way each arm reaches from its own shoulder,
+        # how far it is extended, and how the hand wobbles on the forearm. On a measured avatar Luna then
+        # rebuilds the arm on her own proportions (platforms/vrchat/body_fit.py); use it for gestures
+        # recorded on a body shaped unlike hers (a hand beside a small head, on a short arm and a big head)
+    python scripts/vrma_to_motion_clip.py VRMA_02.vrma --name vroid_wave_open --start 3.9 --arms --reach 1.75
+        # the same with the arm opened up: every extension times 1.75 (never past a straight arm), for a
+        # gesture recorded with the elbow tucked in that should read bigger on her
 
 A .vrma is a glTF binary: a T-posed skeleton plus rotation tracks. This reads it directly (no Unity, no
 extra packages), works out where the head and both wrists are 60 times a second, and writes the same JSON
@@ -156,7 +164,63 @@ class Track:
         return q_nlerp(vs[lo], vs[hi], k) if rotation else tuple(a + (b - a) * k for a, b in zip(vs[lo], vs[hi]))
 
 
-def convert(path: Path, name: str | None = None, start: float = 0.0, end: float | None = None) -> dict:
+_ARM_BONES = ("UpperArm", "LowerArm", "Hand")
+
+
+def q_mean(quats):
+    """The average of rotations that are close to each other."""
+    first, total = quats[0], [0.0, 0.0, 0.0, 0.0]
+    for q in quats:
+        sign = -1.0 if sum(a * b for a, b in zip(q, first)) < 0.0 else 1.0
+        for k in range(4):
+            total[k] += sign * q[k]
+    return q_norm(tuple(total))
+
+
+def arm_shapes(world, rest, idx, times, open_by: float = 1.0) -> list:
+    """One row per time: per hand (left, right) the direction from the shoulder to the wrist (output
+    space), the arm's extension (wrist distance over the arm's length), and where the fingers and the
+    thumb point as (along the fingers, toward the thumb, out of the palm) of the hand's AVERAGE pose on
+    its forearm: its wobble, with whatever it holds for the whole clip taken out. The forearm's roll
+    about its own length counts as the hand's (a wave is mostly that roll with the wrist bent back, and
+    in these files the lower arm bone carries it)."""
+    line = [0.0, 0.0, 0.0]
+    per_side = []
+    for bone, side in (("left", 1.0), ("right", -1.0)):
+        upper, lower, hand = (idx[bone + part] for part in _ARM_BONES)
+        upper_rest, fore_rest, hand_rest = q_inv(world(upper, None)[1]), q_inv(world(lower, None)[1]), q_inv(rest[bone + "Hand"][1])
+        reach, turns = [], []
+        for t in times:
+            (s, sr), (e, er), (w, wr) = world(upper, t), world(lower, t), world(hand, t)
+            for k in range(3):
+                line[k] += s[k] * side
+            length = math.dist(s, e) + math.dist(e, w)
+            reach.append((tuple(b - a for a, b in zip(s, w)), math.dist(s, w) / length if length > 1e-9 else 1.0))
+            # the hand's turn relative to the forearm's, both measured from the T-pose (arms along x) ...
+            fore = q_mul(er, fore_rest)
+            on_forearm = q_mul(q_inv(fore), q_mul(wr, hand_rest))
+            # ... plus the forearm's roll about its own length, out of its turn relative to the upper arm
+            bend = q_mul(q_inv(q_mul(sr, upper_rest)), fore)
+            roll = q_norm((bend[0], 0.0, 0.0, bend[3])) if abs(bend[0]) + abs(bend[3]) > 1e-9 else (0.0, 0.0, 0.0, 1.0)
+            turns.append(q_mul(roll, on_forearm))
+        per_side.append((side, reach, turns, q_inv(q_mean(turns))))
+    # a character that stands turned for the whole clip: her own body faces forward
+    yaw = math.atan2(-line[2], line[0])
+    unturn = (0.0, math.sin(-yaw / 2.0), 0.0, math.cos(-yaw / 2.0))
+    rows = []
+    for i in range(len(times)):
+        row = []
+        for side, reach, turns, unmean in per_side:
+            x, y, z = v_norm(q_rot(unturn, reach[i][0]))
+            wobble = q_mul(unmean, turns[i])
+            f, t = q_rot(wobble, (side, 0.0, 0.0)), q_rot(wobble, (0.0, 0.0, 1.0))    # T-pose: thumbs forward, palms down
+            row += [-x, y, z, min(1.0, reach[i][1] * open_by), side * f[0], f[2], -f[1], side * t[0], t[2], -t[1]]
+        rows.append([round(c, 4) for c in row])
+    return rows
+
+
+def convert(path: Path, name: str | None = None, start: float = 0.0, end: float | None = None, arms: bool = False,
+            reach: float = 1.0) -> dict:
     doc, blob = read_glb(path)
     nodes = doc["nodes"]
     bones = doc.get("extensions", {}).get("VRMC_vrm_animation", {}).get("humanoid", {}).get("humanBones", {})
@@ -164,6 +228,8 @@ def convert(path: Path, name: str | None = None, start: float = 0.0, end: float 
     if any(b not in bones for b in need):
         raise ValueError("no VRM humanoid head/hands in this file")
     idx = {b: bones[b]["node"] for b in bones}
+    if arms and any(side + part not in idx for side in ("left", "right") for part in _ARM_BONES):
+        raise ValueError("no upper arm / lower arm bones in this file: it cannot give an arm shape")
     parent = {c: i for i, n in enumerate(nodes) for c in n.get("children", [])}
     if not doc.get("animations"):
         raise ValueError("no animation in this file")
@@ -221,8 +287,8 @@ def convert(path: Path, name: str | None = None, start: float = 0.0, end: float 
         raise ValueError(f"nothing left between {start:.2f} s and {end:.2f} s (the clip is {length:.2f} s long)")
     rows, hips, fwd_sum = [], [], [0.0, 0.0, 0.0]
     count = max(2, int(round((end - start) * FPS)) + 1)
-    for i in range(count):
-        t = min(end, start + i / FPS)
+    times = [min(end, start + i / FPS) for i in range(count)]
+    for t in times:
         hp, hr = world(idx["head"], t)
         d = q_mul(hr, q_inv(rest["head"][1]))                    # head turn relative to the T-pose
         eye = tuple(a + b for a, b in zip(hp, q_rot(d, eye_local)))
@@ -247,6 +313,14 @@ def convert(path: Path, name: str | None = None, start: float = 0.0, end: float 
         row[1], row[2] = q_rot(unlook, row[1]), q_rot(unlook, row[2])
         frames.append([round(c, 4) for v in row for c in v])
     label = name or path.stem.lower()
+    shape = {}
+    if arms:
+        shape = {"arms_layout": "per hand (left, right): direction from the shoulder to the wrist xyz, extension "
+                                "(wrist distance over arm length), then where the fingers and the thumb point as "
+                                "(along, toward the thumb, out of the palm) of the hand's average pose on its forearm",
+                 "arms": arm_shapes(world, rest, idx, times, reach if math.isfinite(reach) and reach > 0.0 else 1.0)}
+        if shape["arms"] and reach != 1.0:
+            shape["arms_reach"] = reach
     return {
         "name": label,
         "source": f"{path.name} (VRM Animation), converted by scripts/vrma_to_motion_clip.py",
@@ -256,15 +330,19 @@ def convert(path: Path, name: str | None = None, start: float = 0.0, end: float 
         "layout": "eye xyz, head forward xyz, head up xyz, then per hand (left, right): wrist xyz, "
                   "finger direction xyz, palm normal xyz",
         "frames": frames,
+        **shape,
     }
 
 
 def write(clip: dict, out_dir: Path = OUT_DIR) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / (clip["name"].lower().replace(" ", "_") + ".json")
-    head = {k: v for k, v in clip.items() if k != "frames"}
+    head = {k: v for k, v in clip.items() if k not in ("frames", "arms")}
     body = json.dumps(head, indent=2, ensure_ascii=False)[:-2] + ',\n  "frames": [\n'
-    body += ",\n".join("    " + json.dumps(f) for f in clip["frames"]) + "\n  ]\n}\n"
+    body += ",\n".join("    " + json.dumps(f) for f in clip["frames"]) + "\n  ]"
+    if "arms" in clip:
+        body += ',\n  "arms": [\n' + ",\n".join("    " + json.dumps(f) for f in clip["arms"]) + "\n  ]"
+    body += "\n}\n"
     out.write_text(body, encoding="utf-8")
     return out
 
@@ -275,6 +353,10 @@ def main() -> int:
     ap.add_argument("--name", help="clip name (single file only); default: the file name")
     ap.add_argument("--start", type=float, default=0.0, help="seconds into the clip to start at")
     ap.add_argument("--end", type=float, default=None, help="seconds into the clip to stop at")
+    ap.add_argument("--arms", action="store_true",
+                    help="also write the recorded arm shape, so a measured avatar gets the arm rebuilt on its own proportions")
+    ap.add_argument("--reach", type=float, default=1.0,
+                    help="with --arms: multiply how far the arms are extended (1.75 opens a tucked-in gesture); default 1 = as recorded")
     ap.add_argument("--out", default=str(OUT_DIR), help="folder to write to")
     args = ap.parse_args()
     src = Path(args.source)
@@ -284,7 +366,7 @@ def main() -> int:
         return 1
     for f in files:
         try:
-            clip = convert(f, args.name if len(files) == 1 else None, args.start, args.end)
+            clip = convert(f, args.name if len(files) == 1 else None, args.start, args.end, args.arms, args.reach)
         except Exception as e:
             print(f"skipped {f.name}: {type(e).__name__}: {e}")
             continue
