@@ -24,7 +24,7 @@ Last updated: 2026-12-26
 | 1b | A "who I am" sheet: her favourites, things she can't stand, obsessions and running bits, pulled into a reply only when the topic comes up, each with a cool-down so nothing gets repeated. Stops her liking a game on Monday and hating it on Tuesday. | Not started. First entry: cats. |
 | 1c | Her own best lines fed back as the examples she imitates. She has saved them since 25 Dec (`data/luna_best_lines.jsonl`). | Not started |
 | 1d | A way for Kai to mark a reply good or bad (typed in her console, or said out loud). | Not started |
-| 1e | Initiative: she starts things without being spoken to. The goal loop is off because it used up the free requests; bring it back using far fewer. | Being built 26 Dec |
+| 1e | Initiative: she starts things without being spoken to. The goal loop is off because it used up the free requests; bring it back using far fewer. | Built 26 Dec: goals cost no requests, unprompted lines capped at 6 an hour and none while Groq is out. Still switched off in `.env`; not tried live |
 | 1f | Train her own small model once there is enough of her own material (see section 5). | Later |
 
 **Rules that stay:** strictly platonic, no chatbot-style questions at the end of replies, nothing invented about real people, kind to guests.
