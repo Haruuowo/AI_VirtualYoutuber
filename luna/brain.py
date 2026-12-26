@@ -72,6 +72,17 @@ GROQ_CHAT_POOL = (
     "openai/gpt-oss-20b",
 )
 PRIMARY_RETRY_AFTER_S = 600.0  # after a failover, try the configured model again after 10 min
+LOCAL_BACKUP_TIMEOUT_S = 20.0  # the local model answers in well under a second once loaded; loading takes a few
+
+
+def local_backup_enabled() -> bool:
+    """LUNA_LOCAL_BACKUP=false: a spoken reply is not answered by the local Ollama model when every Groq pool
+    is rate limited (the behaviour before this existed: that reply fails). Default on."""
+    return os.getenv("LUNA_LOCAL_BACKUP", "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+def local_backup_model() -> str:
+    return (os.getenv("OLLAMA_MODEL") or "").strip() or "llama3.2:3b"
 # Reply creativity: lower = fewer invented details (was 0.82)
 REPLY_TEMPERATURE = float(os.getenv("LUNA_TEMPERATURE", "0.7") or 0.7)
 
@@ -362,20 +373,32 @@ class AIHandler:
                         continue
                     raise
 
-            print(f"[AI Fallback] All Groq pools rate-limited. Seamlessly falling back to local Ollama...")
-            try:
-                import ollama
-                resp = ollama.chat(
-                    model=os.getenv('OLLAMA_MODEL', 'dolphin-llama3:8b'),
-                    messages=messages,
-                    options={"temperature": temperature, "num_predict": max_tokens}
-                )
-                return resp['message']['content']
-            except Exception:
-                pass
+            local = self._local_backup(messages, max_tokens, temperature)
+            if local is not None:
+                return local
             if last_err is not None:
                 raise last_err
             raise RuntimeError("All Groq models returned empty responses.")
+
+    def _local_backup(self, messages, max_tokens, temperature):
+        """Every Groq pool is rate limited: one answer from the local Ollama model (OLLAMA_MODEL), or None.
+        Never raises and never fails quietly: the console says which model answered, or why it did not."""
+        name = local_backup_model()
+        print(f"[AI Fallback] All Groq pools rate-limited: asking the local backup model '{name}'")
+        try:
+            import ollama
+            resp = ollama.Client(timeout=LOCAL_BACKUP_TIMEOUT_S).chat(
+                model=name, messages=messages,
+                options={"temperature": temperature, "num_predict": max_tokens})
+            text = (resp["message"]["content"] or "").strip()
+            if text:
+                return text
+            why = "it gave an empty answer"
+        except Exception as e:
+            why = " ".join(str(e).split())[:140] or type(e).__name__
+        print(f"[AI Fallback] the local backup model '{name}' did not answer ({why}). "
+              f"Is Ollama running, and does 'ollama list' show {name}?")
+        return None
 
     def _build_system_prompt(self, mood: str, query: str = "") -> str:
         """Constructs system prompt with current mood, live world context, long-term memory, and Hugging Face dataset examples."""
@@ -579,6 +602,14 @@ class AIHandler:
                     continue
                 raise
         if last_err is not None:
+            if local_backup_enabled() and not (ticket is not None and ticket.dropped):
+                raw = self._local_backup(messages, max_tokens, temperature)
+                if ticket is not None and ticket.dropped:
+                    raise _ReplyDropped()
+                if raw is not None:
+                    streamer = _SentenceStreamer(self, on_sentence)
+                    streamer.feed(raw)
+                    return streamer.finish(truncated=False)
             raise last_err
         return ""
 
