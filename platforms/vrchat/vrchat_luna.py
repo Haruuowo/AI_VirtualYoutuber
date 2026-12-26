@@ -41,6 +41,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 import luna  # noqa: E402,F401  (loads project .env)
+from luna import console_view  # noqa: E402
 from luna.brain import AIHandler  # noqa: E402
 from luna.core.intent import is_luna_mentioned  # noqa: E402
 from platforms.vrchat.motion import FOLLOW_STOP_HR, MotionLearner, compute_approach  # noqa: E402
@@ -660,6 +661,10 @@ class LunaInVRChat:
                 self.toggle_ear_mode()
                 continue
             if await reflect.console(self, text):   # memory / undo <n> / reflect (reflect.py)
+                continue
+            view_note = console_view.command(text)   # details: the whole log in this window, or back
+            if view_note:
+                print(view_note)
                 continue
             if text:
                 now = time.time()
@@ -2569,6 +2574,9 @@ def main():
     kill_other_luna_brains()
     if console_log_path:
         print(f"[log] saving this session to {console_log_path}")
+        if console_view.current_mode() == "chat":
+            print("[log] this window shows the conversation only: type  details  for everything, "
+                  "or open Luna_Details.bat for it in a second window")
     use_vr = getattr(args, "vr", False) or env_flag("VRCHAT_VR_MODE", False)
     if getattr(args, "resume", False):
         print("[brain] resuming: SteamVR and Luna's VRChat are left as they are")

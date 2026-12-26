@@ -3,6 +3,9 @@ Keeps a copy of everything Luna's console shows in data/logs/luna_<date>_<time>.
 timestamp on every line, so a bad session can be read back afterwards ("she answered twice at 03:21").
 
 Local only (data/logs/ is gitignored). Keeps the newest 12 files. Off: LUNA_CONSOLE_LOG=false.
+
+The file gets every line. What the console window itself shows is decided by luna/console_view.py
+(the conversation only by default; LUNA_CONSOLE_VIEW=all for everything).
 """
 from __future__ import annotations
 
@@ -19,21 +22,36 @@ KEEP_FILES = 12
 class _Tee:
     """Writes to the real console AND the log file; never lets a logging problem break a print()."""
 
-    def __init__(self, stream, sink: "_Sink"):
-        self._stream, self._sink = stream, sink
+    def __init__(self, stream, sink: "_Sink", view=None):
+        self._stream, self._sink, self._view = stream, sink, view
 
     def write(self, text):
         try:
             self._sink.write(text)
         except Exception:
             pass
-        return self._stream.write(text)
+        if self._view is None:
+            return self._stream.write(text)
+        try:
+            shown = self._view.feed(text)
+        except Exception:
+            shown = text
+        if shown:
+            self._stream.write(shown)
+        return len(text)
 
     def flush(self):
         try:
             self._sink.flush()
         except Exception:
             pass
+        if self._view is not None:
+            try:
+                rest = self._view.pending()
+            except Exception:
+                rest = ""
+            if rest:
+                self._stream.write(rest)
         return self._stream.flush()
 
     def __getattr__(self, name):
@@ -81,8 +99,10 @@ def start_console_log(log_dir: Path = LOG_DIR) -> Path | None:
         log_dir.mkdir(parents=True, exist_ok=True)
         path = log_dir / time.strftime("luna_%Y-%m-%d_%H-%M-%S.log")
         sink = _Sink(path)
-        sys.stdout = _Tee(sys.stdout, sink)
-        sys.stderr = _Tee(sys.stderr, sink)
+        from luna import console_view
+        console_view.set_mode(console_view.mode_from_env())
+        sys.stdout = _Tee(sys.stdout, sink, console_view.View(color=console_view.color_ok(sys.stdout)))
+        sys.stderr = _Tee(sys.stderr, sink, console_view.View(color=console_view.color_ok(sys.stderr)))
         prune(log_dir)
         return path
     except Exception:
