@@ -20,6 +20,10 @@ os.environ.pop("VRCHAT_HANDS", None)
 
 from luna.brain import VALID_ACTIONS, VALID_EMOTIONS  # noqa: E402
 from platforms.vrchat import face  # noqa: E402
+
+# importing luna loads the owner's .env: a feature switched on there must not change what this suite checks
+for key in ("VRCHAT_FACE", "VRCHAT_HANDS", "VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE"):
+    os.environ.pop(key, None)
 from platforms.vrchat.avatar_profile import (  # noqa: E402
     AVATARS_DIR, LUNA_AVATAR_ID, ConfigWatch, load_avatar, load_avatar_data, luna_params, startup_avatar_id,
 )

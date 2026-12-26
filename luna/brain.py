@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 from luna.filter import filter_response
 from luna.dataset_retriever import SassyDatasetRetriever, PersistentMemory
 from luna.variety import VarietyTracker
-from luna import endings, prompter, reflection, web_feed
+from luna import endings, gemini_backup, prompter, reflection, web_feed
 
 load_dotenv()
 
@@ -434,10 +434,15 @@ class AIHandler:
                     err_str = str(e)
                     if '429' in err_str or 'rate_limit' in err_str:
                         if target_model != self.primary_model:
-                            warm_local_backup()     # the pools are draining: have the local model ready
+                            gemini_backup.available() or warm_local_backup()   # pools draining: local model ready
                         continue
                     raise
 
+            cloud = gemini_backup.ask(messages, max_tokens, temperature)    # the extra pool (gemini_backup.py)
+            if cloud is not None:
+                text = (self._trim_truncated(cloud[0]) or "") if cloud[1] else cloud[0]
+                if text:
+                    return text
             local = self._local_backup(messages, max_tokens, temperature)
             if local is not None:
                 return local
@@ -671,10 +676,21 @@ class AIHandler:
                 err_str = str(e)
                 if '429' in err_str or 'rate_limit' in err_str:
                     if target_model != self.primary_model:
-                        warm_local_backup()     # the pools are draining: have the local model ready
+                        gemini_backup.available() or warm_local_backup()   # pools draining: local model ready
                     continue
                 raise
         if last_err is not None:
+            if ticket is not None and ticket.dropped:
+                raise last_err      # nobody is waiting for this reply: no backup is asked for it
+            cloud = gemini_backup.ask(messages, max_tokens, temperature)    # the extra pool (gemini_backup.py)
+            if ticket is not None and ticket.dropped:
+                raise _ReplyDropped()
+            if cloud is not None:
+                streamer = _SentenceStreamer(self, on_sentence)
+                streamer.feed(cloud[0])
+                full = streamer.finish(truncated=cloud[1])
+                if full:
+                    return full
             if local_backup_enabled() and not (ticket is not None and ticket.dropped):
                 raw = self._local_backup(messages, max_tokens, temperature)
                 if ticket is not None and ticket.dropped:

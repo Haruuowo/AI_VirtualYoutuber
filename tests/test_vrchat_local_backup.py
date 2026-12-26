@@ -69,6 +69,7 @@ def run(fn):
 
 MESSAGES = [{"role": "system", "content": "be Luna"}, {"role": "user", "content": "[Kai]: hi"}]
 os.environ["OLLAMA_MODEL"] = "tiny-test-model"
+os.environ["LUNA_GEMINI_BACKUP"] = "false"   # this suite is about the local model; Gemini has its own
 os.environ.pop("LUNA_LOCAL_BACKUP", None)
 
 # 1. A spoken (streamed) reply: every Groq pool is rate limited -> she answers from the local model

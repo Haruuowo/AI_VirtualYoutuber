@@ -17,6 +17,10 @@ for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE"):
 
 from luna.brain import VALID_ACTIONS  # noqa: E402
 from platforms.vrchat import avatar_anims as aa  # noqa: E402
+
+# importing luna loads the owner's .env, which may switch these on: this suite checks the defaults
+for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE"):
+    os.environ.pop(key, None)
 import platforms.vrchat.osc as osc_mod  # noqa: E402
 from platforms.vrchat.avatar_profile import LUNA_AVATAR_ID, AvatarProfile, load_avatar_data, luna_params  # noqa: E402
 from platforms.vrchat.osc import VRChatOSC  # noqa: E402
