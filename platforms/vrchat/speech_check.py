@@ -46,9 +46,23 @@ only about 14 dB under his voice, so loudness has little room to tell him from s
 there his avatar's meter is the witness that counts (talk_gate.py turns those clips away first).
 hearing.BackupSpell says once when the backup takes over and once when Groq is back.
 
+Names and labels. The names in the room go to Whisper as a hint, and on a scrap of noise it writes
+one of them back: "Kai." / "Kai?" came out of 16 noise clips in the two sessions of 26 Dec (music
+in the room), 10 of them passed step 4 (Whisper's turbo model reports 0% odds of no speech for
+everything), and she answered Kai for saying his own name. So, on either recogniser (bare_word()):
+  - only Kai's own name (once or more)                               -> not a line, ever
+  - only her name                                                    -> a call, if there was a
+    quarter second of sound; written for less, it is the hint again
+  - only other names from the room, or one word that labels a noise ("Music.", "Applause.")
+                                                                     -> a line only if his avatar's
+    meter showed him talking (he may call a friend, or answer "Music.")
+  - anything in brackets or music notes ("[Music]", "(laughs)")      -> not a line
+Dropped quietly like the stock phrases ("Thank you."), noted as "stock" with the reason.
+
 VRCHAT_SPEECH_CHECK=false   everything as before: no measuring, no dropping, no notes, her last
                             line always sent as a hint (cut off wherever it was)
 VRCHAT_BACKUP_CHECK=false   keep the check, treat the backup recogniser as before (believe it)
+VRCHAT_BARE_NAMES=false     keep the check, take a bare name or noise label for a line as before
 VRCHAT_EARS_LOG=false       keep the check, write no notes file
 VRCHAT_EARS_DEBUG=true      show the figures in the console for every clip (default: dropped ones only)
 
@@ -67,6 +81,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from platforms.vrchat.flags import env_flag
+from platforms.vrchat.hearing import cut_short
 from platforms.vrchat.talk_gate import SHOWN_S
 
 LOG_DIR = Path(__file__).resolve().parents[2] / "data" / "logs"
@@ -243,6 +258,37 @@ def meter_vouches(evidence: dict) -> bool | None:
     return True if avatar is not None and avatar >= METER_TALKING else None
 
 
+LABELS = frozenset("music applause laughter laughs silence noise static beep sigh sighs cough coughs "
+                   "coughing laughing typing clicking inaudible blank_audio".split())
+_BRACKETED = re.compile(r"^\s*(?:[\[(*♪♫][^\])*♪♫]*[\])*♪♫]\s*)+$")
+
+
+def bare_enabled() -> bool:
+    return env_flag("VRCHAT_BARE_NAMES")
+
+
+def bare_word(text: str, owner: str, names, clip: Clip | None, evidence: dict) -> str:
+    """Why this transcript is a name or a label and not something Kai said ("" = it may be a line)."""
+    if _BRACKETED.match(text or ""):
+        return "a label for a noise, not words"
+    words = re.findall(r"[a-z0-9_']+", (text or "").lower())
+    if not words:
+        return ""
+    own = set(re.findall(r"[a-z0-9_']+", (owner or "").lower()))
+    room = {w for name in names or () for w in re.findall(r"[a-z0-9_']+", (name or "").lower())}
+    if own and all(w in own for w in words):
+        return "only your own name"
+    if all(w == "luna" for w in words):
+        brief = clip is not None and clip.sound_s < BRIEF_S
+        return f"only her name, for {clip.sound_s:.2f} s of sound" if brief else ""
+    vouched = meter_vouches(evidence) is True
+    if all(w in own | room | {"luna"} for w in words):
+        return "" if vouched else "only names from the room"
+    if len(words) == 1 and words[0] in LABELS:
+        return "" if vouched else "one word that labels a noise"
+    return ""
+
+
 def for_her(text: str) -> bool:
     """Words worth hearing over her own voice: her name, or telling her to stop."""
     return bool(FOR_HER & set(re.findall(r"[a-z]+", (text or "").lower())))
@@ -283,6 +329,10 @@ class MicCheck:
         self._evidence: dict = {}
         self._hint = False
         self._skip_said, self._skipped = float("-inf"), 0
+        self.owner, self.names = "", ()   # who() : whose microphone this is, and who else is in the room
+
+    def who(self, owner: str, names=()):
+        self.owner, self.names = owner or "", tuple(names or ())
 
     # -- per clip ---------------------------------------------------------------------------
 
@@ -338,8 +388,9 @@ class MicCheck:
         phrase or the hint read back (dropped quietly, as before)."""
         text = (text or "").strip()
         figures = read_figures(resp) if resp is not None else Figures()
-        if stock or not text:
-            self._record("stock" if text else "nothing", "", text, clip, figures, model)
+        bare = bare_word(text, self.owner, self.names, clip, self._evidence) if text and bare_enabled() else ""
+        if stock or not text or bare:
+            self._record("stock" if text else "nothing", bare, text, clip, figures, model)
             return ""
         backup = model == "google" and backup_enabled()
         model_why = model_doubts(text, figures, whisper=model != "google")
@@ -361,6 +412,8 @@ class MicCheck:
         if clip is not None and proper and not own and clip.sound_s >= BRIEF_S:
             self.usual.note(clip.level_db)   # a proper sentence of his: this is how loud he is
         self._record("heard", "", text, clip, figures, model)
+        if model == "google" and cut_short(text):
+            return text + "..."              # the backup wrote down part of it (hearing.cut_short)
         return text
 
     # -- notes ------------------------------------------------------------------------------
