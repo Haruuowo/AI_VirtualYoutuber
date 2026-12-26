@@ -43,9 +43,9 @@ Kai wants her to converse naturally with other people, not only with him.
 
 | What | Status |
 |---|---|
-| Tell Kai apart from everyone else: his words are certain (his own microphone); which body is his is a best guess. An owner tag on Kai's avatar would make it certain, if he has its Unity files. | Words: in place. Body: being checked |
-| Look at people she cannot name. 9 of 10 guest lines came in as "Someone nearby" and none got her eyes. The piece that works out which side a voice came from (`ear_side.py`) is written but not connected. | Being built 26 Dec |
-| Group reply wording: she says "Kai" in nearly every reply, answers lines about her as if they were to her, and reads account tags aloud. | Being built 26 Dec |
+| Tell Kai apart from everyone else: his words are certain (his own microphone); which body is his is a best guess. An owner tag on Kai's avatar would make it certain, if he has its Unity files. | Words: certain (his microphone). Body: built 26 Dec, from the side his voice comes from; acts only once her ears pass a live check. Not tried live |
+| Look at people she cannot name. 9 of 10 guest lines came in as "Someone nearby" and none got her eyes. The piece that works out which side a voice came from (`ear_side.py`) is written but not connected. | Built 26 Dec: eyes go to the one person on that side, or a short glance if nobody is there. Acts only once her ears pass a live check. Not tried live |
+| Group reply wording: she says "Kai" in nearly every reply, answers lines about her as if they were to her, and reads account tags aloud. | Built 26 Dec; not tried live |
 | Live session with 2 or 3 people to see the small-circle rules built on 26 Dec. | Waiting for a session |
 
 ---
@@ -120,3 +120,5 @@ She does not need viewers for this. What it needs is a few hundred examples of "
 3. Is the console easier to read? (`details` shows everything again.)
 4. When Groq runs out, does the console say Gemini is answering?
 5. After the sensor publish: headpat and boop reactions, and the `[walls]` readings in the log.
+6. Initiative: does she do things on her own, and do the `[initiative]` lines stay at 6 an hour or fewer?
+7. With two or three people: a `[group] the side she hears a voice on agreed` line (her ears passed their check), whether she looks at unnamed speakers, and whether she still says "Kai" in every reply.
