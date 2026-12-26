@@ -2,11 +2,12 @@
 Luna feels touch: friends pat, boop or slap her avatar and she reacts.
 
 An avatar can have contact receivers that mean "someone touched her here". Which avatar parameter
-is which kind of touch (headpat / boop / slap) comes from her avatar file,
+is which kind of touch (headpat / boop / slap / hug) comes from her avatar file,
 platforms/vrchat/avatars/<avatar id>.json, section "touch": {"sensors": {"<parameter>": "headpat"}}.
 AvatarSense reports their changes; on each new touch she instantly blushes / looks surprised / goes
 sassy (no LLM), then says one short line through the normal speech queue (short TTL, so a late line
-is dropped, never barged in). An avatar with no sensors listed (hers has none yet) never reacts.
+is dropped, never barged in). An avatar with no sensors listed never reacts. Hers has four, built by
+Assets/Editor/LunaSensorSetup.cs in the Unity project (other people's hands, fingers and torso only).
 
 VRCHAT_TOUCH=false  turns all of this off.
 """
@@ -48,6 +49,11 @@ TOUCHES = {
         "{who} just playfully slapped you. React in one short sassy line (you're not actually hurt).",
         "{who} keeps slapping you. React in one short sassy line.",
         "playfully slapped Luna"),
+    "hug": TouchKind(
+        "hug", "soft", "hug",
+        "{who} is hugging you right now. React in one short line.",
+        "{who} is still hugging you and won't let go. React in one short line.",
+        "hugged Luna"),
 }
 UNKNOWN = "Someone (you can't tell who)"
 
