@@ -23,6 +23,10 @@ VRCHAT_AVATAR_ANIMS=true     turn it on (default OFF: not yet tried in a live se
 VRCHAT_AVATAR_IDLE=<name>    an idle from the table (e.g. happy_idle) she falls into after a few calm
                              seconds; dropped the moment she talks, acts or walks. Empty = no idle.
                              Several, with commas (cute_idle,vroid_model_pose): she takes turns.
+VRCHAT_AVATAR_IDLE_TALK=false  the idle is dropped the moment she talks, and her streamed talking hands (raised
+                             in front of her) show instead. Default: she keeps the idle while she talks, so
+                             her arms stay in the pose; her head is still tracked. Walking, an action or a
+                             gesture of her own end it either way.
 VRCHAT_AVATAR_IDLE_SWAP_S=   how long one idle stays before the next takes over. Not set: somewhere between
                              3 and 5 minutes, picked anew each time. A number = that many seconds; 0 = never.
 Console: `anim` lists them, `anim <name or number>` plays one (a loop stays until `anim off`).
@@ -209,7 +213,7 @@ class AvatarAnims:
             self.stop()
         if self.playing is not None and self._by != _IDLE:
             return
-        if not calm or moving:
+        if moving or (not calm and not env_flag("VRCHAT_AVATAR_IDLE_TALK", True)):
             if self.playing is not None:
                 self.stop()
             self._calm_since = None

@@ -12,14 +12,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["VRCHAT_UNITY_CLIPS"] = "false"
-for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE", "VRCHAT_AVATAR_IDLE_SWAP_S"):
+for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE", "VRCHAT_AVATAR_IDLE_SWAP_S", "VRCHAT_AVATAR_IDLE_TALK"):
     os.environ.pop(key, None)
 
 from luna.brain import VALID_ACTIONS  # noqa: E402
 from platforms.vrchat import avatar_anims as aa  # noqa: E402
 
 # importing luna loads the owner's .env, which may switch these on: this suite checks the defaults
-for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE", "VRCHAT_AVATAR_IDLE_SWAP_S"):
+for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE", "VRCHAT_AVATAR_IDLE_SWAP_S", "VRCHAT_AVATAR_IDLE_TALK"):
     os.environ.pop(key, None)
 import platforms.vrchat.osc as osc_mod  # noqa: E402
 from platforms.vrchat.avatar_profile import LUNA_AVATAR_ID, AvatarProfile, load_avatar_data, luna_params  # noqa: E402
@@ -139,6 +139,7 @@ assert sent[-1] == (P, 0)
 print("actions OK")
 
 # ── idle: VRCHAT_AVATAR_IDLE=<name>, after a few calm seconds, gone the moment she is not calm ─
+os.environ["VRCHAT_AVATAR_IDLE_TALK"] = "false"         # the old way first: talking ends it (the new way is checked below)
 a, sent, clock = make()
 del sent[:]
 for _ in range(100):
@@ -232,8 +233,35 @@ del sent[:]
 calm_for(300.0)
 assert sent == [(P, 1)], "0 = she keeps the one she started with"
 os.environ.pop("VRCHAT_AVATAR_IDLE_SWAP_S")
+os.environ.pop("VRCHAT_AVATAR_IDLE_TALK")
+
+# ── she keeps her idle while she talks: her arms stay in the pose (her head is still tracked in a
+#    "pose"), instead of dropping to the streamed talking hands, raised in front of her, at every line ──
+os.environ["VRCHAT_AVATAR_IDLE"] = "happy_idle"
+a, sent, clock = make()
+del sent[:]
+calm_for(aa.IDLE_AFTER_S + 0.3)
+assert sent == [(P, 1)]
+for _ in range(50):
+    clock.t += 0.1
+    a.tick(calm=False)                  # she talks for five seconds
+assert sent == [(P, 1)] and a.playing.name == "happy_idle", "the idle stays on while she talks"
+a.tick(calm=False, moving=True)         # walking still ends it
+assert sent[-1] == (P, 0)
+for _ in range(50):
+    clock.t += 0.1
+    a.tick(calm=False)
+assert sent[-1] == (P, 1), "and it comes back while she is still talking, once she stands"
+assert a.start("point") is None and sent[-1] == (P, 0), "a gesture of her own still takes over"
+os.environ["VRCHAT_AVATAR_IDLE_TALK"] = "false"         # the old way
+a, sent, clock = make()
+del sent[:]
+calm_for(aa.IDLE_AFTER_S + 0.3)
+a.tick(calm=False)
+assert sent == [(P, 1), (P, 0)], "off: the idle is dropped the moment she talks, as before"
+os.environ.pop("VRCHAT_AVATAR_IDLE_TALK")
 os.environ.pop("VRCHAT_AVATAR_IDLE")
-print("several idles OK")
+print("idle while talking OK")
 
 # ── console: anim <name or number>, anim off ───────────────────────────────
 a, sent, clock = make()
