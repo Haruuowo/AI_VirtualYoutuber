@@ -21,17 +21,19 @@ Last updated: 2026-12-26
 | Step | What | Status |
 |---|---|---|
 | 1a | Rewrite her character text for the new tone. It must stay inside the 2,900-character cap (now 2,898), so this is a rewrite, not an addition. | Not started |
-| 1b | A "who I am" sheet: her favourites, things she can't stand, obsessions and running bits, pulled into a reply only when the topic comes up. Stops her liking a game on Monday and hating it on Tuesday. | Not started. Kai decides what goes in it, or edits a draft. |
+| 1b | A "who I am" sheet: her favourites, things she can't stand, obsessions and running bits, pulled into a reply only when the topic comes up, each with a cool-down so nothing gets repeated. Stops her liking a game on Monday and hating it on Tuesday. | Not started. First entry: cats. |
 | 1c | Her own best lines fed back as the examples she imitates. She has saved them since 25 Dec (`data/luna_best_lines.jsonl`). | Not started |
 | 1d | A way for Kai to mark a reply good or bad (typed in her console, or said out loud). | Not started |
-| 1e | Initiative: she starts things without being spoken to. The goal loop is off because it used up the free requests; bring it back using far fewer. | Not started |
+| 1e | Initiative: she starts things without being spoken to. The goal loop is off because it used up the free requests; bring it back using far fewer. | Being built 26 Dec |
 | 1f | Train her own small model once there is enough of her own material (see section 5). | Later |
 
 **Rules that stay:** strictly platonic, no chatbot-style questions at the end of replies, nothing invented about real people, kind to guests.
 
-**Open questions for Kai:**
-- Does she ever call him "dad" or "creator" as a joke, or always "Kai"?
-- A few favourites, a few things she hates, one or two obsessions for the sheet.
+**Decided by Kai (26 Dec):**
+- She always calls him "Kai". No "dad" or "creator" as a name; the dad/creator feeling shows in how she treats him.
+- She likes cats. She must not bring it up all the time: the last time she was given a favourite she repeated it constantly. A favourite only comes out when the topic is actually there, and not again for a good while after.
+
+**Still open:** more for the sheet when Kai thinks of them (things she can't stand, one or two obsessions).
 
 ---
 
@@ -41,8 +43,9 @@ Kai wants her to converse naturally with other people, not only with him.
 
 | What | Status |
 |---|---|
-| Look at people she cannot name. 9 of 10 guest lines came in as "Someone nearby" and none got her eyes. The piece that works out which side a voice came from (`ear_side.py`) is written but not connected. | Not started; needs a live check |
-| Group reply wording: she says "Kai" in nearly every reply, answers lines about her as if they were to her, and reads account tags aloud. | Not started |
+| Tell Kai apart from everyone else: his words are certain (his own microphone); which body is his is a best guess. An owner tag on Kai's avatar would make it certain, if he has its Unity files. | Words: in place. Body: being checked |
+| Look at people she cannot name. 9 of 10 guest lines came in as "Someone nearby" and none got her eyes. The piece that works out which side a voice came from (`ear_side.py`) is written but not connected. | Being built 26 Dec |
+| Group reply wording: she says "Kai" in nearly every reply, answers lines about her as if they were to her, and reads account tags aloud. | Being built 26 Dec |
 | Live session with 2 or 3 people to see the small-circle rules built on 26 Dec. | Waiting for a session |
 
 ---
