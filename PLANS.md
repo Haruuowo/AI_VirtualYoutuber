@@ -2,7 +2,7 @@
 
 What we intend to do next, in order. Loose ideas go in [IDEAS.md](IDEAS.md); this file is the short list we have agreed on.
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 ---
 
@@ -66,12 +66,81 @@ Kai wants her to converse naturally with other people, not only with him.
 
 | What | Status |
 |---|---|
-| 15 full-body animations inside her avatar. | Published 26 Dec; not tried live |
-| Pick her standing idle (`anim 1` or `anim 2` in her console). | Kai to choose after a live look |
+| Full-body animations inside her avatar (16 now). The VRoid ones play right since the arms-only layer was removed. | Seen live 27 Dec |
+| Two idles she takes turns with, 3 to 5 minutes each: hand on hip (`anim 10`) and hands behind her back (`anim 17`). She keeps the idle while she talks instead of raising both hands. | Built 27 Dec; needs the publish below |
+| Lean and stare (`anim 16`): she bends toward you slowly, creeps closer, straightens up. Her body decides when. | Built 27 Dec; needs the publish below |
+| **Publish, then restart Luna's VRChat** (close her window, run `start_vrchat.bat`). Her VRChat keeps wearing the old build until it is restarted; restarting only her brain is not enough. | Kai, 28 Dec |
 | Touch sensors (headpat, boop, slap, hug) and four wall rays (ahead, left, right, down ahead). | Built 26 Dec; needs one publish |
 | Wall steering stays off until one live session has shown the readings are sane. | After the publish |
 | More idles and emotes from Mixamo (Kai downloads, same steps as before). | Whenever wanted |
 | A different avatar: possible if it comes with Unity files; a public in-game avatar would lose faces, fingers, sensors and animations. | No plan to change |
+
+---
+
+## 4b. Polishing her animations (Blender)
+
+**Why:** the clips made so far are built from numbers in a Unity script and checked on still pictures. That is enough for a pose, not for motion that has to feel right. Blender is where a clip can be played, scrubbed and adjusted by eye.
+
+**What Blender is for here, and what it is not:**
+- For: making and fixing animation clips on her own skeleton, and fitting preset motions (VRoid, Mixamo) to her short body.
+- Not for: replacing Unity. Every clip still goes Blender -> Unity -> publish, because VRChat only takes avatars from Unity.
+- Not needed for: when she does something, how long, or which face goes with it. That is Python and stays there.
+
+**Before Blender (no install):**
+1. Kai publishes and restarts her VRChat, then looks at `anim 16`, `anim 17`, the idle changes and her talking. What still looks off goes in a list here; that list decides the work below.
+2. Moving previews: Unity renders each clip as a short GIF, so a clip can be judged before a publish instead of after.
+3. Softer changes between idles: a longer cross-fade inside the avatar (0.25 s now) so she does not snap from one to the next.
+4. Walk up, then lean: she steps to about a metre from the person before `lean_stare` starts.
+
+**Setting Blender up (once):**
+5. Blender from blender.org, the portable zip (about 400 MB, free, no installer) into `D:\Blender`. Needs Kai's OK for the download.
+6. Her model into Blender from the FBX already in the Unity project. It stays on D: and out of git (her licence forbids passing the files on).
+7. Round trip with one clip that exists (`cute_idle`): Blender -> FBX -> Unity -> her animation layer -> the avatar check. Nothing new is animated until this works end to end.
+
+**What to make, in this order (change it after step 1):**
+| Clip | Why |
+|---|---|
+| 2 or 3 talking gestures (one hand moving at chest height, small) | She keeps her idle while talking now, so her arms are still. These bring the life back without both hands going up. |
+| Idle polish: breathing, a weight shift, a hair tuck | The idles are what she does most of the time. |
+| Clap, giggle, pout | Asked for on 27 Dec; the VRoid pack has none. |
+| VRoid clips fitted better (thighs clipping, the squat) | Seen live on 26 Dec. |
+
+**Who animates (Kai to pick, can be mixed):**
+- Claude scripts the poses in Blender the way it does in Unity now: quick, good for poses, limited for flowing motion.
+- Kai or his friend keyframes by hand in Blender: the best result. Claude prepares the file and a one-click export.
+- Preset motions (Mixamo) cleaned up in Blender on her body: lots of choice, needs Kai's Adobe sign-in for the downloads.
+
+**What to expect:**
+- Better: motion that flows (eased starts and stops, overlap between body parts), clips judged by watching them move, presets that fit her short body instead of clipping, and gestures made for her instead of borrowed.
+- Not better: when she moves and why (Python decides), her face and fingers (already on the avatar), her tracking while walking. Blender changes none of those.
+- Honest limit: scripted clips from Claude will look tidy, not hand-animated. The jump in quality comes from someone adjusting by eye, or from good motion-capture presets cleaned up.
+
+**What it costs and what it gives:**
+| Step | Cost | Gain |
+|---|---|---|
+| GIF previews from Unity | No install. About an hour of Claude's work. | Fewer publishes thrown away; Kai sees motion before it goes live. |
+| Longer cross-fade between idles, walk-up before the lean | No install. One publish. | The snapping goes; the lean reads as "coming to you". |
+| Blender set up and the round trip proven | Free. About 400 MB on D:. One session, and it can fail on the first try (bone names, scale, facing). | Every later clip can be seen and tuned before Unity. |
+| Each new or polished clip | Scripted: minutes to build, one publish. By hand: an evening per clip for a beginner. | One more thing she can do that looks made for her. |
+| Every publish | A few minutes of Kai's time, then her VRChat restarted. Upload size grows a little per clip (the avatar is about 10 MB). | - |
+| Risk | A bad export can twist her arms or legs. The avatar check and the backups in `D:\Unity\Export\avatars\backup` catch and undo that. | - |
+
+Money: nothing here has to be bought. Paid packs exist (below) and are optional.
+
+**Where else animations can come from (looked up 27 Dec):**
+| Source | What | Cost and terms | Fit for her |
+|---|---|---|---|
+| VRoid official pack (BOOTH) | The 7 we use | Free; terms on the product page | Already in |
+| Mixamo | Hundreds of motion-capture clips, many idles and gestures | Free with an Adobe sign-in | Realistic, not anime; needs fitting in Blender |
+| Quaternius Universal Animation Library 1 and 2 | 120+ game animations (walk, sit, emotes) as FBX | Free, CC0 (no conditions) | Game-style; a few emotes and sits could be useful |
+| Bandai Namco Research motion dataset (GitHub) | About 3,000 captured moves in styles (happy, proud, tired...) as BVH | Free, non-commercial only; sources disagree on whether changing them is allowed, so read the licence file first | Stylised walks and gestures; needs Blender to convert |
+| BOOTH, searching "VRMA" or "VRM Animation" with the free filter | Small sets by hobby creators (bows, reactions, a free trial capture set) | Mixed: some free, each with its own terms, often no redistribution | Closest to the VRoid pack in style; check each page |
+| BOOTH paid sets, for reference | "Anime's Cute Pose set" (1,400 yen), "100STYLE Idle Pack" (300 yen, 100 standing idles), "Idle Lady & Girl" | Paid; no redistribution | The best match for the anime look, if Kai ever wants to spend |
+| MMD dance motions (VMD) | Thousands of dances | Free, but most creators forbid use outside MMD or on other models | Only with a creator's clear permission |
+
+BOOTH downloads need Kai's own sign-in; Claude can find and read the pages but not download from them.
+
+**Rules that stay:** each new clip needs a publish. No new `[action:x]` tags (her prompt is full), so new clips hang on existing actions or on her body's own timing, each behind an env flag. The VRoid pack's terms get read again before any of its clips is edited. The avatar stays private.
 
 ---
 
@@ -99,7 +168,8 @@ She does not need viewers for this. What it needs is a few hundred examples of "
 | What | Status |
 |---|---|
 | Noise no longer heard as "Kai."; a noisy room no longer uses up speech-to-text; the voice gate comes back after music trips it. | Done 26 Dec; not tried live |
-| Find out which longer Groq speech limit is being hit (the console now names it). | Next live session |
+| Which Groq speech limit is hit: 100 requests a day on each Whisper model, both used up 12 minutes into a session. | Found 27 Dec |
+| Her own recogniser on this PC (Whisper, free) takes over when Groq is out; then Gemini; Google last. | Built 27 Dec; loads live, not yet heard Kai's voice |
 | Music getting through after a quiet minute (older gate rule left alone). | Watch for it |
 
 ---
@@ -115,10 +185,10 @@ She does not need viewers for this. What it needs is a few hundred examples of "
 
 ## Next live session: what to look at
 
-1. `anim` in her console: try the animations, compare idle 1 and 2.
+1. After the publish and her VRChat restart: `anim 16` (slow lean), `anim 17`, `anim off`, then stand still and talk to her. Does she keep her idle while talking, and change idle after a few minutes without snapping?
 2. Does she still answer "Kai." out of nowhere, or cut your sentences short?
 3. Is the console easier to read? (`details` shows everything again.)
-4. When Groq runs out, does the console say Gemini is answering?
+4. When Groq runs out, does the console say Gemini is answering? And for hearing: `[ears] ... listening with her own recogniser`, with your whole sentences coming through.
 5. After the sensor publish: headpat and boop reactions, and the `[walls]` readings in the log.
 6. Initiative: does she do things on her own, and do the `[initiative]` lines stay at 6 an hour or fewer?
 7. With two or three people: a `[group] the side she hears a voice on agreed` line (her ears passed their check), whether she looks at unnamed speakers, and whether she still says "Kai" in every reply.
