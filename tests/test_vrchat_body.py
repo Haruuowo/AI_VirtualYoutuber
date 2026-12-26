@@ -180,6 +180,7 @@ class SOSC:
     def typing(self, on): pass
     def send_chatbox(self, t): pass
     def apply_emotion_face(self, e): pass
+    def settle_look(self): pass
     def set_eyes(self, **k): pass
     async def perform(self, a): events.append(a)
     async def say(self, t): pass

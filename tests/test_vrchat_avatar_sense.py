@@ -10,7 +10,9 @@ from pythonosc.udp_client import SimpleUDPClient  # noqa: E402
 
 import platforms.vrchat.vrchat_luna as vl  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense, contact_active  # noqa: E402
-from platforms.vrchat.touch import TouchReactor  # noqa: E402
+from platforms.vrchat.avatar_profile import LUNA_AVATAR_ID, load_avatar_data, touch_sensors  # noqa: E402
+from platforms.vrchat.face import Face, FaceMap  # noqa: E402
+from platforms.vrchat.touch import TOUCHES, TouchReactor  # noqa: E402
 
 PORT = 19473
 
@@ -34,7 +36,7 @@ async def sense_checks():
     self_sets = {}
     sense = AvatarSense(port=PORT, self_set_ts=self_sets, debug=False)
     got = []
-    sense.on_change("Headpat", lambda n, v, o: got.append((n, v, o)))
+    sense.on_change("Contact/Head", lambda n, v, o: got.append((n, v, o)))
     assert sense.start(asyncio.get_running_loop())
     assert not AvatarSense(port=PORT).start(asyncio.get_running_loop()), "busy port must fail softly"
     tx = SimpleUDPClient("127.0.0.1", PORT)
@@ -44,18 +46,18 @@ async def sense_checks():
         tx.send_message("/avatar/parameters/Seated", True)
         tx.send_message("/avatar/parameters/Grounded", False)
         for _ in range(3):
-            tx.send_message("/avatar/parameters/Headpat", True)
+            tx.send_message("/avatar/parameters/Contact/Head", True)
         tx.send_message("/chatbox/input", ["not a param", True])
         assert await wait_for(lambda: sense.get("Grounded") is False and got)
         await asyncio.sleep(0.1)
-        assert got == [("Headpat", True, None)], got
+        assert got == [("Contact/Head", True, None)], got
         assert sense.alive() and abs(sense.speed() - 2.5) < 1e-6 and sense.seated() and not sense.grounded()
         print("params + single edge callback OK")
 
         # 2. Luna's own set echoing back is ignored
-        self_sets["Headpat"] = time.time()
-        tx.send_message("/avatar/parameters/Headpat", False)
-        assert await wait_for(lambda: sense.get("Headpat") is False)
+        self_sets["Contact/Head"] = time.time()
+        tx.send_message("/avatar/parameters/Contact/Head", False)
+        assert await wait_for(lambda: sense.get("Contact/Head") is False)
         await asyncio.sleep(0.1)
         assert len(got) == 1 and sense.ignored_self == 1, (got, sense.ignored_self)
         print("self-trigger guard OK")
@@ -69,15 +71,24 @@ asyncio.run(sense_checks())
 # Stub Luna for the reactor
 class OSC:
     def __init__(self):
-        self.faces, self.restores = [], 0
+        self.faces = []
         self._move_lock = asyncio.Lock()
         self.vr_tracker = types.SimpleNamespace(poses=[], touched=[])
         self.vr_tracker.trigger_pose = lambda a, d=2.8: self.vr_tracker.poses.append(a)
         self.vr_tracker.set_touched = lambda active, now=None: self.vr_tracker.touched.append(active)
-    def apply_cutesy_smug_face(self, **face):
-        self.faces.append(face)
-    def restore_face(self):
-        self.restores += 1
+    def apply_emotion_face(self, emotion, hold_s=None, force=False):
+        self.faces.append((emotion, hold_s, force))
+
+
+# Which avatar parameter is which kind of touch comes from the avatar's own file, not from code
+SENSORS = {"Contact/Head": "headpat", "Contact/Nose": "boop", "Contact/Cheek": "slap"}
+HEAD, NOSE, CHEEK = SENSORS
+
+
+def reactor(luna, **kw):
+    r = TouchReactor(luna, **kw)
+    r.set_sensors(SENSORS)
+    return r
 
 
 def make_luna(players=("leafygreeens",), wrong=False):
@@ -94,70 +105,123 @@ def make_luna(players=("leafygreeens",), wrong=False):
 
 
 async def reactor_checks():
-    # 3. Headpat: instant blush face + pose, one spoken prompt, cooldown, face restores
+    # 3. Headpat: instant soft face (a moment that ends by itself) + pose, one spoken prompt, cooldown
     luna = make_luna()
-    r = TouchReactor(luna, face_hold_s=0.05, hold_escalate_s=10)
-    r._on_param("Headpat", True, None)
-    assert luna.osc.faces[-1]["blush"] == 1.0 and luna.osc.vr_tracker.poses == ["blush"]
+    r = reactor(luna, face_hold_s=0.05, hold_escalate_s=10)
+    r._on_param(HEAD, True, None)
+    assert luna.osc.faces[-1] == ("soft", 0.05, True) and luna.osc.vr_tracker.poses == ["blush"]
     assert len(luna.prompts) == 1 and "leafygreeens is patting your head" in luna.prompts[0][0]
     assert luna.prompts[0][1] <= 6.0
     assert luna.osc.vr_tracker.touched == [True], "her body knows the hand is still on her head"
-    r._on_param("Headpat", False, None)
+    r._on_param(HEAD, False, None)
     assert luna.osc.vr_tracker.touched == [True, False], "and knows when it lets go"
-    r._on_param("Headpat", True, None)
+    r._on_param(HEAD, True, None)
     assert len(luna.prompts) == 1, "20 s cooldown per touch type"
     assert len(luna.osc.faces) == 2, "but the face still reacts every time"
-    await asyncio.sleep(0.12)
-    assert luna.osc.restores == 1, "face goes back once after the last touch"
     two = make_luna()                                      # two contacts at once: touched until both end
-    r2 = TouchReactor(two, face_hold_s=0.05, hold_escalate_s=10)
-    r2._on_param("Headpat", True, None)
-    r2._on_param("Boop", True, None)
-    r2._on_param("Headpat", False, None)
+    r2 = reactor(two, face_hold_s=0.05, hold_escalate_s=10)
+    r2._on_param(HEAD, True, None)
+    r2._on_param(NOSE, True, None)
+    r2._on_param(HEAD, False, None)
     assert two.osc.vr_tracker.touched[-1] is True, "one hand left, the other is still there"
-    r2._on_param("Boop", False, None)
+    r2._on_param(NOSE, False, None)
     assert two.osc.vr_tracker.touched[-1] is False
     wrong = make_luna(wrong=True)                          # the wrong account is logged in: hands off her body
-    TouchReactor(wrong, face_hold_s=0.05, hold_escalate_s=10)._on_param("Headpat", True, None)
+    reactor(wrong, face_hold_s=0.05, hold_escalate_s=10)._on_param(HEAD, True, None)
     assert wrong.osc.vr_tracker.touched == []
     assert luna.notes == [("leafygreeens", "gave Luna headpats")], luna.notes
     print("headpat reaction + cooldown + memory OK")
 
+    # 3b. The touch face on her real avatar: it shows every time and goes back to the normal face
+    fmap = FaceMap.from_data(load_avatar_data(LUNA_AVATAR_ID))
+    sent, clock = [], [50.0]
+    face = Face(lambda n, v: sent.append((n, v)), clock=lambda: clock[0])
+    face.use(fmap)
+    luna = make_luna()
+    luna.osc.apply_emotion_face = lambda e, hold_s=None, force=False: face.show(e, hold_s=hold_s, force=force)
+    r = reactor(luna, face_hold_s=3.0)
+    for _ in range(2):                                     # patted twice in a row
+        r._on_param(HEAD, True, None)
+        r._on_param(HEAD, False, None)
+        assert "Face/Cheek" in face._on, "she blushes at every pat"
+        clock[0] += 1.0
+    clock[0] += 1.5
+    face.tick()
+    assert "Face/Cheek" in face._on, "the moment lasts face_hold_s from the LAST pat"
+    clock[0] += 1.0
+    face.tick()
+    assert ("Face/Cheek", False) in sent and face._face == 0 and not face._on, "back to her normal face"
+    for kind in TOUCHES.values():
+        assert kind.emotion in fmap.emotions, f"touch '{kind.name}' asks for a face she has"
+    print("touch face is a moment OK")
+
+    # 3c. Sensors come from the avatar file. Hers has none yet, so nothing reacts; and the old
+    #     avatar's parameter names mean nothing any more
+    assert touch_sensors(load_avatar_data(LUNA_AVATAR_ID)) == {}
+    luna = make_luna()
+    bare = TouchReactor(luna)
+    for name in ("Headpat", "Boop", "Slap", HEAD):
+        bare._on_param(name, True, None)
+        bare.on_start(name)
+    assert not luna.prompts and not luna.osc.faces and luna.osc.vr_tracker.touched == []
+
+    class Sense:
+        def __init__(self):
+            self.hooks = []
+
+        def on_change(self, name, cb):
+            self.hooks.append(name)
+
+    sense = Sense()
+    bare.attach(sense)
+    assert sense.hooks == [], "no sensors on this avatar: nothing to listen for"
+    bare.set_sensors(SENSORS)                              # she switches to an avatar that has them
+    assert sorted(sense.hooks) == sorted(SENSORS)
+    bare.set_sensors(SENSORS)
+    assert len(sense.hooks) == 3, "the same sensor is never hooked twice"
+    bare._on_param(HEAD, True, None)
+    assert len(luna.prompts) == 1
+    bare.set_sensors({"Contact/Hair": "headpat", "Contact/Odd": "tickle"})   # and to another avatar
+    assert bare.sensors == {"Contact/Hair": "headpat"}, "an unknown kind of touch is ignored"
+    bare._on_param(NOSE, True, None)                        # the previous avatar's sensor: ignored
+    assert len(luna.prompts) == 1 and "Contact/Hair" in sense.hooks
+    print("touch sensors from the avatar file OK")
+
     # 4. Naming only when unambiguous; Kai is named but never saved as a friend note
     luna = make_luna(players=("leafygreeens", "sea biscuit"))
-    TouchReactor(luna).on_start("Boop")
+    reactor(luna).on_start(NOSE)
     assert "Someone (you can't tell who) just booped" in luna.prompts[0][0] and not luna.notes
     luna = make_luna(players=("DumAlcoholicPa3", "kairu!"))
-    TouchReactor(luna).on_start("Slap")
+    reactor(luna).on_start(CHEEK)
     assert luna.prompts[0][0].startswith("[System: Kai just playfully slapped") and not luna.notes
     print("who-did-it OK")
 
     # 5. Wrong account: nothing at all
     luna = make_luna(wrong=True)
-    TouchReactor(luna).on_start("Headpat")
+    reactor(luna).on_start(HEAD)
     assert not luna.prompts and not luna.osc.faces
     print("wrong account silent OK")
 
     # 6. Long pat escalates once; quick pat doesn't
     luna = make_luna()
-    r = TouchReactor(luna, hold_escalate_s=0.05, min_gap_s=0.0)
-    r._on_param("Headpat", True, None)
+    r = reactor(luna, hold_escalate_s=0.05, min_gap_s=0.0)
+    r._on_param(HEAD, True, None)
     await asyncio.sleep(0.1)
     assert len(luna.prompts) == 2 and "for a while" in luna.prompts[1][0], luna.prompts
     luna = make_luna()
-    r = TouchReactor(luna, hold_escalate_s=0.05, min_gap_s=0.0)
-    r._on_param("Headpat", 1.0, None)
-    r._on_param("Headpat", 0.0, None)
+    r = reactor(luna, hold_escalate_s=0.05, min_gap_s=0.0)
+    r._on_param(HEAD, 1.0, None)
+    r._on_param(HEAD, 0.0, None)
     await asyncio.sleep(0.1)
     assert len(luna.prompts) == 1
     print("long pat escalation OK")
 
     # 7. Three boops in 5 s -> "keeps booping" line
     luna = make_luna()
-    r = TouchReactor(luna, min_gap_s=0.0)
+    r = reactor(luna, min_gap_s=0.0)
     t = time.time()
     for k in range(3):
-        r.on_start("Boop", now=t + k)
+        r.on_start(NOSE, now=t + k)
     assert len(luna.prompts) == 2 and "keeps booping" in luna.prompts[1][0], luna.prompts
     print("repeat boop escalation OK")
 

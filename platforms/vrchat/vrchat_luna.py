@@ -49,8 +49,11 @@ from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_reque
 from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_engaged_enabled  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
 from platforms.vrchat import body_fit, radar_log  # noqa: E402
+from platforms.vrchat import speech_check, talk_gate  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
 from platforms.vrchat import stay_close  # noqa: E402
+from platforms.vrchat import personal_space  # noqa: E402
+from platforms.vrchat import radar_face  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat import eye_contact  # noqa: E402
@@ -59,7 +62,8 @@ from platforms.vrchat.launcher import (  # noqa: E402
     mute_luna_vrchat_process, travel_luna_to_instance,
 )
 from platforms.vrchat.avatar_profile import (  # noqa: E402
-    avatar_profile_enabled, load_avatar, startup_avatar_id,
+    ConfigWatch, avatar_profile_enabled, load_avatar, load_avatar_data, luna_params, startup_avatar_id,
+    touch_sensors,
 )
 from platforms.vrchat.games import GameManager, games_enabled  # noqa: E402
 from platforms.vrchat.touch import TouchReactor, touch_enabled  # noqa: E402
@@ -258,6 +262,12 @@ class LunaInVRChat:
         self._nearest_hr: float | None = None   # how much of her view the closest body in sight fills
         # In a conversation her legs stay put unless the person really walks away (stay_close.py)
         self.stay_close = stay_close.make()
+        # The last check on her forward stick: she stops in front of people (personal_space.py)
+        self.personal_space = personal_space.for_avatar(self.avatar, self.osc.vr_tracker.head_yaw if self.use_vr else None)
+        if self.personal_space is not None:
+            self.osc.forward_gate = self.personal_space.gate
+        # Her head sensors turn her to face someone beside or behind her (radar_face.py)
+        self.radar_face = radar_face.make(self.avatar.get)
         # In a group: who gets her eyes and for how long (group_gaze.py), when she answers or just
         # listens (crowd.py), and whose voice is whose (voices.py). Each has its own off switch.
         self.group_gaze = (GroupGaze(self.person_tracker)
@@ -284,6 +294,7 @@ class LunaInVRChat:
         self._nametag_seen: dict[str, tuple[float, float]] = {}
         self._facing: tuple[str, float] = ("", 0.0)
         self.touch = TouchReactor(self)
+        self.avatar_watch = ConfigWatch()   # says once when VRChat's saved OSC list is older than her avatar
         if getattr(args, "no_ptt", False):
             self.use_ptt = False
         elif getattr(args, "ptt", False):
@@ -306,6 +317,7 @@ class LunaInVRChat:
         self.vrc_talk_only = not getattr(args, "always_listen", False)
         self.last_vrc_talk_ts = 0.0
         self.vrc_is_unmuted = False
+        self._talk_gate = talk_gate.TalkGate()   # ... also with VRChat's microphone on Toggle (talk_gate.py)
         self.voice = None
         if not getattr(args, "no_voice", False):
             from luna.voice import VoiceHandler
@@ -343,12 +355,15 @@ class LunaInVRChat:
                 disp = Dispatcher()
 
                 def _on_mute(_addr, val):
+                    self._gate().mute(bool(val), time.time())
                     self.vrc_is_unmuted = not bool(val)
                     if self.vrc_is_unmuted:
                         self.last_vrc_talk_ts = time.time()
 
                 def _on_voice(_addr, val):
+                    self._kai_voice_msg_ts = time.time()   # the meter is reporting (speech_check.py)
                     try:
+                        self._gate().voice(float(val), time.time())
                         if float(val) > 0.02:
                             self.last_vrc_talk_ts = time.time()
                         if self._kai_voice_level.is_talking(float(val), time.time()):
@@ -385,6 +400,7 @@ class LunaInVRChat:
                 # Track V (VRChat Push-To-Talk key)
                 if user32.GetAsyncKeyState(VK_V) & 0x8000:
                     self.last_vrc_talk_ts = time.time()
+                    self._gate().key(time.time())
 
                 # Track F8 toggle hotkey (edge-triggered)
                 f8_down = bool(user32.GetAsyncKeyState(VK_F8) & 0x8000)
@@ -589,6 +605,8 @@ class LunaInVRChat:
         # Once only: the stored bearing is relative to her body, so it is wrong as soon as she turns
         # (reusing it turned her the same way again on every line they said: she spun on the spot).
         side = ox if ox is not None else (seen[0] if seen is not None and now - seen[1] < 6.0 else None)
+        if side is not None:
+            side = radar_face.side_for(self, side, searching=True)   # her head sensors know the side better
         if side is not None and abs(side) > 0.3 and not self.osc._move_lock.locked() \
                 and getattr(self, "_approach_goal", None) is None:
             self._facing = (key, now)
@@ -634,18 +652,67 @@ class LunaInVRChat:
 
     _WHISPER_NOISE = {"", ".", "...", "you", "you.", "thank you", "thank you.", "thanks for watching", "thanks for watching!"}
 
-    def _stt_prompt(self) -> str:
-        """Names in the room + Luna's last line, for speech-to-text (hearing.py)."""
+    def _stt_prompt(self, hint: bool = True) -> str:
+        """Names in the room + Luna's last line (hint=False: names only), for speech-to-text (hearing.py)."""
         try:
             names = [HOST_NAME, *self.world.other_players()]
             lines = list(getattr(self.ai, "variety").lines)
-            return hearing.stt_prompt(names, lines[-1] if lines else None)
+            return hearing.stt_prompt(names, lines[-1] if lines and hint else None)
         except Exception:
             return hearing.stt_prompt([HOST_NAME])
 
-    def _transcribe_audio(self, rec, audio_data) -> str:
-        """Uses fast Groq whisper-large-v3-turbo (~0.18s) when GROQ_API_KEY is set, else Google STT."""
+    def _mic_evidence(self, audio, t_heard: float, pause_s: float) -> dict:
+        """What else is known about a microphone clip (speech_check.py): was your avatar's voice meter
+        up during it, was she talking herself."""
+        try:
+            span = len(audio.frame_data) / float(audio.sample_rate * audio.sample_width)
+            meter_live = self.vrc_is_unmuted and t_heard - getattr(self, "_kai_voice_msg_ts", 0.0) < 10.0
+            return speech_check.gather(
+                t_heard - span, t_heard - pause_s, meter=self._kai_voice_log, meter_live=meter_live,
+                own=self._self_voice_log, speaking=self.speaking, spoke_end=self._last_speak_end_ts)
+        except Exception:
+            return {}
+
+    def _gate(self):
+        gate = getattr(self, "_talk_gate", None)
+        if gate is None:
+            gate = self._talk_gate = talk_gate.TalkGate()
+        return gate
+
+    def _mic_checker(self):
+        check = getattr(self, "_speech_check", None)
+        if check is None:
+            check = self._speech_check = speech_check.MicCheck()
+        return check
+
+    def _talking_in_vrchat(self, audio, t_heard: float, pause_s: float, evidence: dict) -> bool:
+        """Ear mode "VRC talk only": was this microphone clip you talking in VRChat? (talk_gate.py)"""
+        try:
+            span = len(audio.frame_data) / float(audio.sample_rate * audio.sample_width)
+            clip = speech_check.measure_audio(audio)
+            heard = self._gate().decide(t_heard - span, t_heard - pause_s, t_heard,
+                                        self._kai_voice_level.threshold(), clip)
+        except Exception as e:
+            log.warning("[mic] talk gate failed (%s): using the old rule", e)
+            return self.vrc_is_unmuted or (time.time() - self.last_vrc_talk_ts <= 2.5)
+        evidence.update(gate=heard.how, meter_s=heard.shown_s, meter_peak=heard.peak,
+                        meter_ok=heard.how == "meter")   # his avatar's meter vouches for this clip
+        if not heard.ok and heard.how != "muted" and speech_check.enabled():
+            self._mic_checker().gated(clip, heard.why, evidence)
+        return heard.ok
+
+    def _transcribe_audio(self, rec, audio_data, source: str = "mic", evidence: dict | None = None) -> str:
+        """Uses fast Groq whisper-large-v3-turbo (~0.18s) when GROQ_API_KEY is set, else Google STT.
+        source "mic": checked for phantom speech (speech_check.py, "" = not someone speaking);
+        "world" (her VRChat ears): as it always was."""
+        check = self._mic_checker() if source == "mic" and speech_check.enabled() else None
+        clip = check.start(audio_data, evidence) if check else None
+        if check and check.skip(clip):
+            return ""   # a tick or the fan: not worth a speech-to-text call
         groq_key = os.getenv("GROQ_API_KEY", "").strip()
+        spell = getattr(self, "_backup_spell", None)   # says when the backup recogniser takes over, and ends
+        if spell is None:
+            spell = self._backup_spell = hearing.BackupSpell()
         # Rate limited (429): Google STT for a bit instead of 3 s retries that delay every reply
         if groq_key and time.time() >= getattr(self, "_groq_stt_cooldown_until", 0.0):
             try:
@@ -656,27 +723,29 @@ class LunaInVRChat:
                     self._groq_stt = client
                 wav_bytes = audio_data.get_wav_data(convert_rate=16000, convert_width=2)
                 # Context tips Whisper toward the right sound-alike: who's here + what she just said
-                prompt = self._stt_prompt()
+                prompt = self._stt_prompt(hint=check.wants_hint(clip) if check else True)
                 resp = None
+                create = client.audio.transcriptions.create
                 for i, model in enumerate(hearing.stt_models()):
                     try:
-                        resp = client.audio.transcriptions.create(
-                            file=("speech.wav", wav_bytes), model=model, language="en",
-                            **({"prompt": prompt} if prompt else {}),
-                        )
+                        kw = dict(file=("speech.wav", wav_bytes), model=model, language="en",
+                                  **({"prompt": prompt} if prompt else {}))
+                        resp = check.ask(create, **kw) if check else create(**kw)
                         break
                     except Exception as e:
                         last = i == len(hearing.stt_models()) - 1
                         if last or not ("429" in str(e) or "rate_limit" in str(e).lower()):
                             raise
+                spell.answered(time.time())
                 text = (getattr(resp, "text", None) or "").strip()
-                if text.lower() in self._WHISPER_NOISE or hearing.is_prompt_echo(text, prompt):
-                    return ""
-                return text
+                stock = text.lower() in self._WHISPER_NOISE or hearing.is_prompt_echo(text, prompt)
+                if check:
+                    return check.judge(text, clip, resp, model, stock=stock)
+                return "" if stock else text
             except Exception as e:
                 if "429" in str(e) or "rate_limit" in str(e).lower():
                     self._groq_stt_cooldown_until = time.time() + STT_RATE_LIMIT_PAUSE_S
-                    print(f"[ears] Groq speech-to-text rate limited: using Google STT for {STT_RATE_LIMIT_PAUSE_S:.0f}s")
+                    spell.limited(time.time(), STT_RATE_LIMIT_PAUSE_S)
                 else:
                     log.warning("Groq Whisper STT failed (%s); falling back to Google STT", e)
         import speech_recognition as sr
@@ -686,10 +755,13 @@ class LunaInVRChat:
             if rec is None:
                 rec = sr.Recognizer()
                 self._fallback_recognizer = rec
+        if check and check.skip_backup(clip):
+            return ""   # by its sound not Kai, and the backup recogniser could not tell us otherwise
         try:
-            return rec.recognize_google(audio_data)
+            text = rec.recognize_google(audio_data)
         except sr.UnknownValueError:
-            return ""
+            text = ""
+        return check.judge(text, clip, None, "google") if check else text
 
     def _start_stt_listener(self, device_query: str, speaker_label: str, tag: str):
         """Runs the background Speech-to-Text listener on your microphone (the only device she listens to;
@@ -726,10 +798,11 @@ class LunaInVRChat:
                         # No barge-in, but nothing is thrown away either: lines said while Luna is
                         # talking are queued and answered after her current reply.
                         # If VRChat Talk-Only mode is active, ignore mic speech unless you held V or unmuted in VRChat!
-                        if tag == "mic" and self.vrc_talk_only:
-                            if not self.vrc_is_unmuted and (time.time() - self.last_vrc_talk_ts > 2.5):
-                                continue
-                        text = self._transcribe_audio(rec, audio)
+                        evidence = self._mic_evidence(audio, t_heard, rec.pause_threshold)
+                        if tag == "mic" and self.vrc_talk_only and not self._talking_in_vrchat(
+                                audio, t_heard, rec.pause_threshold, evidence):
+                            continue
+                        text = self._transcribe_audio(rec, audio, evidence=evidence)
                         timing = {
                             "src": "mic" if tag == "mic" else "",
                             # listen() returns after pause_threshold of silence, so speech really ended earlier
@@ -865,7 +938,7 @@ class LunaInVRChat:
                     voice_fut = (voice_pool.submit(self.voice_embedder.embed, pcm, rate)
                                  if self.voice_embedder.available() and self.world.other_players() else None)
                     audio_data = sr.AudioData(pcm, sample_rate=rate, sample_width=2)
-                    text = self._transcribe_audio(None, audio_data)
+                    text = self._transcribe_audio(None, audio_data, source="world")
                     timing = {"src": "world", "spoke_end": t_spoke_end, "heard": t_heard, "stt": time.time()}
                     if not text:
                         continue
@@ -1112,9 +1185,9 @@ class LunaInVRChat:
             if player is not None:
                 player.stop_now()
             self.osc.vr_tracker.set_speaking(False)
-            # Settle back to her resting smug look / neutral posture
+            # Settle back to her normal face, relaxed hands and neutral posture
             self.osc.vr_tracker.set_emotion("neutral")
-            self.osc.apply_emotion_face("smug")
+            self.osc.settle_look()
             if mic is not None:
                 await mic.close()
             self.speaking = False
@@ -1146,18 +1219,21 @@ class LunaInVRChat:
     # ── Her avatar's parameter list (avatar_profile.py) ────────────────────
 
     def load_avatar_profile(self, avatar_id: str, retry: bool = True) -> bool:
-        """Reads VRChat's OSC config for this avatar so osc.py only sends parameters it really has."""
+        """Reads VRChat's OSC config for this avatar so osc.py only sends parameters it really has,
+        and our own notes on it (platforms/vrchat/avatars/) for her face, fingers and touch sensors."""
         profile = load_avatar(avatar_id)
+        data = load_avatar_data(avatar_id)
+        self.osc.set_avatar(profile, data)  # no profile = unknown avatar: send everything
+        self.touch.set_sensors(touch_sensors(data))
+        self.avatar_watch.loaded(avatar_id, profile, data)
         if profile is None:
-            self.osc.set_avatar(None)  # unknown avatar: send everything, as before profiles existed
             # VRChat writes a brand-new avatar's config a moment after switching: look again once
             if retry and self.loop is not None:
                 self.loop.call_later(4.0, self.load_avatar_profile, avatar_id, False)
             else:
                 print(f"[avatar] no OSC config for {avatar_id}; sending all parameters as before")
             return False
-        self.osc.set_avatar(profile)
-        print(f"[avatar] {profile.summary()}")
+        print(f"[avatar] {profile.summary(luna_params(data)[0])}")
         return True
 
     # ── Body awareness: her avatar's own parameters (AvatarSense) ──────────
@@ -1247,6 +1323,11 @@ class LunaInVRChat:
             try:
                 # Where her head (= camera) points as this frame is taken
                 head_yaw, head_extra = (tracker.head_yaw(), tracker.head_extra()) if self.use_vr else (0.0, (0.0, 0.0))
+                space = getattr(self, "personal_space", None)
+                tape = space.odometer if space is not None else 0.0     # where she stands as the picture is taken
+                taken = time.time()
+                pitch = (getattr(tracker, "gaze_pitch_deg", 0.0) + head_extra[1]) if self.use_vr else 0.0
+                self._locked_box = None
                 frame = await asyncio.to_thread(capture_luna_vrchat_frame, 640, 360, False)
                 found, new_lock = False, False
                 if frame is not None:
@@ -1279,9 +1360,21 @@ class LunaInVRChat:
                     self._last_person_seen_ts = now
                     self._lost_wake_sent = False
                     self._last_seen_offset_x = self._target_bearing()
-                    self._on_target_seen(now)
+                    # What this one box says about how far they are (floor line, cut off by the picture's edge)
+                    self._raw_hr, lb = raw_hr, self._locked_box
+                    self._look = None if lb is None else personal_space.read_box(
+                        *lb, personal_space.eye_height(getattr(self, "avatar", None), getattr(tracker, "eye_height", 1.187)), pitch)
+                    if space is not None:
+                        space.see(now, self._look, abs(self._last_seen_offset_x) <= personal_space.AHEAD_UNITS, tape, taken)
+                    if not radar_face.steer(self, now, True):
+                        self._on_target_seen(now)
                 else:
-                    self._on_target_lost(now)
+                    if space is not None:
+                        space.lost(now)
+                    if not radar_face.steer(self, now, False):
+                        self._on_target_lost(now)
+                for line in (space.news() if space is not None else ()):
+                    print(f"[legs] {line}")
             except Exception:
                 log.debug("perception_loop iteration failed", exc_info=True)
 
@@ -1310,7 +1403,9 @@ class LunaInVRChat:
         ec = getattr(self, "eye_contact", None)
         if ec is not None:
             # Her person's box under a new number is still her person: no 2 s of looking at nothing
-            ec.reacquire(now, w, one_on_one=len(self.world.snapshot()["players"]) == 1, turning=turning)
+            self._adopted = ec.reacquire(now, w, one_on_one=len(self.world.snapshot()["players"]) == 1, turning=turning)
+            if self._adopted:
+                print(f"[eyes] person #{ec.person_id} again: a new box where they stood took their number")
         self._nearest_hr = max(((t.box[3] - t.box[1]) / h for t in pt.tracks if t.seen_now), default=None)
         gg = getattr(self, "group_gaze", None)
         if gg is not None:
@@ -1324,6 +1419,7 @@ class LunaInVRChat:
         if target is not None:
             if pt.lock_changed:
                 print(f"[eyes] locked on person #{target.id} ({sum(t.seen_now for t in pt.tracks)} in view)")
+            self._locked_box = (target.box, w, h)
             return (True, *box_offsets(target.box, w, h), pt.lock_changed)
         if not pt.any_live(now):
             found, ox, oy, hr = await asyncio.to_thread(detect_nametag_2d, frame)
@@ -1362,8 +1458,12 @@ class LunaInVRChat:
         if getattr(self, "is_seated", False) or now < getattr(self, "_stuck_until", 0.0):
             following = False
         stay = getattr(self, "stay_close", None)
+        space = getattr(self, "personal_space", None)
+        look = getattr(self, "_look", None)
         if stay is not None:
-            stay.look(now, hr, getattr(self, "_lock_since", 0.0), getattr(self, "_nearest_hr", None))
+            stay.look(now, hr, getattr(self, "_lock_since", 0.0), getattr(self, "_nearest_hr", None),
+                      raw_hr=getattr(self, "_raw_hr", None), cut_off=look is not None and look.cut,
+                      adopted=getattr(self, "_adopted", False))
             if following and goal is None:
                 # Talking to her is not a reason to walk: only a steady look at someone far away is
                 following = stay.may_walk(now, mode, self._approaching)
@@ -1372,19 +1472,33 @@ class LunaInVRChat:
             was = self._approaching
             cmd = compute_approach(hr, self._hr_rate, bearing, stop_hr, self.motion.lookahead_s,
                                    self._approaching, speaking=self.speaking and goal is None)
+            there = cmd.forward > 0.0 and space is not None and space.resting(now)
+            if there:
+                cmd.forward, cmd.approaching = 0.0, False      # the tape measure says she is there: this walk is over
             self._approaching = cmd.approaching
-            if was and not cmd.approaching:
+            if was and not cmd.approaching and not there:
                 self.motion.on_stop(stop_hr, self._hr_rate, bearing, now)
-            elif cmd.approaching and not was:
+            elif there or (cmd.approaching and not was):
                 self.motion.cancel()
+            if cmd.forward > 0.0 and not getattr(self, "_legs_moving", False):
+                why = ("a walk-up (hug / her will)" if goal is not None else
+                       stay.reason(now, mode) if stay is not None else f"{mode} mode")
+                who = getattr(getattr(self, "person_tracker", None), "locked_id", None)
+                print(personal_space.walk_line(who, why, hr, space.distance(now) if space is not None else None))
+            self._legs_moving = cmd.forward > 0.0
             self.osc.set_drive(cmd.forward, cmd.turn)
         else:
             if self._approaching:
                 self.motion.cancel()
-            self._approaching = False
-            self.osc.stop_drive()
+            self._approaching = self._legs_moving = False
+            back = space.back_off(now, hr) if space is not None else 0.0
+            if back:
+                self.osc.set_drive(back, 0.0)   # her own walk ended on top of them: one small step back
+            else:
+                self.osc.stop_drive()
             # Idle: neck/eyes do the work; only turn the body when the person is well off to the side,
             # and never for a lock under a second old (a flicker of scenery is not someone to face)
+            bearing = radar_face.side_for(self, bearing)    # not away from a head her sensors feel in front of her
             if (not away and abs(bearing) > 0.45 and now - self._last_turn_ts > 1.5 and not self.osc._move_lock.locked()
                     and now - getattr(self, "_lock_since", 0.0) > 1.0
                     and (stay is None or stay.may_turn(now, now - self.last_user_activity))):
@@ -1409,6 +1523,9 @@ class LunaInVRChat:
         if (self._ema_hr or 0.0) >= stop_hr - 0.10:
             return  # already close enough
         deadline = time.time() + timeout
+        space = getattr(self, "personal_space", None)
+        if space is not None and stop_hr > FOLLOW_STOP_HR + 0.1:
+            space.come_close(deadline)      # a hug: she may come nearer than talking distance
         self._approach_goal = (stop_hr, deadline)
         self._approaching = False
         try:
@@ -1446,8 +1563,9 @@ class LunaInVRChat:
         ):
             # Wait 2.5s first so 1-2 dropped YOLO frames never cause erratic spinning
             self._last_search_ts = now
-            direction = 1.0 if self._last_seen_offset_x >= 0.0 else -1.0
-            self._bg(self.osc.turn(speed=0.42 * direction, duration=0.40))
+            direction = radar_face.side_for(self, 1.0 if self._last_seen_offset_x >= 0.0 else -1.0, searching=True)
+            if direction:
+                self._bg(self.osc.turn(speed=0.42 if direction > 0 else -0.42, duration=min(0.40, 0.2 + 0.2 * abs(direction))))
         elif lost_for > 4.0:
             # Gently relax neck & eyes back toward straight ahead
             if self.use_vr:
@@ -1510,23 +1628,23 @@ class LunaInVRChat:
             context=self._crowd_context(user),
         )
 
-    # ── Liveliness: blinking + attentive listening nods ────────────────────
+    # ── Liveliness: face moments, finger life + attentive listening nods ───
 
     async def life_loop(self):
         """
-        10 Hz: natural blinking, and listening nods whenever someone else is talking
-        (Kai: V key / his VRChat voice parameter; friends: speaker audio) while Luna is quiet.
+        10 Hz: ends her face moments and hand shapes on time (face.py, hands.py; her avatar blinks
+        by itself), and listening nods whenever someone else is talking (Kai: V key / his VRChat
+        voice parameter; friends: speaker audio) while Luna is quiet.
         """
-        next_blink_ts = time.time() + random.uniform(3.8, 6.8)
         while True:
             await asyncio.sleep(0.1)
             now = time.time()
-            if now >= next_blink_ts and not self.speaking:
-                next_blink_ts = now + random.uniform(3.8, 6.8)
-                try:
-                    await self.osc.trigger_colibri_blink()
-                except Exception:
-                    log.debug("blink failed", exc_info=True)
+            try:
+                self.osc.tick_look(calm=not self.speaking)
+                if self.avatar_watch.due(now):      # VRChat renewed a stale OSC list: read it again
+                    self.load_avatar_profile(self.avatar_watch.avatar_id, retry=False)
+            except Exception:
+                log.debug("look tick failed", exc_info=True)
             others_talking_ts = max(self.last_vrc_talk_ts, self._world_voice_log.last())
             listening = (
                 not self.speaking
@@ -1642,7 +1760,6 @@ class LunaInVRChat:
         when nobody is around is her will's job (autonomy_loop, skills.py); with VRCHAT_WILL=false
         she simply stays where she is.
         """
-        self.osc.apply_cutesy_smug_face(blush=0.4, happy=True, sleepy_smug=True)
         while True:
             await asyncio.sleep(random.uniform(6.0, 10.5))
             # Never wander off while she's thinking of a reply, talking, or about to answer someone
@@ -1701,7 +1818,8 @@ class LunaInVRChat:
             names = [n for n in names if not SKILLS[n].moves]  # she's in a seat: nothing that walks
         if stay_engaged_enabled():  # don't wander off / look around while someone's hanging out with her
             names = engaged_skills(names, seen_ago_s=now - getattr(self, "_last_person_seen_ts", 0.0),
-                                   talked_ago_s=now - getattr(self, "last_user_activity", 0.0))
+                                   talked_ago_s=now - getattr(self, "last_user_activity", 0.0),
+                                   near_m=radar_face.nearest_m(self))
         return names
 
     def _will_context(self, mode: str, now: float) -> str:
@@ -2244,7 +2362,8 @@ class LunaInVRChat:
             touch = touch_enabled()
             if touch:
                 self.touch.attach(self.avatar)
-            print(f"[avatar] listening on 127.0.0.1:{self.avatar.port} (touch {'ON' if touch else 'OFF'}"
+            touch_lbl = "OFF" if not touch else ("ON" if self.touch.sensors else "ON, no touch sensors on this avatar")
+            print(f"[avatar] listening on 127.0.0.1:{self.avatar.port} (touch {touch_lbl}"
                   f", body sense {'ON' if self.body_sense_enabled else 'OFF'}"
                   f"{', debug' if self.avatar.debug else ''})")
             if self.body_sense_enabled:

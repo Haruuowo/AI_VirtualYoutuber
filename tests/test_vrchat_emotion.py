@@ -11,17 +11,20 @@ import numpy as np
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from luna.brain import VALID_EMOTIONS  # noqa: E402
 from luna.voice import EMOTION_STYLES  # noqa: E402
-from platforms.vrchat.osc import EMOTION_FACE, EMOTION_GESTURE, VRChatOSC  # noqa: E402
+from platforms.vrchat.avatar_profile import LUNA_AVATAR_ID, load_avatar_data  # noqa: E402
+from platforms.vrchat.face import FaceMap  # noqa: E402
+from platforms.vrchat.osc import EMOTION_GESTURE, VRChatOSC  # noqa: E402
 from platforms.vrchat.vr_tracker import EMOTION_POSE, VirtualVRPoseController  # noqa: E402
 import platforms.vrchat.vrchat_luna as vl  # noqa: E402
 
-# 1. Coverage: every emotion the LLM may emit is handled everywhere
+# 1. Coverage: every emotion the LLM may emit is handled everywhere (her face: her avatar's own file)
+EMOTION_FACE = FaceMap.from_data(load_avatar_data(LUNA_AVATAR_ID)).emotions
 for name, table in [("voice", EMOTION_STYLES), ("face", EMOTION_FACE), ("pose", EMOTION_POSE)]:
     missing = VALID_EMOTIONS - set(table)
     assert not missing, f"{name} table missing {missing}"
 from luna.brain import VALID_ACTIONS  # noqa: E402
 _MOVING = {"walk_forward", "walk_back", "wander_step", "curious_approach", "step_back", "turn_left",
-           "turn_right", "spin", "look_around", "hug", "backflip", "dance", "sit_floor", "crouch"}
+           "turn_right", "spin", "look_around", "hug", "dance", "sit_floor", "crouch"}
 assert all(g in VALID_ACTIONS and g not in _MOVING
            for opts in EMOTION_GESTURE.values() for g in opts), "emotion gestures: valid and safe mid-sentence"
 print("coverage OK")
@@ -73,6 +76,7 @@ class FakeOSC:
     def set_eyes(self, **k): pass
     def send_chatbox(self, text): pass
     def apply_emotion_face(self, e): events.append(f"face:{e}")
+    def settle_look(self): events.append("face:settle")
     async def perform(self, action): events.append(f"perform:{action}")
     async def say(self, text): pass
 
@@ -124,7 +128,8 @@ i_soft = events.index("face:soft")
 assert events[i_soft + 2] == "play:Fine, I forgive you."
 assert "perform:sassy_react" in events, "annoyed should pick the sassy_react gesture"
 assert "speaking:voiced=True" in events, "her body is told that her voice is on its way"
-assert events[-2:] == ["pose:neutral", "face:smug"], "settles back to resting look"
+assert events[-2:] == ["pose:neutral", "face:settle"], "settles back to her normal face and posture"
+assert "face:smug" not in events, "no resting mask: her face is only ever a moment"
 print("speaker wiring OK")
 
 # 4. Voice emotion range (no RVC model needed: pitch math + loudness only)

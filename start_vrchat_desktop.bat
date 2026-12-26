@@ -3,8 +3,8 @@ REM ============================================================================
 REM LUNA VRCHAT LAUNCHER - DESKTOP "LIGHT" MODE (no SteamVR)
 REM ============================================================================
 REM Same as start_vrchat.bat, but Luna's VRChat (Profile 1) opens in Desktop
-REM mode. Lighter on the GPU, but she uses the avatar's built-in emotes instead
-REM of live arms and head: no reaching hugs or hand gestures while talking.
+REM mode. Lighter on the GPU, but without live arms and head: no reaching hugs
+REM or hand gestures while talking, only her face and fingers.
 REM Use start_vrchat.bat for the full 6-DOF body.
 REM ============================================================================
 cd /d "%~dp0"

@@ -1,9 +1,12 @@
 """
 Luna feels touch: friends pat, boop or slap her avatar and she reacts.
 
-Her avatar (Colibri Blind) has contact parameters Headpat / Boop / Slap. AvatarSense reports their
-changes; on each new touch she instantly blushes / looks surprised / goes sassy (no LLM), then says
-one short line through the normal speech queue (short TTL, so a late line is dropped, never barged in).
+An avatar can have contact receivers that mean "someone touched her here". Which avatar parameter
+is which kind of touch (headpat / boop / slap) comes from her avatar file,
+platforms/vrchat/avatars/<avatar id>.json, section "touch": {"sensors": {"<parameter>": "headpat"}}.
+AvatarSense reports their changes; on each new touch she instantly blushes / looks surprised / goes
+sassy (no LLM), then says one short line through the normal speech queue (short TTL, so a late line
+is dropped, never barged in). An avatar with no sensors listed (hers has none yet) never reacts.
 
 VRCHAT_TOUCH=false  turns all of this off.
 """
@@ -15,33 +18,33 @@ from dataclasses import dataclass
 
 from platforms.vrchat.avatar_sense import contact_active
 from platforms.vrchat.crowd import sole
-from platforms.vrchat.osc import EMOTION_FACE
 from platforms.vrchat.flags import env_flag
 
 
 @dataclass(frozen=True)
 class TouchKind:
     name: str
-    face: dict
+    emotion: str  # the face she makes at once (one of her emotions; face.py picks the look)
     pose: str
     line: str     # first touch
     again: str    # long pat / repeated touches
     note: str     # friend memory
 
 
+# kind of touch -> how she reacts. Which avatar parameter is which kind: her avatar file.
 TOUCHES = {
-    "Headpat": TouchKind(
-        "headpat", dict(EMOTION_FACE["soft"], blush=1.0), "blush",
+    "headpat": TouchKind(
+        "headpat", "soft", "blush",
         "{who} is patting your head right now. React in one short line (flustered, smug or secretly pleased).",
         "{who} has been patting your head for a while and hasn't stopped. React in one short line.",
         "gave Luna headpats"),
-    "Boop": TouchKind(
-        "boop", dict(EMOTION_FACE["surprised"], blush=0.55), "sassy_react",
+    "boop": TouchKind(
+        "boop", "surprised", "sassy_react",
         "{who} just booped your nose. React in one short line.",
         "{who} keeps booping your nose over and over. React in one short line.",
         "booped Luna"),
-    "Slap": TouchKind(
-        "slap", EMOTION_FACE["annoyed"], "sassy_react",
+    "slap": TouchKind(
+        "slap", "annoyed", "sassy_react",
         "{who} just playfully slapped you. React in one short sassy line (you're not actually hurt).",
         "{who} keeps slapping you. React in one short sassy line.",
         "playfully slapped Luna"),
@@ -72,13 +75,33 @@ class TouchReactor:
         self._last_again: dict[str, float] = {}
         self._last_any = 0.0
         self._noted: dict[tuple[str, str], str] = {}
-        self._face_timer = None
+        self.sensors: dict[str, str] = {}     # avatar parameter -> kind of touch, for the avatar she wears
+        self._sense = None
+        self._hooked: set[str] = set()
 
     def attach(self, sense):
-        for param in TOUCHES:
-            sense.on_change(param, self._on_param)
+        """Listen to her avatar's parameters (AvatarSense) for the touch sensors it has."""
+        self._sense = sense
+        self._hook()
+
+    def set_sensors(self, sensors: dict[str, str] | None):
+        """Her avatar changed: which of its parameters mean a touch (avatar_profile.touch_sensors)."""
+        self.sensors = {p: k for p, k in (sensors or {}).items() if k in TOUCHES}
+        self._active.clear()
+        self._active_since.clear()
+        self._hook()
+
+    def _hook(self):
+        if self._sense is None:
+            return
+        for param in self.sensors:
+            if param not in self._hooked:     # AvatarSense keeps hooks for good: one per name is enough
+                self._hooked.add(param)
+                self._sense.on_change(param, self._on_param)
 
     def _on_param(self, name: str, value, _old):
+        if name not in self.sensors:
+            return  # a sensor of an avatar she no longer wears
         was = self._active.get(name, False)
         now_active = contact_active(value, was)
         if now_active == was:
@@ -105,9 +128,9 @@ class TouchReactor:
     def on_start(self, param: str, now: float | None = None):
         now = time.time() if now is None else now
         luna = self.luna
-        if param not in TOUCHES or luna.world.wrong_account():
+        if param not in self.sensors or luna.world.wrong_account():
             return
-        kind = TOUCHES[param]
+        kind = TOUCHES[self.sensors[param]]
         self.last_touch_ts = now
         self._active_since[param] = now
         starts = [t for t in self._starts.get(param, []) if now - t < self.repeat_window_s] + [now]
@@ -120,21 +143,20 @@ class TouchReactor:
                 self._starts[param] = []
         else:
             self._say(kind, kind.line, spoken, again=False, now=now)
-        if param == "Headpat":
+        if kind.name == "headpat":
             self._later(self.hold_escalate_s, self._check_hold, param, now)
         self._remember(account, kind)
 
     def _check_hold(self, param: str, started: float):
-        if self._active_since.get(param) == started and not self.luna.world.wrong_account():
-            kind = TOUCHES[param]
+        if (self._active_since.get(param) == started and param in self.sensors
+                and not self.luna.world.wrong_account()):
+            kind = TOUCHES[self.sensors[param]]
             self._say(kind, kind.again, self.who()[0], again=True, now=time.time())
 
     def _react_body(self, kind: TouchKind):
         osc = self.luna.osc
-        osc.apply_cutesy_smug_face(**kind.face)
-        if self._face_timer is not None:
-            self._face_timer.cancel()
-        self._face_timer = self._later(self.face_hold_s, osc.restore_face)
+        # A moment: face.py takes the face off again by itself after face_hold_s
+        osc.apply_emotion_face(kind.emotion, hold_s=self.face_hold_s, force=True)
         if getattr(self.luna, "use_vr", False) and not osc._move_lock.locked():
             osc.vr_tracker.trigger_pose(kind.pose, 2.5)
 

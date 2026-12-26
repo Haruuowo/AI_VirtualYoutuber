@@ -1,12 +1,12 @@
 """
 Luna's sense of her own avatar: listens to what HER VRChat reports on its OSC out-port.
 
-Her VRChat runs with --osc=9002:127.0.0.1:9003, so every avatar parameter change (contacts like
-Headpat / Boop / Slap, Seated, Grounded, VelocityMagnitude, ...) arrives on 127.0.0.1:9003.
+Her VRChat runs with --osc=9002:127.0.0.1:9003, so every avatar parameter change (touch contacts,
+head sensors, Seated, Grounded, VelocityMagnitude, ...) arrives on 127.0.0.1:9003.
 Kai's main VRChat (9000 -> 9001) is never touched.
 
     sense = AvatarSense(self_set_ts=osc.recent_self_sets)
-    sense.on_change("Headpat", cb)   # cb(name, value, old) runs on the asyncio loop
+    sense.on_change("Seated", cb)    # cb(name, value, old) runs on the asyncio loop
     sense.on_avatar_change(cb)       # cb(avatar_id) when she switches avatar (reloads avatar_profile)
     sense.start(loop)                # False (and one warning) if the port is busy
 
@@ -29,8 +29,7 @@ AVATAR_CHANGE = "/avatar/change"  # VRChat sends the new avatar id here when she
 SELF_SET_WINDOW_S = 3.0
 # Parameters that change constantly; never printed in debug mode
 _NOISY = ("Velocity", "Angular", "Viseme", "Voice", "GestureLeftWeight", "GestureRightWeight", "Upright",
-          "AudioLink", "RandomOffset", "BlinkChance", "Blink", "SFXrand", "EmoteRand",
-          "Radar")  # head_radar.py: six proximity sensors that change whenever anyone moves
+          "AudioLink", "Radar")  # head_radar.py: six proximity sensors that change whenever anyone moves
 
 
 def contact_active(value: Any, was: bool) -> bool:
@@ -119,7 +118,7 @@ class AvatarSense:
         if self.debug and not name.startswith(_NOISY):
             print(f"[avatar] {name}: {old} -> {value}")
         if now - self.self_set_ts.get(name, 0.0) < SELF_SET_WINDOW_S:
-            self.ignored_self += 1  # Luna changed it herself (e.g. her own [action:headpat])
+            self.ignored_self += 1  # Luna changed it herself: her own face or hand shape echoing back
             return
         hooks = self._hooks.get(name)
         if hooks and self._loop is not None:
