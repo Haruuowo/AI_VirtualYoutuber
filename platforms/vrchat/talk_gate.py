@@ -20,15 +20,32 @@ The rule now, for each clip (decide()):
      never reported: the meter is.)
   3. his VRChat is not reporting a meter (OSC off, not in VRChat, no reading for a minute)
                                                -> yes: the old rule, rather than going deaf
-  4. his avatar's voice meter HELD his talking level for 0.15 s within the clip (at least two
-     readings in a row; one blip from a click is not speech; readings up to 0.3 s after the clip
-     count, because the meter trails the microphone)
+  4. his avatar's voice meter HELD his talking level within the clip: at least two readings in a
+     row at it (one blip from a click is not speech; readings up to 0.3 s after the clip count,
+     because the meter trails the microphone)
                                                -> yes
-  5. otherwise -> no: the microphone heard something, his avatar did not talk.
-     Unless the meter has never shown his voice this session, or it missed two clips in a row that
-     by their sound were clearly him (0.3 s of sound, as loud as the clips the meter did confirm):
-     then the meter is not believed and the old rule applies for the rest of the session (said
-     once in the console).
+  5. the meter has never shown his voice this session -> yes (it proves nothing yet)
+  6. the meter moved (a reading of 0.06 or more) without reaching his level
+                                               -> speech-to-text is asked for a second opinion
+     ("probe"): the clip is sent, and what comes back and passes speech_check.py is hers to answer.
+  7. otherwise -> no: the microphone heard something, his avatar did not talk.
+
+The safety valve. A meter that misses him must not make her deaf, and music must not be able to
+switch the rule off. So the only thing that counts against the meter is a clip from step 6 in which
+speech-to-text understood a line of two words or more (probed()). Two of those within a minute,
+with no clip the meter did show in between, and she listens by sound alone for two minutes
+(VRCHAT_TALK_METER_REST_S), says so once, and then goes by the meter again.
+
+Set from her notes of 26 Dec (two sessions, music in the room, 289 clips):
+  - no clip of noise ever held his talking level, and all but six stayed under 0.06 (highest
+    0.03); the six between 0.07 and 0.13 were three short lines of his ("What?"), a "Music." and
+    two with nothing in them: those are step 6;
+  - his own lines held his talking level for as little as 0.03 s (18 of 48 under the 0.15 s this
+    rule first asked for, among them "Aw, you look so cute." at 0.10 s), so two readings in a row
+    is the test now, not a length of time;
+  - the first valve went by sound: "two clips in a row with 0.3 s of sound within 15 dB of his
+    voice". In that room the music is about 5 dB under his voice, so it tripped 4 and 10 seconds
+    after the rule came on and left it off for the rest of both sessions (214 of 289 clips).
 
 "His talking level" is ear_gate.VoiceLevel's bar (a quarter of his recent loudest, 0.08 to 0.25),
 the same one her VRChat ears use to tell his voice from room noise.
@@ -40,6 +57,7 @@ Pure logic: times and readings are passed in.
 """
 from __future__ import annotations
 
+import os
 import statistics
 import threading
 from collections import deque
@@ -49,14 +67,22 @@ from typing import Any, Callable
 from platforms.vrchat.flags import env_flag
 
 RECENT_S = 2.5     # the old rule: a talk signal this fresh still counts
-SHOWN_S = 0.15     # his meter at talking level for this long in one go = he spoke
+SHOWN_S = 0.03     # his meter at talking level this long in one go (two readings in a row) = he spoke
 HOLD_S = 0.25      # a reading is believed for at most this long without a newer one
 LAG_S = 0.3        # the meter trails the microphone: readings this long after the clip still count
 LIVE_S = 60.0      # no reading at all for this long = his VRChat is not reporting
 BLIP = 0.02        # the old rule: any reading above this counted as a talk signal
-CLEAR_S = 0.3      # a clip with this much sound, at his usual loudness, is clearly him by its sound
-CLEAR_DB = 15.0    # ... "his usual loudness" = within this of the clips the meter confirmed
-MISSES = 2         # the meter missed this many clearly-him clips in a row: stop believing it
+STIR = 0.06        # the meter moved this much in a clip it did not vouch for: ask speech-to-text
+MISSES = 2         # lines speech-to-text understood in such clips, before the meter is doubted ...
+MISS_S = 60.0      # ... this close together
+REST_S = 120.0     # how long she then listens by sound alone (VRCHAT_TALK_METER_REST_S)
+
+
+def rest_seconds() -> float:
+    try:
+        return max(0.0, float(os.getenv("VRCHAT_TALK_METER_REST_S", "") or REST_S))
+    except ValueError:
+        return REST_S
 
 
 def enabled() -> bool:
@@ -117,13 +143,6 @@ class Heard:
     why: str = ""                   # for a "no": the reason, in words
     shown_s: float | None = None    # how long the meter held his talking level during the clip
     peak: float | None = None       # the meter's highest reading during the clip
-    clear: bool = False             # a "no" for a clip that by its sound was clearly him
-
-
-def clearly_him(clip: Any, usual_db: float | None) -> bool:
-    """By its sound alone (speech_check.Clip): plenty of it, and as loud as he usually is."""
-    return (clip is not None and usual_db is not None and clip.sound_s >= CLEAR_S
-            and clip.level_db > usual_db - CLEAR_DB)
 
 
 class TalkGate:
@@ -138,8 +157,8 @@ class TalkGate:
         self.switch_ts = 0.0        # his microphone was switched on or off
         self.reports_mute = False   # his VRChat has told us its microphone state at least once
         self.proven = False         # the meter has shown his voice during a clip this session
-        self.distrusted = False     # ... and then missed clips that were clearly him
-        self._misses = 0
+        self.rest_until = 0.0       # ... and then missed lines of his: by sound alone until then
+        self._misses: list[float] = []
         self._levels: deque[float] = deque(maxlen=15)   # how loud the clips were that the meter confirmed
 
     def learn(self, level_db: float):
@@ -187,23 +206,28 @@ class TalkGate:
                 self.proven = True
                 self.out("[mic] your VRChat microphone is open: she now takes a sound for you talking only "
                          "when your avatar's voice meter shows it (VRCHAT_TALK_METER=false = every sound)")
-            self._misses = 0
-            if clip is not None and clip.sound_s >= SHOWN_S:
+            self._misses.clear()
+            if clip is not None and clip.sound_s >= 0.15:
                 self.learn(clip.level_db)
             return Heard(True, "meter", "", shown, peak)
         if not self.proven:
             return Heard(True, "unproven", "", shown, peak)
-        if self.distrusted:
+        if now < self.rest_until:
             return Heard(True, "distrusted", "", shown, peak)
-        why = ("your avatar's voice meter showed no speech" if shown <= 0 else
-               f"your avatar's voice meter showed only {shown:.2f} s of speech")
-        clear = clearly_him(clip, self.usual_db())
-        if clear:
-            self._misses += 1
-            if self._misses >= MISSES:
-                self.distrusted = True
-                self.out(f"[mic] your avatar's voice meter missed {self._misses} clips in a row that sounded "
-                         "like you: she listens by sound alone for the rest of this session")
-                return Heard(True, "distrusted", "", shown, peak)
-            self.out(f"[mic] (not you talking in VRChat: {why}, though it sounded like you)")
-        return Heard(False, "not shown", why, shown, peak, clear)
+        why = "your avatar's voice meter showed no speech"
+        if peak is not None and peak >= STIR:
+            return Heard(True, "probe", why, shown, peak)   # speech-to-text settles it: probed()
+        return Heard(False, "not shown", why, shown, peak)
+
+    def probed(self, text: str, now: float):
+        """What speech-to-text and the speech check made of a "probe" clip ("" = nothing in it)."""
+        if len((text or "").split()) < 2:
+            return
+        self._misses = [ts for ts in self._misses if now - ts <= MISS_S] + [now]
+        if len(self._misses) < MISSES:
+            return
+        rest = rest_seconds()
+        self.rest_until, self._misses = now + rest, []
+        took = f"{rest / 60:.0f} min" if rest >= 90 else f"{rest:.0f} s"
+        self.out(f"[mic] your avatar's voice meter missed {MISSES} lines that speech-to-text understood: she "
+                 f"listens by sound alone for {took}, then goes by the meter again")

@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 for _key in ("VRCHAT_SPEECH_CHECK", "VRCHAT_EARS_DEBUG", "LUNA_STT_CONTEXT", "LUNA_STT_MODEL"):
     os.environ.pop(_key, None)
 os.environ["VRCHAT_EARS_LOG"] = "false"          # nothing is written to data/logs by this suite
+os.environ["VRCHAT_STT_PER_MIN"] = "0"           # an evening of clips in one second: no request budget here
 os.environ["GROQ_API_KEY"] = os.environ.get("GROQ_API_KEY") or "test-key"   # the client below is a stand-in
 
 import speech_recognition as sr  # noqa: E402

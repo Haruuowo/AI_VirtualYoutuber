@@ -79,9 +79,10 @@ def meter_talking(seconds: float, peak: float = 0.5, lag: float = 0.1, every: fl
     return out + [(t, VOICE, 0.06), (t + every, VOICE, 0.01)]
 
 
-def meter_room(seconds: float, top: float = 0.07) -> list:
-    """The same meter when his open microphone only hears the room: small readings, never his level."""
-    return [(0.05 + 0.1 * i, VOICE, float(rng.uniform(0.025, top))) for i in range(int(seconds / 0.1) + 1)]
+def meter_room(seconds: float, top: float = 0.035) -> list:
+    """The same meter when his open microphone only hears the room: small readings, never his level
+    (0.03 at most with music playing, in her notes of 26 Dec)."""
+    return [(0.05 + 0.1 * i, VOICE, float(rng.uniform(0.021, top))) for i in range(int(seconds / 0.1) + 1)]
 
 
 class Tape(BaseException):
@@ -211,11 +212,12 @@ print("open microphone, Kai speaks: heard OK")
 # 2. The bug: he types and says nothing. His avatar's meter only shows the room, yet the old rule
 #    ("his VRChat microphone is open") let every sound through as him talking.
 assert play(luna, typing(), meter_room(1.0)) == 0, "typing with a flat voice meter was taken for Kai talking"
-assert play(luna, np.concatenate([voice(0.4, -46.0), quiet(0.1), voice(0.5, -46.0)]), meter_room(1.2, top=0.1)) == 0, \
+assert play(luna, np.concatenate([voice(0.4, -46.0), quiet(0.1), voice(0.5, -46.0)]), meter_room(1.2, top=0.045)) == 0, \
     "a voice next door"
+assert play(luna, np.concatenate([tick(-20.0), quiet(0.35), tick(-20.0)]), meter_room(0.6)) == 0, "two clicks"
 assert play(luna, np.concatenate([tick(-20.0), quiet(0.35), tick(-20.0)]),
-            [(0.05, VOICE, 0.5), (0.15, VOICE, 0.04), (0.4, VOICE, 0.45), (0.5, VOICE, 0.03)]) == 0, \
-    "two clicks: two blips on the meter are not speech"
+            [(0.05, VOICE, 0.5), (0.15, VOICE, 0.04), (0.4, VOICE, 0.45), (0.5, VOICE, 0.03)]) == 1, \
+    "two blips on the meter are not proof of speech, but worth asking speech-to-text about (a 'probe')"
 print("open microphone, room noise: not taken for Kai OK")
 
 # 3. She is not deaf: short real replies with the meter traces they really leave
@@ -359,28 +361,32 @@ assert gate.decide(100.0, 101.0, 101.45, LEVEL).how == "old rule" and gate.decid
 os.environ.pop("VRCHAT_TALK_METER")
 print("room readings no longer open her ears; off switch OK")
 
-# 8. Safety valve: if the meter misses clips that by their sound are clearly him, she stops trusting it
-clear = speech_check.Clip(seconds=2.0, sound_s=1.2, level_db=-22.0, room_db=-60.0)
-faint = speech_check.Clip(seconds=2.0, sound_s=1.2, level_db=-45.0, room_db=-60.0)
-gate = gate_with([(99.0 + 0.1 * i, 0.05) for i in range(200)], unmuted=True)
-assert not gate.decide(100.0, 101.0, 101.45, LEVEL, faint).ok
-assert not gate.decide(102.0, 103.0, 103.45, LEVEL, faint).ok, "quiet clips are what the rule is for"
-assert not gate.distrusted and not gate.said
-first = gate.decide(104.0, 105.0, 105.45, LEVEL, clear)
-assert not first.ok and first.clear, "one clear miss: still believed"
-assert len(gate.said) == 1 and "not you talking in VRChat" in gate.said[0], "and shown in the console"
-second = gate.decide(106.0, 107.0, 107.45, LEVEL, clear)
-assert second.ok and second.how == "distrusted" and gate.distrusted, second
+# 8. Safety valve: how loud a clip is says nothing (music is as loud as he is). Only lines that
+#    speech-to-text understood in clips the meter half showed count against the meter, and then
+#    only for a while (tests/test_vrchat_noisy_room.py has the rest, on real sessions)
+loud = speech_check.Clip(seconds=2.0, sound_s=1.2, level_db=-22.0, room_db=-60.0)
+gate = gate_with([(99.0 + 0.1 * i, 0.03) for i in range(200)], unmuted=True)
+for start in (100.0, 102.0, 104.0, 106.0):
+    assert not gate.decide(start, start + 1.0, start + 1.45, LEVEL, loud).ok, "loud, and the meter flat: not him"
+assert not gate.said and gate.rest_until == 0.0, "however many in a row"
+gate = gate_with([(99.0 + 0.1 * i, 0.09 if i % 7 == 0 else 0.03) for i in range(200)], unmuted=True)
+first = gate.decide(100.0, 101.0, 101.45, LEVEL, loud)
+assert first.ok and first.how == "probe", "the meter moved, short of his level: speech-to-text is asked"
+gate.probed("can you hear me", 101.9)
+second = gate.decide(102.0, 103.0, 103.45, LEVEL, loud)
+gate.probed("luna can you hear me", 103.9)
+assert second.how == "probe" and gate.rest_until > 103.9
 assert sum("voice meter" in line and "sound alone" in line for line in gate.said) == 1, gate.said
-assert gate.decide(108.0, 109.0, 109.45, LEVEL, faint).ok, "from then on the old rule for the session"
-gate = gate_with([(99.0 + 0.1 * i, 0.05) for i in range(72)] + trace(106.2, 0.6)
-                 + [(107.0 + 0.1 * i, 0.05) for i in range(30)], unmuted=True)
-assert not gate.decide(104.0, 105.0, 105.45, LEVEL, clear).ok
-assert gate.decide(106.0, 107.0, 107.45, LEVEL, clear).how == "meter", "the meter caught the next one"
-assert not gate.decide(108.0, 108.6, 109.0, LEVEL, clear).ok and not gate.distrusted, "misses must be in a row"
-gate = gate_with([(99.0 + 0.1 * i, 0.05) for i in range(100)], unmuted=True)
-gate._levels.clear()                                 # no clip was ever measured: nothing to compare with
-assert not gate.decide(104.0, 105.0, 105.45, LEVEL, clear).clear
+assert gate.decide(104.0, 105.0, 105.45, LEVEL).how == "distrusted"
+assert gate.decide(104.0, 105.0, gate.rest_until + 1.0, LEVEL).how != "distrusted", "and the meter counts again later"
+
+# ... and through her listener: what speech-to-text made of such a clip reaches the gate
+luna = new_luna()
+luna._transcribe_audio = lambda rec, audio, *a, **kw: luna.taken.append(audio) or "can you hear me now"
+assert play(luna, words(6), meter_talking(2.9), before=[(0.5, MUTE, False)]) == 1
+half = [(0.1 * i, VOICE, 0.09 if i % 3 == 0 else 0.02) for i in range(1, 12)]
+assert play(luna, words(2), half) == 1 and luna._gate().rest_until == 0.0, "one line the meter missed"
+assert play(luna, words(2), half) == 1 and luna._gate().rest_until > 0.0, "two: by sound alone for a while"
 print("safety valve OK")
 
 # 9. A clip the rule turned away is in the notes for the next live session, with the meter's figures

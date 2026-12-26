@@ -50,7 +50,7 @@ from platforms.vrchat.osc import CHATBOX_LIMIT, VRChatOSC, detect_movement_reque
 from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_engaged_enabled  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
 from platforms.vrchat import body_fit, radar_log  # noqa: E402
-from platforms.vrchat import speech_check, talk_gate  # noqa: E402
+from platforms.vrchat import speech_check, stt_budget, talk_gate  # noqa: E402
 from platforms.vrchat import one_reply, reply_guard  # noqa: E402
 from platforms.vrchat import reflect  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
@@ -731,14 +731,24 @@ class LunaInVRChat:
         "world" (her VRChat ears): as it always was."""
         check = self._mic_checker() if source == "mic" and speech_check.enabled() else None
         clip = check.start(audio_data, evidence) if check else None
+        if check:
+            check.who(HOST_NAME, getattr(getattr(self, "world", None), "other_players", list)())
         if check and check.skip(clip):
             return ""   # a tick or the fan: not worth a speech-to-text call
         groq_key = os.getenv("GROQ_API_KEY", "").strip()
         spell = getattr(self, "_backup_spell", None)   # says when the backup recogniser takes over, and ends
         if spell is None:
             spell = self._backup_spell = hearing.BackupSpell()
+        limits = getattr(self, "_stt_limits", None)   # which model is out, and until when (hearing.Limits)
+        if limits is None:
+            limits = self._stt_limits = hearing.Limits()
+        budget = getattr(self, "_stt_budget", None)   # stays under Groq's requests a minute (stt_budget.py)
+        if budget is None:
+            budget = self._stt_budget = stt_budget.Budget()
+        models = limits.models(time.time())
         # Rate limited (429): Google STT for a bit instead of 3 s retries that delay every reply
-        if groq_key and time.time() >= getattr(self, "_groq_stt_cooldown_until", 0.0):
+        if (groq_key and models and time.time() >= getattr(self, "_groq_stt_cooldown_until", 0.0)
+                and budget.take(stt_budget.grade(source, clip, evidence))):
             try:
                 client = getattr(self, "_groq_stt", None)
                 if client is None:
@@ -750,15 +760,17 @@ class LunaInVRChat:
                 prompt = self._stt_prompt(hint=check.wants_hint(clip) if check else True)
                 resp = None
                 create = client.audio.transcriptions.create
-                for i, model in enumerate(hearing.stt_models()):
+                for i, model in enumerate(models):
                     try:
                         kw = dict(file=("speech.wav", wav_bytes), model=model, language="en",
                                   **({"prompt": prompt} if prompt else {}))
                         resp = check.ask(create, **kw) if check else create(**kw)
                         break
                     except Exception as e:
-                        last = i == len(hearing.stt_models()) - 1
-                        if last or not ("429" in str(e) or "rate_limit" in str(e).lower()):
+                        if not ("429" in str(e) or "rate_limit" in str(e).lower()):
+                            raise
+                        budget.learn(limits.hit(model, str(e), time.time()))
+                        if i == len(models) - 1:
                             raise
                 spell.answered(time.time())
                 text = (getattr(resp, "text", None) or "").strip()
@@ -827,6 +839,8 @@ class LunaInVRChat:
                                 audio, t_heard, rec.pause_threshold, evidence):
                             continue
                         text = self._transcribe_audio(rec, audio, evidence=evidence)
+                        if evidence.get("gate") == "probe":   # sent for a second opinion (talk_gate.py)
+                            self._gate().probed(text, time.time())
                         timing = {
                             "src": "mic" if tag == "mic" else "",
                             # listen() returns after pause_threshold of silence, so speech really ended earlier
