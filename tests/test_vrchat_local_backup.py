@@ -142,4 +142,80 @@ assert isinstance(out, ValueError) and not fake.seen, (out, fake.seen)
 print("other errors untouched OK")
 
 assert brain.local_backup_enabled() is True
+
+# 8. The model takes most of a minute to load the first time (measured: 45 s with both VRChats open), far
+#    longer than a reply may wait. So it is loaded in the background as soon as a Groq pool beyond her
+#    configured model is rate limited, and kept loaded, instead of each reply starting the load and
+#    giving up on it.
+import threading  # noqa: E402
+import time  # noqa: E402
+
+
+def warm_calls(fake):
+    return [kw for kw in fake.seen if kw.get("options", {}).get("num_predict") == 1]
+
+
+brain.reset_local_warmup()
+fake = FakeOllama(answer="[emo:happy] Still here.")
+sys.modules["ollama"] = fake
+ai = make_ai()
+out, log = run(lambda: ai._stream_llm(MESSAGES, lambda text, emo: None))
+assert out == "Still here.", out
+brain.wait_for_local_warmup(5)
+assert len(warm_calls(fake)) == 1, f"no background load: {fake.seen}"
+assert fake.seen.index(warm_calls(fake)[0]) == 0, "the load starts before the reply needs the model"
+assert all(kw.get("keep_alive") == brain.LOCAL_BACKUP_KEEP_ALIVE for kw in fake.seen), "it is not kept loaded"
+assert "loading" in log.lower() and "tiny-test-model" in log
+out, log = run(lambda: ai._stream_llm(MESSAGES, lambda text, emo: None))
+brain.wait_for_local_warmup(5)
+assert len(warm_calls(fake)) == 1, "loaded again for every reply"
+print("background load OK")
+
+# 9. While it is still loading, a reply does not start a second load and does not wait for the whole minute
+brain.reset_local_warmup()
+gate = threading.Event()
+fake = FakeOllama(answer="[emo:happy] Late.")
+real_chat = fake.Client.chat
+
+
+def slow_chat(self, **kw):
+    if kw.get("options", {}).get("num_predict") == 1:
+        gate.wait(10)
+    return real_chat(self, **kw)
+
+
+fake.Client.chat = slow_chat
+sys.modules["ollama"] = fake
+old_wait = brain.LOCAL_BACKUP_TIMEOUT_S
+brain.LOCAL_BACKUP_TIMEOUT_S = 0.3
+try:
+    ai = make_ai()
+    t0 = time.time()
+    out, log = run(lambda: ai._stream_llm(MESSAGES, lambda text, emo: None))
+    waited = time.time() - t0
+finally:
+    brain.LOCAL_BACKUP_TIMEOUT_S = old_wait
+assert isinstance(out, RateLimited), out
+assert waited < 3.0, f"the reply waited {waited:.1f} s for the load"
+assert "still loading" in log and "tiny-test-model" in log, log
+assert len(fake.seen) == 0 or all(kw.get("options", {}).get("num_predict") == 1 for kw in fake.seen), \
+    "a reply was sent to a model that is still loading"
+gate.set()
+brain.wait_for_local_warmup(5)
+out, log = run(lambda: ai._stream_llm(MESSAGES, lambda text, emo: None))
+assert out == "Late.", f"once loaded she answers: {out!r}"
+print("still loading OK")
+
+# 10. Off switch: nothing is loaded
+brain.reset_local_warmup()
+os.environ["LUNA_LOCAL_BACKUP"] = "false"
+fake = FakeOllama(answer="[emo:happy] No.")
+sys.modules["ollama"] = fake
+out, log = run(lambda: make_ai()._stream_llm(MESSAGES, lambda text, emo: None))
+brain.wait_for_local_warmup(2)
+assert fake.seen == [], "the model was loaded with the backup switched off"
+os.environ.pop("LUNA_LOCAL_BACKUP")
+brain.reset_local_warmup()
+print("no load when off OK")
+
 print("ALL LOCAL BACKUP CHECKS PASSED")

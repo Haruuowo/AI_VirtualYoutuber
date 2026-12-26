@@ -4,6 +4,7 @@ import json
 import time
 import random
 import asyncio
+import threading
 from collections import deque
 from dotenv import load_dotenv
 from luna.filter import filter_response
@@ -83,6 +84,68 @@ def local_backup_enabled() -> bool:
 
 def local_backup_model() -> str:
     return (os.getenv("OLLAMA_MODEL") or "").strip() or "llama3.2:3b"
+
+
+# The local model takes most of a minute to load the first time (45 s measured with both VRChats open),
+# and Ollama drops a load whose request gave up. So it is loaded in the background as soon as a Groq pool
+# beyond her configured model is rate limited, and kept loaded while that goes on. It holds about 2.4 GB of
+# graphics memory meanwhile; LUNA_LOCAL_BACKUP=false loads nothing.
+LOCAL_BACKUP_KEEP_ALIVE = os.getenv("LUNA_LOCAL_BACKUP_KEEP_ALIVE", "30m").strip() or "30m"
+LOCAL_BACKUP_LOAD_TIMEOUT_S = 180.0
+LOCAL_BACKUP_RELOAD_S = 20 * 60.0     # ask again this often, so it is still loaded when it is needed
+LOCAL_BACKUP_RETRY_S = 120.0          # after a load that failed (Ollama closed, model missing)
+_warm_lock = threading.Lock()
+_warm = {"thread": None, "next": 0.0}
+
+
+def warm_local_backup():
+    """Start loading the local model in the background (at most once per LOCAL_BACKUP_RELOAD_S).
+    Returns the loading thread, or None when nothing was ever started."""
+    if not local_backup_enabled():
+        return None
+    with _warm_lock:
+        thread = _warm["thread"]
+        if (thread is not None and thread.is_alive()) or time.time() < _warm["next"]:
+            return thread
+        name = local_backup_model()
+        _warm["next"] = time.time() + LOCAL_BACKUP_RELOAD_S
+
+        def load():
+            t0 = time.time()
+            try:
+                import ollama
+                ollama.Client(timeout=LOCAL_BACKUP_LOAD_TIMEOUT_S).chat(
+                    model=name, messages=[{"role": "user", "content": "hi"}],
+                    options={"num_predict": 1}, keep_alive=LOCAL_BACKUP_KEEP_ALIVE)
+                print(f"[AI Fallback] the local backup model '{name}' is loaded and ready "
+                      f"({time.time() - t0:.0f} s)")
+            except Exception as e:
+                _warm["next"] = time.time() + LOCAL_BACKUP_RETRY_S
+                why = " ".join(str(e).split())[:140] or type(e).__name__
+                print(f"[AI Fallback] the local backup model '{name}' could not be loaded ({why}). "
+                      f"Is Ollama running, and does 'ollama list' show {name}?")
+
+        print(f"[AI Fallback] Groq is running low: loading the local backup model '{name}' in the background "
+              f"(up to a minute the first time)")
+        thread = threading.Thread(target=load, daemon=True, name="luna-local-backup-load")
+        _warm["thread"] = thread
+        thread.start()
+        return thread
+
+
+def wait_for_local_warmup(timeout: float) -> bool:
+    """True when no load is running (any more)."""
+    thread = _warm["thread"]
+    if thread is not None and thread.is_alive():
+        thread.join(timeout)
+    return thread is None or not thread.is_alive()
+
+
+def reset_local_warmup():
+    """Tests: forget that the model was ever loaded."""
+    wait_for_local_warmup(5.0)
+    with _warm_lock:
+        _warm["thread"], _warm["next"] = None, 0.0
 # Reply creativity: lower = fewer invented details (was 0.82)
 REPLY_TEMPERATURE = float(os.getenv("LUNA_TEMPERATURE", "0.7") or 0.7)
 
@@ -370,6 +433,8 @@ class AIHandler:
                     last_err = e
                     err_str = str(e)
                     if '429' in err_str or 'rate_limit' in err_str:
+                        if target_model != self.primary_model:
+                            warm_local_backup()     # the pools are draining: have the local model ready
                         continue
                     raise
 
@@ -385,11 +450,17 @@ class AIHandler:
         Never raises and never fails quietly: the console says which model answered, or why it did not."""
         name = local_backup_model()
         print(f"[AI Fallback] All Groq pools rate-limited: asking the local backup model '{name}'")
+        warm_local_backup()
+        if not wait_for_local_warmup(LOCAL_BACKUP_TIMEOUT_S):
+            print(f"[AI Fallback] the local backup model '{name}' did not answer (it is still loading: "
+                  f"that takes up to a minute the first time)")
+            return None
         try:
             import ollama
             resp = ollama.Client(timeout=LOCAL_BACKUP_TIMEOUT_S).chat(
                 model=name, messages=messages,
-                options={"temperature": temperature, "num_predict": max_tokens})
+                options={"temperature": temperature, "num_predict": max_tokens},
+                keep_alive=LOCAL_BACKUP_KEEP_ALIVE)
             text = (resp["message"]["content"] or "").strip()
             if text:
                 return text
@@ -599,6 +670,8 @@ class AIHandler:
                     return streamer.finish(truncated=True)
                 err_str = str(e)
                 if '429' in err_str or 'rate_limit' in err_str:
+                    if target_model != self.primary_model:
+                        warm_local_backup()     # the pools are draining: have the local model ready
                     continue
                 raise
         if last_err is not None:
