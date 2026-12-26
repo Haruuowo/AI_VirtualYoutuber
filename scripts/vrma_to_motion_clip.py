@@ -219,17 +219,13 @@ def arm_shapes(world, rest, idx, times, open_by: float = 1.0) -> list:
     return rows
 
 
-def convert(path: Path, name: str | None = None, start: float = 0.0, end: float | None = None, arms: bool = False,
-            reach: float = 1.0) -> dict:
+def open_animation(path: Path):
+    """Reads a .vrma: (humanoid bone name -> node, world(node, t) -> (position, rotation) with t None = the
+    rest pose, the animation's length in seconds). glTF space: y up, the character faces +z."""
     doc, blob = read_glb(path)
     nodes = doc["nodes"]
     bones = doc.get("extensions", {}).get("VRMC_vrm_animation", {}).get("humanoid", {}).get("humanBones", {})
-    need = ("head", "leftHand", "rightHand")
-    if any(b not in bones for b in need):
-        raise ValueError("no VRM humanoid head/hands in this file")
     idx = {b: bones[b]["node"] for b in bones}
-    if arms and any(side + part not in idx for side in ("left", "right") for part in _ARM_BONES):
-        raise ValueError("no upper arm / lower arm bones in this file: it cannot give an arm shape")
     parent = {c: i for i, n in enumerate(nodes) for c in n.get("children", [])}
     if not doc.get("animations"):
         raise ValueError("no animation in this file")
@@ -268,6 +264,18 @@ def convert(path: Path, name: str | None = None, start: float = 0.0, end: float 
             r = q_norm(q_mul(r, lr))
             s *= (nodes[n].get("scale") or (1.0,))[0]
         return p, r
+
+    return idx, world, length
+
+
+def convert(path: Path, name: str | None = None, start: float = 0.0, end: float | None = None, arms: bool = False,
+            reach: float = 1.0) -> dict:
+    idx, world, length = open_animation(path)
+    need = ("head", "leftHand", "rightHand")
+    if any(b not in idx for b in need):
+        raise ValueError("no VRM humanoid head/hands in this file")
+    if arms and any(side + part not in idx for side in ("left", "right") for part in _ARM_BONES):
+        raise ValueError("no upper arm / lower arm bones in this file: it cannot give an arm shape")
 
     # Rest pose: a T-pose facing +z, the character's left arm along +x
     rest = {b: world(idx[b], None) for b in need}

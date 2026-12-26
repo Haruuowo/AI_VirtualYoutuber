@@ -31,6 +31,7 @@ import time
 import logging
 
 from pythonosc.udp_client import SimpleUDPClient
+from platforms.vrchat import avatar_anims
 from platforms.vrchat.avatar_profile import AvatarProfile, luna_params
 from platforms.vrchat.face import Face, FaceMap
 from platforms.vrchat.hands import HandMap, Hands
@@ -111,6 +112,7 @@ class VRChatOSC:
     known_params: frozenset = frozenset()   # parameters her avatar file names: sent even if VRChat's list is stale
     face: Face | None = None
     hands: Hands | None = None
+    anims: avatar_anims.AvatarAnims | None = None   # animations inside her avatar (avatar_anims.py)
     # personal_space.py: (forward stick, now, walking by sight) -> the forward stick she may push
     forward_gate = None
 
@@ -139,6 +141,7 @@ class VRChatOSC:
         # Her face and fingers (face.py, hands.py): moments that end by themselves in tick_look()
         self.face = Face(self.set_param)
         self.hands = Hands(self.set_param)
+        self.anims = avatar_anims.AvatarAnims(self.set_param)
         # What her avatar actually has (avatar_profile.py); None = unknown, send everything as before
         self.set_avatar(None)
         # 60 Hz 6-DOF Virtual VR Head + Left/Right Hands + Joystick stream (UDP 127.0.0.1:27015 -> driver_luna.dll).
@@ -387,6 +390,9 @@ class VRChatOSC:
             self.face.use(FaceMap.from_data(data))
         if self.hands is not None:
             self.hands.use(HandMap.from_data(data))
+        if self.anims is not None:
+            amap = avatar_anims.for_avatar(data, profile.avatar_id) if profile is not None else None
+            self.anims.use(amap, amap is not None and profile.has(amap.param))
 
     def set_param(self, name: str, value):
         """Drives an avatar parameter (her face, a hand shape, ...)."""
@@ -438,6 +444,13 @@ class VRChatOSC:
             self.face.tick()
         if self.hands is not None:
             self.hands.tick(calm=calm)
+        if self.anims is not None:
+            self.anims.tick(calm=calm, moving=self._walking())
+
+    def _walking(self) -> bool:
+        forward, turn = getattr(self, "drive_state", (0.0, 0.0))
+        lock = getattr(self, "_move_lock", None)
+        return abs(forward) > 0.02 or abs(turn) > 0.02 or bool(lock is not None and lock.locked())
 
     @staticmethod
     def gesture_for_emotion(emotion: str | None) -> str | None:
@@ -448,6 +461,13 @@ class VRChatOSC:
 
     async def perform(self, action: str):
         """Executes a named physical behavior: locomotion step, 6-DOF VR arm/head pose, jump."""
+        # An animation inside her avatar for this action (avatar_anims.py): her whole body plays it,
+        # and the streamed pose and finger shape below are not sent on top of it
+        anim_s = self.anims.start(action, moving=self._walking()) if self.anims is not None else None
+        if anim_s is not None:
+            await asyncio.sleep(anim_s)
+            self.anims.finish(action)
+            return
         # Trigger matching 6-DOF VR Head & Hand pose in driver_luna.dll (if running in VR mode)
         pose_dur = POSE_SECONDS.get(action, 2.6)
         if self.vr_tracker.speaking and action in self.vr_tracker.HOLD_POSES:
