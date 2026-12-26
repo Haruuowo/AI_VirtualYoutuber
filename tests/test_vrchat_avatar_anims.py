@@ -1,0 +1,282 @@
+"""Full-body animations inside her avatar (platforms/vrchat/avatar_anims.py): one synced number picks
+an animation her whole body plays. Off by default; only with the switch on, the table Unity wrote and an
+avatar that really has the parameter; an action without an avatar animation moves exactly as before.
+A made-up table: no Unity, no VRChat, no OSC."""
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import types
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ["VRCHAT_UNITY_CLIPS"] = "false"
+for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE"):
+    os.environ.pop(key, None)
+
+from luna.brain import VALID_ACTIONS  # noqa: E402
+from platforms.vrchat import avatar_anims as aa  # noqa: E402
+import platforms.vrchat.osc as osc_mod  # noqa: E402
+from platforms.vrchat.avatar_profile import LUNA_AVATAR_ID, AvatarProfile, load_avatar_data, luna_params  # noqa: E402
+from platforms.vrchat.osc import VRChatOSC  # noqa: E402
+
+P = "Luna/Anim"
+TABLE = {"param": P, "blend_s": 0.25, "anims": [
+    {"name": "happy_idle", "number": 1, "seconds": 2.0, "loop": True, "mode": "pose"},
+    {"name": "happy_idle_arms", "number": 2, "seconds": 2.0, "loop": True, "mode": "arms"},
+    {"name": "vroid_greeting", "number": 6, "seconds": 3.4, "loop": False, "mode": "emote"},
+    {"name": "vroid_squat", "number": 11, "seconds": 1.6, "loop": False, "mode": "emote"},
+    {"name": "dance", "number": 12, "seconds": 8.0, "loop": True, "mode": "emote"},
+]}
+NOTES = {"anims": {"param": P, "actions": {"wave": "vroid_greeting", "squat_bounce": "vroid_squat", "dance": "dance",
+                                           "clap": "not_in_the_table", "_about": "x"}}}
+
+# ── the switch: off unless asked for ───────────────────────────────────────
+assert aa.enabled() is False, "untested live: off by default"
+os.environ["VRCHAT_AVATAR_ANIMS"] = "true"
+assert aa.enabled() is True
+
+# ── the table Unity wrote + our notes on the avatar ────────────────────────
+amap = aa.AnimMap.build(NOTES, TABLE)
+assert amap is not None and amap.param == P
+assert amap.by_name["happy_idle"] == aa.Anim("happy_idle", 1, 2.0, True, "pose")
+assert amap.by_number[11].name == "vroid_squat"
+assert set(amap.actions) == {"wave", "squat_bounce", "dance"}, "an action that names an animation the avatar lacks is left out"
+assert amap.actions["wave"].number == 6
+assert aa.AnimMap.build(None, TABLE) is None and aa.AnimMap.build(NOTES, None) is None
+assert aa.AnimMap.build({"anims": {"actions": {}}}, TABLE) is None, "no parameter named: nothing"
+for bad in ({"anims": "x"}, {"param": P, "anims": [{"name": "a"}]}, {"param": P, "anims": [{"name": "a", "number": 0, "seconds": 1}]},
+            {"param": P, "anims": []}, [], "x"):
+    assert aa.AnimMap.build(NOTES, bad) is None, bad
+with tempfile.TemporaryDirectory() as tmp:
+    assert aa.load_table("avtr_x", Path(tmp)) is None
+    Path(tmp, "avtr_x.json").write_text(json.dumps(TABLE), encoding="utf-8")
+    assert aa.load_table("avtr_x", Path(tmp))["anims"][0]["name"] == "happy_idle"
+    Path(tmp, "avtr_y.json").write_text("{not json", encoding="utf-8")
+    assert aa.load_table("avtr_y", Path(tmp)) is None and aa.load_table("../avtr_x", Path(tmp)) is None
+print("table OK")
+
+# ── her own avatar's notes: existing action tags only, names the Unity table has ─
+data = load_avatar_data(LUNA_AVATAR_ID)
+sec = data["anims"]
+assert sec["param"] == P
+acts = {k: v for k, v in sec["actions"].items() if not k.startswith("_")}
+assert acts and set(acts) <= VALID_ACTIONS, set(acts) - VALID_ACTIONS
+assert P in luna_params(data)[0], "with the switch on VRChat's list is checked for the parameter"
+os.environ["VRCHAT_AVATAR_ANIMS"] = "false"
+assert P not in luna_params(data)[0], "off: nobody is told a parameter is missing"
+os.environ["VRCHAT_AVATAR_ANIMS"] = "true"
+real_table = aa.load_table(LUNA_AVATAR_ID)          # only on a machine where Unity has written it (data/ is not in git)
+if real_table is not None:
+    real_map = aa.AnimMap.build(data, real_table)
+    assert real_map is not None and set(real_map.actions) == set(acts), set(acts) - set(real_map.actions)
+print("avatar notes OK")
+
+
+class Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def make(amap=amap, has=True):
+    sent, clock = [], Clock()
+    a = aa.AvatarAnims(lambda name, value: sent.append((name, value)), clock=clock)
+    a.use(amap, has)
+    return a, sent, clock
+
+
+# ── only when all three are there: switch, table, parameter on the avatar ──
+a, sent, clock = make()
+assert a.active and sent == [(P, 0)], "a number left on by a brain that crashed is cleared"
+a, sent, clock = make(has=False)
+assert not a.active and sent == [] and a.start("wave") is None and a.play("dance") is None
+a.tick(calm=True)
+assert sent == [], "an avatar that does not report the parameter gets nothing at all"
+a, sent, clock = make(amap=None)
+assert not a.active and a.start("wave") is None and sent == []
+os.environ["VRCHAT_AVATAR_ANIMS"] = "false"
+a, sent, clock = make()
+assert not a.active and sent == [] and a.start("wave") is None
+a.tick(calm=True)
+assert sent == []
+os.environ["VRCHAT_AVATAR_ANIMS"] = "true"
+print("three conditions OK")
+
+# ── an action with an animation: its number, held for its length, then 0 ───
+a, sent, clock = make()
+del sent[:]
+assert a.start("point") is None and sent == [], "no animation for it: as before"
+assert a.start("wave", moving=True) is None and sent == [], "not while she is walking: her legs are busy"
+hold = a.start("wave")
+assert hold == 3.4 and sent == [(P, 6)] and a.playing.name == "vroid_greeting"
+clock.t += 3.3
+a.tick(calm=False)
+assert sent == [(P, 6)], "still playing"
+clock.t += 0.2
+a.tick(calm=False)
+assert sent == [(P, 6), (P, 0)] and a.playing is None, "back to tracking when the clip is over"
+a.tick(calm=False)
+assert len(sent) == 2, "only changes are sent"
+# a second action while one plays takes over; one without an animation ends it (her streamed gesture shows)
+a.start("wave")
+assert a.start("squat_bounce") == 1.6 and sent[-1] == (P, 11)
+assert a.start("point") is None and sent[-1] == (P, 0)
+# finish(): the caller waited the clip out itself
+a.start("dance")
+assert sent[-1] == (P, 12)
+a.finish("wave")
+assert sent[-1] == (P, 12), "another action's end does not stop this one"
+a.finish("dance")
+assert sent[-1] == (P, 0)
+print("actions OK")
+
+# ── idle: VRCHAT_AVATAR_IDLE=<name>, after a few calm seconds, gone the moment she is not calm ─
+a, sent, clock = make()
+del sent[:]
+for _ in range(100):
+    clock.t += 0.1
+    a.tick(calm=True)
+assert sent == [], "no idle is named: none plays"
+os.environ["VRCHAT_AVATAR_IDLE"] = "happy_idle"
+a, sent, clock = make()
+del sent[:]
+for _ in range(int(aa.IDLE_AFTER_S * 10) - 2):
+    clock.t += 0.1
+    a.tick(calm=True)
+assert sent == [], "not yet"
+for _ in range(4):
+    clock.t += 0.1
+    a.tick(calm=True)
+assert sent == [(P, 1)] and a.playing.name == "happy_idle"
+for _ in range(300):
+    clock.t += 0.1
+    a.tick(calm=True)
+assert sent == [(P, 1)], "it loops inside the avatar: nothing more to send"
+a.tick(calm=False)                      # she starts talking
+assert sent[-1] == (P, 0) and a.playing is None
+for _ in range(20):
+    clock.t += 0.1
+    a.tick(calm=True)
+assert sent[-1] == (P, 0), "calm has to last again"
+for _ in range(30):
+    clock.t += 0.1
+    a.tick(calm=True)
+assert sent[-1] == (P, 1)
+a.tick(calm=True, moving=True)          # she walks
+assert sent[-1] == (P, 0)
+for _ in range(60):
+    clock.t += 0.1
+    a.tick(calm=True)
+assert sent[-1] == (P, 1)
+assert a.start("point") is None and sent[-1] == (P, 0), "a gesture of her own: the idle is out of its way at once"
+for _ in range(60):
+    clock.t += 0.1
+    a.tick(calm=True)
+assert a.start("wave") == 3.4 and sent[-1] == (P, 6), "an action's animation replaces the idle"
+clock.t += 3.5
+a.tick(calm=True)
+assert sent[-1] == (P, 0)
+os.environ["VRCHAT_AVATAR_IDLE"] = "no_such_idle"
+a, sent, clock = make()
+del sent[:]
+for _ in range(100):
+    clock.t += 0.1
+    a.tick(calm=True)
+assert sent == [], "a name the avatar does not have: no idle, no error"
+os.environ.pop("VRCHAT_AVATAR_IDLE")
+print("idle OK")
+
+# ── console: anim <name or number>, anim off ───────────────────────────────
+a, sent, clock = make()
+del sent[:]
+assert a.console("hello there") is None and a.console("animal crossing") is None, "ordinary chat is not hers to answer"
+assert "happy_idle" in a.console("anim") and "12" in a.console("anim list")
+assert "vroid_squat" in a.console("anim 11") and sent[-1] == (P, 11)
+clock.t += 1.7
+a.tick(calm=True)
+assert sent[-1] == (P, 0), "a one-shot tried from the console ends by itself"
+assert "dance" in a.console("ANIM Dance") and sent[-1] == (P, 12)
+clock.t += 60.0
+a.tick(calm=False)
+assert sent[-1] == (P, 12), "a loop tried from the console stays until 'anim off', whatever she does"
+assert a.console("anim off") and sent[-1] == (P, 0)
+before = list(sent)
+assert "no animation" in a.console("anim nothing_like_it").lower() and sent == before
+a, sent, clock = make(has=False)
+assert "Luna/Anim" in a.console("anim 3") and sent == [], "says why nothing happens"
+os.environ["VRCHAT_AVATAR_ANIMS"] = "false"
+a, sent, clock = make()
+assert "VRCHAT_AVATAR_ANIMS" in a.console("anim 3") and sent == []
+os.environ["VRCHAT_AVATAR_ANIMS"] = "true"
+print("console OK")
+
+# ── in her body (osc.py): the animation plays INSTEAD of the streamed pose and finger shape ──
+sleeps = []
+
+
+async def fake_sleep(seconds):
+    sleeps.append(seconds)
+
+
+def make_osc(has=True, table=TABLE):
+    osc = object.__new__(VRChatOSC)
+    osc.sent = []
+    osc.client = types.SimpleNamespace(send_message=lambda addr, value: osc.sent.append((addr, value)))
+    osc.recent_self_sets = {}
+    osc.use_vr = True
+    osc.drive_state = (0.0, 0.0)
+    osc._move_lock = asyncio.Lock()
+    poses = []
+    osc.vr_tracker = types.SimpleNamespace(speaking=False, HOLD_POSES=frozenset(),
+                                           trigger_pose=lambda action, duration=2.8: poses.append(action))
+    osc.poses = poses
+    osc.face = None
+    osc.hands = None
+    osc.anims = aa.AvatarAnims(osc.set_param)
+    notes = dict(load_avatar_data(LUNA_AVATAR_ID))
+    notes["anims"] = NOTES["anims"]
+    inputs = {P: "Int"} if has else {}
+    real = aa.load_table
+    aa.load_table = lambda avatar_id, root=None: table
+    try:
+        osc.set_avatar(AvatarProfile(LUNA_AVATAR_ID, "LUNA", inputs=inputs), notes)
+    finally:
+        aa.load_table = real
+    return osc
+
+
+real_sleep = osc_mod.asyncio.sleep
+osc_mod.asyncio.sleep = fake_sleep
+try:
+    osc = make_osc()
+    assert osc.anims.active and osc.sent == [(f"/avatar/parameters/{P}", 0)]
+    asyncio.run(osc.perform("wave"))
+    assert osc.sent[1:] == [(f"/avatar/parameters/{P}", 6), (f"/avatar/parameters/{P}", 0)], osc.sent
+    assert osc.poses == [] and sleeps == [3.4], "no streamed wave on top, and she waits the clip out"
+    del sleeps[:]
+    asyncio.run(osc.perform("point"))
+    assert osc.poses == ["point"] and len(osc.sent) == 3, "an action without an animation: exactly as before"
+    osc.drive_state = (0.6, 0.0)                    # walking after someone
+    asyncio.run(osc.perform("wave"))
+    assert osc.poses == ["point", "wave"] and len(osc.sent) == 3, "while she walks her wave is the streamed one"
+    osc.drive_state = (0.0, 0.0)
+
+    for off in ("no parameter", "no table", "switch off"):
+        if off == "switch off":
+            os.environ["VRCHAT_AVATAR_ANIMS"] = "false"
+        osc = make_osc(has=off != "no parameter", table=None if off == "no table" else TABLE)
+        assert not osc.anims.active, off
+        asyncio.run(osc.perform("wave"))
+        osc.tick_look(calm=True)
+        assert osc.poses == ["wave"] and osc.sent == [], off
+    os.environ["VRCHAT_AVATAR_ANIMS"] = "true"
+finally:
+    osc_mod.asyncio.sleep = real_sleep
+    os.environ.pop("VRCHAT_AVATAR_ANIMS", None)
+print("in her body OK")
+
+print("\nALL AVATAR ANIMATION CHECKS PASSED")

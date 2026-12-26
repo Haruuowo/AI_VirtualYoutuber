@@ -666,6 +666,10 @@ class LunaInVRChat:
             if view_note:
                 print(view_note)
                 continue
+            anim_note = self.osc.anims.console(text) if self.osc.anims is not None else None   # anim <name>, anim off
+            if anim_note:
+                print(anim_note)
+                continue
             if text:
                 now = time.time()
                 # Typed input is deliberate, so give it a long TTL

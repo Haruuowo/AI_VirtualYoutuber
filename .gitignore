@@ -58,6 +58,7 @@ data/motion_clips/
 
 # Measured proportions of the owner's own uploaded avatars (file names are their avatar ids)
 data/avatar_fit/
+data/avatar_anims/
 
 # Native build artifacts (OpenVR driver)
 *.obj

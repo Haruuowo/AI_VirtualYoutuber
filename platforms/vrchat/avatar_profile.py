@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from platforms.vrchat import avatar_anims
 from platforms.vrchat.face import FaceMap
 from platforms.vrchat.flags import env_flag
 from platforms.vrchat.hands import HandMap
@@ -162,6 +163,9 @@ def luna_params(data: dict | None) -> tuple[list[str], list[str]]:
     for part in (FaceMap.from_data(data), HandMap.from_data(data)):
         if part is not None:
             sets += [n for n in part.params() if n not in sets]
+    anim_param = avatar_anims.param_for(data)      # only with VRCHAT_AVATAR_ANIMS on
+    if anim_param and anim_param not in sets:
+        sets.append(anim_param)
     reads = list(touch_sensors(data)) + [str(n) for n in (data or {}).get("reads") or ()]
     return sets, list(dict.fromkeys(reads))
 

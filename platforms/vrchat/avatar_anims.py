@@ -1,0 +1,233 @@
+"""
+Full-body animations that live inside her avatar: her whole body plays them (hips, legs, elbows,
+fingers), which head-and-hands streaming cannot do.
+
+One synced Int on the avatar, "Luna/Anim", picks the animation: 0 = nothing (she is tracked as
+always), N = animation N. The avatar's Action layer does the rest (blend in, tracking off for the
+parts the clip owns, blend out and tracking back on at 0). It is built in Unity by
+Assets/Editor/LunaAnimSetup.cs, which also writes the table of what the avatar holds:
+name, number, seconds, loop or one-shot, and mode
+    emote = whole body animated      pose = head stays tracked, so she keeps looking at people
+    arms  = arms and fingers only, hips and legs stay VRChat's
+Copy that table (D:/Unity/Export/avatars/Yumeka_anims.json) to data/avatar_anims/<avatar id>.json
+whenever the Unity setup is run again. Which ACTION plays which animation is in our notes on the
+avatar, platforms/vrchat/avatars/<avatar id>.json, section "anims" (existing action tags only).
+
+Nothing here is sent unless all three hold: the switch is on, the table exists, and VRChat's
+parameter list for the avatar she wears has "Luna/Anim" (so the avatar was published with it).
+An action with an animation then sends its number, waits the clip out and returns to 0, and her
+streamed pose and finger shape for that action are not sent. Every other action moves as before.
+
+VRCHAT_AVATAR_ANIMS=true     turn it on (default OFF: not yet tried in a live session). Off = this
+                             module sends nothing and every action is the streamed one, as before.
+VRCHAT_AVATAR_IDLE=<name>    an idle from the table (e.g. happy_idle) she falls into after a few calm
+                             seconds; dropped the moment she talks, acts or walks. Empty = no idle.
+Console: `anim` lists them, `anim <name or number>` plays one (a loop stays until `anim off`).
+
+Pure: the caller hands in how to send a parameter and the clock; only changes are sent.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from platforms.vrchat.flags import env_flag
+
+TABLE_DIR = Path(__file__).resolve().parents[2] / "data" / "avatar_anims"
+IDLE_AFTER_S = 4.0          # calm for this long before the idle starts
+MODES = ("emote", "pose", "arms")
+_IDLE = "(idle)"            # who started what is playing: an action's name, the idle or the console
+_CONSOLE = "(console)"
+
+
+def enabled() -> bool:
+    return env_flag("VRCHAT_AVATAR_ANIMS", False)
+
+
+@dataclass(frozen=True)
+class Anim:
+    name: str
+    number: int
+    seconds: float
+    loop: bool
+    mode: str
+
+
+def load_table(avatar_id: str, root: Path | None = None) -> dict | None:
+    """The table Unity wrote for this avatar, or None (no file, unreadable, odd id)."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", avatar_id or ""):
+        return None
+    try:
+        table = json.loads(((root or TABLE_DIR) / f"{avatar_id}.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return table if isinstance(table, dict) else None
+
+
+def _notes(data) -> dict | None:
+    sec = data.get("anims") if isinstance(data, dict) else None
+    return sec if isinstance(sec, dict) and isinstance(sec.get("param"), str) and sec["param"] else None
+
+
+def param_for(data) -> str | None:
+    """The parameter this avatar's animations hang on, when the switch is on and our notes name one."""
+    sec = _notes(data) if enabled() else None
+    return sec["param"] if sec else None
+
+
+@dataclass
+class AnimMap:
+    param: str
+    by_name: dict[str, Anim] = field(default_factory=dict)
+    by_number: dict[int, Anim] = field(default_factory=dict)
+    actions: dict[str, Anim] = field(default_factory=dict)      # action tag -> its animation
+
+    @classmethod
+    def build(cls, data, table) -> "AnimMap | None":
+        """Our notes on the avatar + the table Unity wrote. None when either is missing or unusable."""
+        sec = _notes(data)
+        rows = table.get("anims") if isinstance(table, dict) else None
+        if sec is None or not isinstance(rows, list) or table.get("param", sec["param"]) != sec["param"]:
+            return None
+        amap = cls(sec["param"])
+        for row in rows:
+            try:
+                anim = Anim(str(row["name"]).lower(), int(row["number"]), float(row["seconds"]),
+                            bool(row.get("loop")), str(row.get("mode") or "emote"))
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+            if anim.name and 1 <= anim.number <= 255 and anim.seconds > 0 and anim.mode in MODES:
+                amap.by_name[anim.name] = amap.by_number[anim.number] = anim
+        if not amap.by_name:
+            return None
+        actions = sec.get("actions")
+        for action, name in (actions.items() if isinstance(actions, dict) else ()):
+            anim = amap.by_name.get(str(name).lower())
+            if anim is not None and not str(action).startswith("_"):
+                amap.actions[str(action)] = anim
+        return amap
+
+    def find(self, name_or_number) -> Anim | None:
+        key = str(name_or_number).strip().lower()
+        return self.by_number.get(int(key)) if key.isdigit() else self.by_name.get(key)
+
+
+def for_avatar(data, avatar_id: str) -> AnimMap | None:
+    return AnimMap.build(data, load_table(avatar_id)) if _notes(data) else None
+
+
+class AvatarAnims:
+    """Which animation her avatar is playing. send(parameter, number) is her own OSC only."""
+
+    def __init__(self, send, clock=time.monotonic):
+        self._send = send
+        self._clock = clock
+        self.map: AnimMap | None = None
+        self.has_param = False
+        self.playing: Anim | None = None
+        self._by = ""                       # an action's name, _IDLE or _CONSOLE
+        self._until: float | None = None    # None = until someone stops it
+        self._calm_since: float | None = None
+        self._sent: int | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.map is not None and self.has_param and enabled()
+
+    def use(self, amap: AnimMap | None, has_param: bool):
+        """She wears this avatar now. has_param: VRChat's list for it has the parameter."""
+        self.map, self.has_param = amap, bool(has_param)
+        self.playing, self._until, self._calm_since, self._sent = None, None, None, None
+        if self.active:
+            self._set(0)        # a number left on by a brain that stopped mid-animation
+
+    def _set(self, number: int):
+        if number != self._sent:
+            self._sent = number
+            self._send(self.map.param, number)
+
+    def _play(self, anim: Anim, by: str, until: float | None):
+        self.playing, self._by, self._until = anim, by, until
+        self._calm_since = None
+        self._set(anim.number)
+
+    def stop(self):
+        if self.active:
+            self.playing, self._until, self._calm_since = None, None, None
+            self._set(0)
+
+    def start(self, action: str, moving: bool = False) -> float | None:
+        """She does this action now. Returns how long its avatar animation plays (the caller waits
+        that long, then finish(action)), or None: no animation for it, do it the streamed way."""
+        if not self.active or self._by == _CONSOLE and self.playing is not None:
+            return None
+        anim = self.map.actions.get(action)
+        if anim is None or moving:          # her own gesture or her legs: nothing of ours in the way
+            if self.playing is not None:
+                self.stop()
+            self._calm_since = None
+            return None
+        self._play(anim, action, self._clock() + anim.seconds)
+        return anim.seconds
+
+    def finish(self, action: str):
+        if self.playing is not None and self._by == action:
+            self.stop()
+
+    def play(self, name_or_number, by: str = _CONSOLE) -> Anim | None:
+        """Play one by name or number. A loop stays until stop(); a one-shot ends by itself in tick()."""
+        anim = self.map.find(name_or_number) if self.active else None
+        if anim is not None:
+            self._play(anim, by, None if anim.loop else self._clock() + anim.seconds)
+        return anim
+
+    def tick(self, calm: bool = True, moving: bool = False):
+        """A few times a second: ends what is over, and keeps the idle to calm, standing moments."""
+        if not self.active:
+            return
+        now = self._clock()
+        if self.playing is not None and self._until is not None and now >= self._until:
+            self.stop()
+        if self.playing is not None and self._by != _IDLE:
+            return
+        if not calm or moving:
+            if self.playing is not None:
+                self.stop()
+            self._calm_since = None
+            return
+        idle = self.map.find(os.getenv("VRCHAT_AVATAR_IDLE") or "") if self.playing is None else None
+        if idle is None:
+            return
+        if self._calm_since is None:
+            self._calm_since = now
+        elif now - self._calm_since >= IDLE_AFTER_S:
+            self._play(idle, _IDLE, None)
+
+    def console(self, text: str) -> str | None:
+        """`anim`, `anim <name or number>`, `anim off`. None = not ours, the line goes to her as chat."""
+        words = (text or "").strip().split()
+        if not words or words[0].lower() != "anim" or len(words) > 2:
+            return None
+        if not enabled():
+            return "[anim] switched off: put VRCHAT_AVATAR_ANIMS=true in .env and restart her"
+        if self.map is None:
+            return "[anim] no animation table for this avatar (data/avatar_anims/<avatar id>.json, written by Unity's LunaAnimSetup)"
+        if not self.has_param:
+            return (f"[anim] the avatar she wears does not report {self.map.param}: publish it with the animation layer, "
+                    f"then in HER VRChat: Action Menu > Options > OSC > Reset Config")
+        arg = words[1].lower() if len(words) > 1 else "list"
+        if arg == "list":
+            rows = sorted(self.map.by_number.values(), key=lambda a: a.number)
+            return "[anim] " + ", ".join(f"{a.number} {a.name}" for a in rows) + "  (anim <name or number>, anim off)"
+        if arg in ("off", "0", "stop", "none"):
+            self.stop()
+            return "[anim] off: she is tracked as usual"
+        anim = self.play(arg)
+        if anim is None:
+            return f"[anim] no animation '{arg}' in her avatar (type anim for the list)"
+        ends = "loops until you type anim off" if anim.loop else f"{anim.seconds:.1f} s"
+        return f"[anim] {anim.number} {anim.name} ({anim.mode}, {ends})"
