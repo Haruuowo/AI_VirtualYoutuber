@@ -60,6 +60,7 @@ from platforms.vrchat import radar_face  # noqa: E402
 from platforms.vrchat import turn_size  # noqa: E402
 from platforms.vrchat import wall_sense  # noqa: E402
 from platforms.vrchat import group_talk  # noqa: E402
+from platforms.vrchat import initiative  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat import eye_contact  # noqa: E402
@@ -251,8 +252,10 @@ class LunaInVRChat:
         self._approach_goal: tuple[float, float] | None = None  # (stop_hr, deadline) during a hug walk-up
         self._hr_rate = 0.0
         self.osc.approach_hook = self.approach_until
-        # Her "will": an LLM picks body goals from skills.py (VRCHAT_WILL=false -> old random idling)
+        # Her "will": she picks body goals from skills.py herself, without an LLM request, and every line
+        # she says unprompted comes out of one small hourly budget (initiative.py). VRCHAT_WILL=false -> no will
         self.will_enabled = env_flag("VRCHAT_WILL")
+        self.unprompted = initiative.Budget()
         self._will_wake: asyncio.Event | None = None
         self._recent_goals: list[str] = []
         self._last_join: tuple[str, float] = ("", 0.0)
@@ -1883,7 +1886,8 @@ class LunaInVRChat:
         if not (self._last_join[0] and now - self._last_join[1] < 60.0):
             names = [n for n in names if n != "greet_newcomer"]
         games = getattr(self, "games", None)
-        if not (games is not None and games.may_offer(now) and now - getattr(self, "_last_person_seen_ts", 0.0) < 5.0):
+        if not (games is not None and games.may_offer(now) and now - getattr(self, "_last_person_seen_ts", 0.0) < 5.0
+                and initiative.can_afford(self, now)):     # the offer is one of her few unprompted lines
             names = [n for n in names if n != "offer_game"]
         if getattr(self, "is_seated", False):
             names = [n for n in names if not SKILLS[n].moves]  # she's in a seat: nothing that walks
@@ -1918,12 +1922,6 @@ class LunaInVRChat:
         if getattr(self, "is_seated", False):
             lines.append("You're sitting down, so you can't walk anywhere right now.")
         return " ".join(lines)
-
-    @staticmethod
-    def _fallback_goal(allowed: list[str]) -> str:
-        weights = {"chill": 3, "explore": 3, "look_for_people": 2, "approach_person": 2, "show_off": 1}
-        pool = [n for n in allowed if n in weights]
-        return random.choices(pool, weights=[weights[n] for n in pool], k=1)[0] if pool else allowed[0]
 
     async def autonomy_loop(self):
         """Every ~30s of calm (or right after a join / losing everyone), she decides what to do next."""
@@ -1965,15 +1963,17 @@ class LunaInVRChat:
             goal, why = "greet_newcomer", f"{self._last_join[0]} joined"
             self._last_join = ("", 0.0)
         else:
-            choices = {n: SKILLS[n].description for n in allowed}
-            try:
-                goal, talk = await asyncio.wait_for(
-                    asyncio.to_thread(self.ai.pick_goal, self._will_context(mode, now), choices), timeout=8.0)
-            except Exception:
-                goal = None
-            why = "picked"
+            goal, why = None, "her own pick"
+            if initiative.llm_pick_enabled():   # VRCHAT_WILL_LLM=true: one LLM request per goal, as before
+                choices = {n: SKILLS[n].description for n in allowed}
+                try:
+                    goal, talk = await asyncio.wait_for(
+                        asyncio.to_thread(self.ai.pick_goal, self._will_context(mode, now), choices), timeout=8.0)
+                except Exception:
+                    goal = None
+                why = "picked" if goal is not None else "fallback"
             if goal is None:
-                goal, talk, why = self._fallback_goal(allowed), False, "fallback"
+                goal, talk = initiative.decide(self, allowed, mode, now)   # weighted dice, no request
         if self._skill_should_stop():
             return None  # someone spoke while she was deciding
         print(f"[will] goal={goal} ({why}{', will comment' if talk else ''})")
@@ -1982,13 +1982,13 @@ class LunaInVRChat:
         result = await run_skill(self, goal, self._skill_should_stop)
         if result != "done":
             print(f"[will] {goal} -> {result}")
-        if talk and result == "done" and not self._skill_should_stop():
+        about = "a word about what she is doing"
+        if talk and result == "done" and not self._skill_should_stop() and initiative.may_speak(self, about):
             self._will_spoke_ts = time.time()
-            self.enqueue(LunaEvent(
-                priority=P_IDLE, kind="prompt", ttl=6.0, tag="luna (will)",
-                text=(f"[System: You just decided on your own to {SKILLS[goal].description}. Say one short, "
-                      f"natural line about it. Don't claim anything you weren't told.{self._sight_clause()}]"),
-            ))
+            line = (f"[System: You just decided on your own to {SKILLS[goal].description}. Say one short, "
+                    f"natural line about it. Don't claim anything you weren't told.{self._sight_clause()}]")
+            self.enqueue(LunaEvent(priority=P_IDLE, kind="prompt", ttl=6.0, tag="luna (will)", text=line,
+                                   make=initiative.charged(self, about, text=line)))
         return goal
 
     # ── Autonomous Mind Loop (Vision-Grounded Spontaneous Thoughts) ────────
@@ -2005,10 +2005,12 @@ class LunaInVRChat:
                 continue
             if time.time() - self._will_spoke_ts < 60.0:
                 continue  # she just talked about what she's doing; don't double up
-            # Short TTL: if anyone talks first, the idle thought is simply dropped
+            if not initiative.may_speak(self, "an idle thought"):
+                continue  # this hour's lines of her own are used, or her brain is on a backup
+            # Short TTL: if anyone talks first, the idle thought is simply dropped (and not counted)
             self.enqueue(LunaEvent(
-                priority=P_IDLE, kind="prompt", ttl=5.0,
-                tag="luna (autonomous)", make=self._make_autonomous_prompt,
+                priority=P_IDLE, kind="prompt", ttl=5.0, tag="luna (autonomous)",
+                make=initiative.charged(self, "an idle thought", make=self._make_autonomous_prompt),
             ))
 
     async def _look_and_store(self, background: bool = True) -> None:

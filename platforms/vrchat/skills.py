@@ -19,7 +19,7 @@ from typing import Awaitable, Callable
 
 from platforms.vrchat.motion import FOLLOW_STOP_HR
 from platforms.vrchat.flags import env_flag
-from platforms.vrchat import turn_size
+from platforms.vrchat import initiative, turn_size
 
 
 @dataclass
@@ -102,6 +102,7 @@ async def _offer_game(luna):
     now = time.time()
     luna.games.last_offer_ts = now
     luna._will_spoke_ts = now
+    initiative.spent(luna, "a game offer", now)     # one of her few unprompted lines this hour
     luna.enqueue_prompt(GAME_OFFER_PROMPT, ttl=8.0, tag="luna (game offer)", priority=luna.IDLE_PRIORITY)
 
 

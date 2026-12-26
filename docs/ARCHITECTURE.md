@@ -63,9 +63,9 @@ The main body. Luna runs as her own VRChat player on the same PC as the user:
 | `chatbox_watch_loop` | Reads other players' chatbox bubbles with OCR, ignoring her own. |
 | `perception_loop` / `vision_refresh_loop` | Screenshots her window: YOLO for people (fast, local), cloud VLM (Gemini / Qwen) for "what do you see?". |
 | `conductor_loop` | The only place that speaks: takes one `LunaEvent` at a time from the queue (chat first, then events, then idle lines; each with a time limit), asks the brain, plays the voice and the action. |
-| `mind_loop` | Queues a thought of her own when it has been quiet. |
+| `mind_loop` | Queues a thought of her own when it has been quiet, if `initiative.py`'s hourly budget allows one. |
 | `body_loop` / `life_loop` | Idle motion, gestures while talking, playing actions. |
-| `autonomy_loop` | Her "will": picks skills (roam, approach, follow, chill) when nobody is talking to her. |
+| `autonomy_loop` | Her "will": picks skills (roam, approach, follow, chill) when nobody is talking to her, without an LLM request (`initiative.py`). |
 | `body_sense_loop` | Notices being stuck, seated or falling from her own avatar parameters. |
 | `account_guard_loop`, `_auto_mute_luna_tab_loop` | Housekeeping: keep the right accounts, keep her own VRChat's sound turned down. |
 
@@ -100,6 +100,7 @@ Supporting modules:
 | `turn_size.py` | Sizes every body-turn pulse from how fast she really turns (150 degrees a second measured, then learned from `radar_face.py`'s pulses): a turn is asked for in degrees, covers 80 % of it, and nothing under 12 degrees turns her. Her camera's bearing must hold on one side for 0.6 s first (`VRCHAT_TURN_SIZE`, `VRCHAT_TURN_DEG_S`). |
 | `stop_phrases.py` | What people say to make her stand still ("stop", "stay there", "don't follow me", "calm down"), and what is not an order to her at all ("I'll walk around for a while"). Used by `detect_movement_request` in `osc.py` (`VRCHAT_STOP_PHRASES`). |
 | `skills.py` | Small async routines her autonomy can choose; cancelled when someone talks to her. `engaged_skills` stops her wandering off while someone is in view or talked recently (`VRCHAT_STAY_ENGAGED`). |
+| `initiative.py` | Her initiative on scraps: picks her next goal with weighted dice (no LLM request; `VRCHAT_WILL_LLM=true` asks the LLM again) and keeps one budget for every line she says unprompted (`VRCHAT_INITIATIVE_PER_HOUR`, default 6; none while her brain is on a backup). |
 | `avatar_sense.py` | Listens on OSC 9003 for her avatar's parameters (contacts, Seated, Grounded, ...) and `/avatar/change`. |
 | `avatar_profile.py` | Reads VRChat's OSC config for her current avatar (`LocalLow/VRChat/VRChat/OSC/usr_*/Avatars/<id>.json`) so `osc.py` only sends parameters the avatar has, as the right type. Also loads our own notes per avatar, `platforms/vrchat/avatars/<avatar id>.json` (face numbers, hand parameters, touch sensors): a new avatar is a new file, and one without a file gets no face, finger or touch messages. Says once when VRChat's saved list is older than the avatar (it lacks new parameters until the owner resets it) and reloads by itself. Reloads on avatar change. |
 | `face.py` | Her `[emo:]` as a face on her avatar: one Int parameter picks an expression, shown for a few seconds and then back to the normal face with tracking eyes (`VRCHAT_FACE`). Pure; the emotion → face table is in the avatar file. |

@@ -22,7 +22,7 @@ import sys
 import threading
 
 # Tags that are running commentary, not something to act on. "[mic] (..." is a clip she threw away.
-DETAIL_TAGS = frozenset({"radar", "eyes", "latency", "legs", "turn", "queue", "group", "walls"})
+DETAIL_TAGS = frozenset({"radar", "eyes", "latency", "legs", "turn", "queue", "group", "walls", "will"})
 
 _TAG = re.compile(r"\s*\[([^\]]+)\](.*)", re.S)
 _HEARD = re.compile(r"\[[^\]]* heard [^\]]*\]")
