@@ -206,11 +206,21 @@ a, sent, clock = make()
 del sent[:]
 calm_for(aa.IDLE_AFTER_S + 0.3)
 assert sent == [(P, 1)], "the first one named"
-calm_for(aa.IDLE_SWAP_S - 2.0)
+low, high = aa.IDLE_SWAP_S
+assert (low, high) == (180.0, 300.0), "a few minutes on one idle, not a fixed beat"
+calm_for(low - 2.0)
+assert sent == [(P, 1)], "under three minutes: its turn is not over"
+calm_for(high - low + 3.0)
+assert sent == [(P, 1), (P, 12)], "within five minutes: straight to the next one (the avatar hands over between numbers)"
+os.environ["VRCHAT_AVATAR_IDLE_SWAP_S"] = "45"      # a fixed time of your own
+a, sent, clock = make()
+del sent[:]
+calm_for(aa.IDLE_AFTER_S + 0.3)
+calm_for(43.0)
 assert sent == [(P, 1)], "its turn is not over"
 calm_for(3.0)
-assert sent == [(P, 1), (P, 12)], "straight to the next one: the avatar hands over between numbers"
-calm_for(aa.IDLE_SWAP_S + 1.0)
+assert sent == [(P, 1), (P, 12)]
+calm_for(46.0)
 assert sent[-1] == (P, 1), "and round again; a name the avatar does not have is skipped"
 a.tick(calm=False)
 assert sent[-1] == (P, 0)

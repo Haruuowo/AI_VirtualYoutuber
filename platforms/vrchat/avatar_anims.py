@@ -23,7 +23,8 @@ VRCHAT_AVATAR_ANIMS=true     turn it on (default OFF: not yet tried in a live se
 VRCHAT_AVATAR_IDLE=<name>    an idle from the table (e.g. happy_idle) she falls into after a few calm
                              seconds; dropped the moment she talks, acts or walks. Empty = no idle.
                              Several, with commas (cute_idle,vroid_model_pose): she takes turns.
-VRCHAT_AVATAR_IDLE_SWAP_S=45 how long one idle stays before the next takes over (0 = never swap)
+VRCHAT_AVATAR_IDLE_SWAP_S=   how long one idle stays before the next takes over. Not set: somewhere between
+                             3 and 5 minutes, picked anew each time. A number = that many seconds; 0 = never.
 Console: `anim` lists them, `anim <name or number>` plays one (a loop stays until `anim off`).
 
 Pure: the caller hands in how to send a parameter and the clock; only changes are sent.
@@ -32,6 +33,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import time
 from dataclasses import dataclass, field
@@ -40,7 +42,7 @@ from pathlib import Path
 from platforms.vrchat.flags import env_flag
 
 TABLE_DIR = Path(__file__).resolve().parents[2] / "data" / "avatar_anims"
-IDLE_SWAP_S = 45.0          # with several idles named: one stays this long, then the next
+IDLE_SWAP_S = (180.0, 300.0)   # with several idles named: one stays 3 to 5 minutes, then the next
 IDLE_AFTER_S = 4.0          # calm for this long before the idle starts
 MODES = ("emote", "pose", "arms")
 _IDLE = "(idle)"            # who started what is playing: an action's name, the idle or the console
@@ -124,10 +126,11 @@ def for_avatar(data, avatar_id: str) -> AnimMap | None:
 
 
 def _idle_swap_s() -> float:
+    """Seconds this idle stays; 0 = it stays for good."""
     try:
-        return float(os.getenv("VRCHAT_AVATAR_IDLE_SWAP_S") or IDLE_SWAP_S)
-    except ValueError:
-        return IDLE_SWAP_S
+        return max(0.0, float(os.environ["VRCHAT_AVATAR_IDLE_SWAP_S"]))
+    except (KeyError, ValueError):
+        return random.uniform(*IDLE_SWAP_S)
 
 
 class AvatarAnims:
@@ -143,7 +146,7 @@ class AvatarAnims:
         self._until: float | None = None    # None = until someone stops it
         self._calm_since: float | None = None
         self._idle_turn = 0                 # which of the named idles is next
-        self._idle_since = 0.0
+        self._idle_until = 0.0
         self._sent: int | None = None
 
     @property
@@ -216,8 +219,7 @@ class AvatarAnims:
         if not idles:
             return
         if self.playing is not None:        # an idle is on: with several named, the next one after its turn
-            swap = _idle_swap_s()
-            if len(idles) > 1 and swap > 0 and now - self._idle_since >= swap:
+            if len(idles) > 1 and now >= self._idle_until:
                 self._next_idle(idles, now)
             return
         if self._calm_since is None:
@@ -228,7 +230,7 @@ class AvatarAnims:
     def _next_idle(self, idles: list, now: float):
         idle = idles[self._idle_turn % len(idles)]
         self._idle_turn += 1
-        self._idle_since = now
+        self._idle_until = now + (_idle_swap_s() or float("inf"))
         self._play(idle, _IDLE, None)
 
     def console(self, text: str) -> str | None:
