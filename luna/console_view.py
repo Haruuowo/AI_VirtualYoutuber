@@ -26,6 +26,9 @@ DETAIL_TAGS = frozenset({"radar", "eyes", "latency", "legs", "turn", "queue", "g
 
 _TAG = re.compile(r"\s*\[([^\]]+)\](.*)", re.S)
 _HEARD = re.compile(r"\[[^\]]* heard [^\]]*\]")
+# Lines that come through Python logging start with "[INFO logger.name] "; the real tag is after it.
+# Only INFO and DEBUG are looked through: a warning or an error is always shown.
+_LOGGED = re.compile(r"\s*\[(?:INFO|DEBUG) [\w.]+\] ")
 _LUNA_FIRST = re.compile(r"luna\b[^\[>]*\[[^\]]*\] > ")
 _LUNA_NEXT = re.compile(r"\s+\[[^\]]*\] > ")
 
@@ -41,7 +44,7 @@ def kind(line: str) -> str:
         return "them"
     if _LUNA_FIRST.match(line) or _LUNA_NEXT.match(line):
         return "luna"
-    m = _TAG.match(line)
+    m = _TAG.match(_LOGGED.sub("", line, count=1))
     if m:
         tag = m.group(1).strip().lower()
         if tag in DETAIL_TAGS or (tag == "mic" and m.group(2).startswith(" (")):

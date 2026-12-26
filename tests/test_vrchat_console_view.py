@@ -114,4 +114,14 @@ with tempfile.TemporaryDirectory() as d:
     assert fake.getvalue() == "[mic heard Kai] hello there\nluna [wave | happy] > Hi.\n", repr(fake.getvalue())
 print("log keeps everything OK")
 
+# -- lines that arrive through Python logging carry "[INFO logger.name]" in front of the real tag --
+assert console_view.kind("[INFO platforms.vrchat.group_talk] [group] Kai is person #4 (radar)") == "detail"
+assert console_view.kind("[DEBUG platforms.vrchat.osc] [radar] nearest head 1.4 m") == "detail"
+assert console_view.kind("[INFO platforms.vrchat.group_talk] started") == "other"          # no chatter tag: shown
+assert console_view.kind("[WARNING platforms.vrchat.group_talk] [group] lost her ears") == "other"   # trouble is always shown
+assert console_view.kind("[ERROR luna.brain] [queue] failed") == "other"
+_v = console_view.View(mode="chat")
+assert _v.feed("[INFO platforms.vrchat.group_talk] [group] Kai is person #4 (radar)\n") == "", "a logged detail line reached the typing window"
+print("logged detail lines hidden OK")
+
 print("\nALL CONSOLE VIEW CHECKS PASSED")
