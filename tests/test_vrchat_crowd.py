@@ -1,4 +1,6 @@
-"""Staying calm in a crowd: who she answers, what she only overhears, the room note (no audio, no VRChat)."""
+"""Staying calm in a crowd: who she answers, what she only overhears, the room note (no audio, no VRChat).
+These are the rules for a bigger room (4 or more other players). With 2-3 she takes part in the chat
+instead: tests/test_vrchat_circle.py."""
 import os
 import sys
 import types
@@ -9,9 +11,9 @@ from luna.brain import AIHandler  # noqa: E402
 from platforms.vrchat import crowd  # noqa: E402
 from platforms.vrchat import turn_taking as tt  # noqa: E402
 
-for key in ("VRCHAT_CROWD", "VRCHAT_CROWD_CONTEXT", "VRCHAT_CROWD_MIN"):
+for key in ("VRCHAT_CROWD", "VRCHAT_CROWD_CONTEXT", "VRCHAT_CROWD_MIN", "VRCHAT_CIRCLE", "VRCHAT_CIRCLE_MAX"):
     os.environ.pop(key, None)
-PLAYERS = ["Mika", "Zed", "Rin"]
+PLAYERS = ["Mika", "Zed", "Rin", "Bo"]   # four others: past the small circle, the calm rules apply
 ANON = "Someone nearby (voice A)"
 UNKNOWN = "Someone nearby"
 
@@ -44,12 +46,17 @@ print("one-on-one rules unchanged OK")
 
 # 2. Room size
 assert crowd.room_size(0) == "pair" and crowd.room_size(1) == "pair", "one friend = old behaviour"
-assert crowd.room_size(2) == "group" and crowd.room_size(4) == "group"
-assert crowd.room_size(5) == "crowd" and crowd.room_size(3, busy=0.7) == "crowd"
-assert crowd.room_size(3, busy=0.3) == "group"
+assert crowd.room_size(2) == "circle" and crowd.room_size(3) == "circle", "2-3 others: she takes part"
+assert crowd.room_size(4) == "group", "a bigger room: the calm rules below"
+assert crowd.room_size(5) == "crowd" and crowd.room_size(4, busy=0.7) == "crowd"
+assert crowd.room_size(4, busy=0.3) == "group"
 os.environ["VRCHAT_CROWD_MIN"] = "4"
 assert crowd.room_size(3) == "pair" and crowd.room_size(4) == "group"
 os.environ.pop("VRCHAT_CROWD_MIN")
+os.environ["VRCHAT_CIRCLE"] = "false"   # the small circle off: 2-3 others get the calm rules, as they did
+assert crowd.room_size(2) == "group" and crowd.room_size(4) == "group"
+assert crowd.room_size(3, busy=0.7) == "crowd" and crowd.room_size(3, busy=0.3) == "group"
+os.environ.pop("VRCHAT_CIRCLE")
 assert crowd.speaker_kind("Mika") == "name" and crowd.speaker_kind(ANON) == "anon"
 assert crowd.speaker_kind(UNKNOWN) == "unknown" and crowd.speaker_kind("Someone nearby (chatbox)") == "unknown"
 assert crowd.short_name(ANON) == "Voice A" and crowd.short_name(UNKNOWN) == "Someone"

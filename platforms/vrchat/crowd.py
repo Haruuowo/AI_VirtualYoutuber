@@ -17,6 +17,26 @@ players around, this module decides for each line she overhears:
 
 With one other player (or with this off) the old rules run unchanged (`Crowd.hear` with size "pair").
 
+A small circle (2-3 other players, size "circle"): the rules above are for a busy room, and made her
+far too shy for two or three people standing around her and chatting WITH her. There she takes part
+like anyone in the circle. A line is hers unless it is clearly for someone else:
+  * answered: her name; a greeting; a question, "you" or a request when nobody else is mid-exchange
+    (or the speaker stands in front of her); a question to everyone ("what should we do?"); talk
+    ABOUT her ("she's so short", "is she an AI?"); a reaction right after she spoke (8 s); the
+    answer to her own question; a line she let pass that is said again.
+  * not hers: it names someone else present (or her owner); it follows, within 6 s, a line that was
+    not for her (the other two are talking to each other) and she has not spoken since.
+  * joining in unprompted: after listening for 8 s and 2 lines of the others' talk she may add one
+    remark. At most one per 20 s; if nobody spoke to her after it, the next only after 45 s; a
+    plain reaction right after her own chime-in is not answered (she waits to be spoken to).
+  * spacing: at most 2 "probably for her" replies in a row (about her, reactions, chime-ins), and
+    none of those once she has spoken 5 times in the last minute (VRCHAT_CIRCLE_PER_MIN). Lines
+    clearly for her are always answered; one reply at a time bounds those (about 8 a minute).
+  * her replies have her normal length (no forced single sentence); the others' talk still rides
+    along as the short [Room: ...] note, so nothing here costs an extra AI call.
+VRCHAT_CIRCLE=false          -> no small circle: 2-3 players get the calm group rules, as before.
+VRCHAT_CIRCLE_MAX=3          -> most other players that still count as a small circle.
+
 VRCHAT_CROWD=false           -> off, old behaviour everywhere.
 VRCHAT_CROWD_CONTEXT=false   -> no [Room: ...] note (she still stays quiet for side talk).
 VRCHAT_CROWD_MIN=2           -> other players needed before group mode starts.
@@ -40,21 +60,34 @@ BUFFER_S = 90.0            # ...and for how long
 CONTEXT_LINES = 6          # most that ride along with one reply
 CONTEXT_LINE_CHARS = 90
 CONTEXT_CHARS = 420
+ALSO_LINES = 3             # lines said TO her that share one reply (one_reply.py); they count toward CONTEXT_CHARS
 ANSWER_SLOT_S = 12.0       # after she asks something, the next line is the answer
 PARTNER_S = 20.0           # she counts as mid-conversation with someone this long after replying
 PARTNER_CLOSE_S = 8.0      # a line this soon after her reply is very likely the follow-up
 PARTNER_ONLY_S = 10.0      # while this fresh, other known people must say her name to cut in
 UNSURE_ANSWER_S = 6.0      # can't tell who is answering her question: only a quick reply counts
 MAX_SOFT_CHAIN = 2         # "probably for her" replies in a row before she needs a clear sign again
-SOFT_REASONS = frozenset({"follow-up", "partner?", "answer?", "chime"})
+SOFT_REASONS = frozenset({"follow-up", "partner?", "answer?", "chime", "about her"})
 QUIET_BEFORE_S = 8.0       # "the room was quiet": nobody else spoke in this long
 REPEAT_S = 15.0            # someone repeating a line she ignored wants an answer
 BUSY_BLOCK = 0.8           # voices this much of the last 10 s: only her name gets through
 CHIME_S = {"group": 25.0, "crowd": 45.0}   # listening this long -> she may join in once
-IDLE_S = {"group": 20.0, "crowd": 30.0}    # room silence needed before she talks to herself
+IDLE_S = {"circle": 20.0, "group": 20.0, "crowd": 30.0}    # room silence needed before she talks to herself
 # Gap she waits for before replying. One-on-one uses the turn-taking values (one place to tune them)
-QUIET_S = {"pair": turn_taking.QUIET_S, "group": 1.1, "crowd": 1.4}
-MAX_WAIT_S = {"pair": turn_taking.MAX_WAIT_S, "group": 5.0, "crowd": 6.0}
+QUIET_S = {"pair": turn_taking.QUIET_S, "circle": 1.1, "group": 1.1, "crowd": 1.4}
+MAX_WAIT_S = {"pair": turn_taking.MAX_WAIT_S, "circle": 5.0, "group": 5.0, "crowd": 6.0}
+# A small circle (2-3 others): see the module docstring
+CIRCLE_EXCHANGE_S = 6.0      # a line this soon after one that was not for her = the others talking to each other
+CIRCLE_REACT_S = 8.0         # a line this soon after her own = a reaction to what she said
+CIRCLE_CHIME_S = 8.0         # listening this long (and CIRCLE_CHIME_LINES lines) -> she may join in
+CIRCLE_CHIME_LINES = 2
+CIRCLE_CHIME_EVERY_S = 20.0  # at most one unprompted remark per this long
+CIRCLE_CHIME_AGAIN_S = 45.0  # ... and this long when nobody spoke to her after the last one
+CIRCLE_PER_MIN = 5           # spoken this often in the last minute: only lines clearly for her
+_GREETINGS = frozenset("hi hello hey heya hiya yo sup howdy greetings morning evening".split())
+_ABOUT_HER = frozenset("she she's shes her hers herself ai bot robot vtuber".split())
+_GROUP_WORDS = frozenset("we us everyone everybody anyone anybody guys all yall y'all".split())
+_NOT_SIDE = frozenset({"too short to answer", "room too busy", "two in a row already"})
 
 _WORDS_RE = re.compile(r"[a-z0-9']+")
 _DIRECT_WORDS = frozenset("you your you're youre yours yourself".split())
@@ -79,6 +112,25 @@ def enabled() -> bool:
 
 def context_enabled() -> bool:
     return _flag("VRCHAT_CROWD_CONTEXT")
+
+
+def circle_enabled() -> bool:
+    return _flag("VRCHAT_CIRCLE")
+
+
+def _env_int(name: str, default: int, least: int) -> int:
+    try:
+        return max(least, int(os.getenv(name, "") or default))
+    except ValueError:
+        return default
+
+
+def circle_max() -> int:
+    return _env_int("VRCHAT_CIRCLE_MAX", 3, 2)
+
+
+def circle_per_min() -> int:
+    return _env_int("VRCHAT_CIRCLE_PER_MIN", CIRCLE_PER_MIN, 1)
 
 
 def min_others() -> int:
@@ -120,9 +172,12 @@ def short_name(speaker: str | None) -> str:
 
 
 def room_size(n_others: int, busy: float = 0.0) -> str:
-    """'pair' (old rules), 'group', or 'crowd'. n_others = players besides Luna and her owner."""
+    """'pair' (old rules), 'circle' (2-3 others, she takes part), 'group', or 'crowd'.
+    n_others = players besides Luna and her owner."""
     if not enabled() or n_others < min_others():
         return "pair"
+    if circle_enabled() and n_others <= circle_max():
+        return "circle"
     if n_others >= 5 or (n_others >= 3 and busy >= 0.6):
         return "crowd"
     return "group"
@@ -220,6 +275,11 @@ class Crowd:
         self._overheard_since_reply = 0
         self._listening_since: float | None = None        # start of the current stretch of only listening
         self._soft_chain = 0                              # "probably for her" replies in a row
+        self._side: tuple[float, str] | None = None       # (when, who) of the last line that was not for her
+        self._also: deque = deque(maxlen=ALSO_LINES)      # (ts, speaker, text) said to her, sharing her next reply
+        self._reply_times: deque = deque(maxlen=12)       # when she spoke lately (small circle: per minute)
+        self._last_why = ""                               # why she spoke last ("chime" = unprompted)
+        self._last_chime_ts = float("-inf")
 
     # -- listening --
 
@@ -227,6 +287,12 @@ class Crowd:
         """A line that was not for her (Kai talking with his friends): remembered as room talk only."""
         with self._lock:
             self._lines.append((now, speaker, text, False))
+
+    def also(self, speaker: str, text: str, now: float):
+        """A line that WAS for her but shares one reply with a later one (one_reply.py): it rides along
+        with her next reply, so she can pick it up in the same breath."""
+        with self._lock:
+            self._also.append((now, speaker, text))
 
     def hear(self, speaker: str, text: str, now: float, *, named: bool, size: str,
              players=(), busy: float = 0.0, near: bool = False,
@@ -237,7 +303,12 @@ class Crowd:
         if size == "pair":
             return _pair_decide(text, named, since_spoke, rng)
         with self._lock:
-            d = self._decide(speaker, text, now, named, size, players, busy, near)
+            if size == "circle":
+                d = self._decide_circle(speaker, text, now, named, players, busy, near)
+                if not d.speak and d.reason not in _NOT_SIDE:
+                    self._side = (now, speaker)
+            else:
+                d = self._decide(speaker, text, now, named, size, players, busy, near)
             self._lines.append((now, speaker, text, d.speak))
             if d.speak:
                 if d.reason in ("answer", "answer?"):
@@ -302,6 +373,59 @@ class Crowd:
             return Decision(True, "chime", False)
         return Decision(False, "room too busy" if blocked else "overheard, not said to her")
 
+    def _decide_circle(self, speaker, text, now, named, players, busy, near) -> Decision:
+        """2-3 people around her: a line is hers unless it is clearly for someone else (module docstring)."""
+        words = _words(text)
+        wordset = set(words)
+        kind = speaker_kind(speaker)
+        if named:
+            return Decision(True, "named", True)
+        if busy >= BUSY_BLOCK:
+            return Decision(False, "room too busy")
+        host = os.getenv("VRCHAT_HOST_NAME", "Kai").strip()
+        if mentions_other(text, [p for p in players or () if p != speaker] + [host]):
+            return Decision(False, "said to someone else")
+        in_a_row = self._soft_chain if now - self.last_reply_ts < PARTNER_S else 0
+        chatty = sum(1 for ts in self._reply_times if now - ts < 60.0) >= circle_per_min()
+        soft_ok = in_a_row < MAX_SOFT_CHAIN and not chatty
+        if self._asked is not None and now - self._asked[0] <= ANSWER_SLOT_S:
+            if kind != "unknown" and speaker_kind(self._asked[1]) != "unknown":
+                if speaker == self._asked[1]:
+                    return Decision(True, "answer", True)
+            elif now - self._asked[0] <= UNSURE_ANSWER_S and soft_ok:
+                return Decision(True, "answer?", False)
+        if words and words[0] in _GREETINGS and len(words) <= 6:
+            return Decision(True, "greeting", True)
+        if len(words) < 3:
+            return Decision(False, "too short to answer")
+        direct = is_direct(text)
+        if direct and any(now - ts <= REPEAT_S and _same_line(wordset, ws)
+                          and (who == speaker or kind == "unknown" or speaker_kind(who) == "unknown")
+                          for ts, ws, who in self._dropped):
+            return Decision(True, "repeated", False)
+        soft_no = "two in a row already" if in_a_row >= MAX_SOFT_CHAIN else "she has said plenty this minute"
+        if wordset & _ABOUT_HER:
+            return Decision(True, "about her", False) if soft_ok else Decision(False, soft_no)
+        # The other two talking to each other: the last line was not for her and she has not spoken since
+        side = (self._side is not None and now - self._side[0] <= CIRCLE_EXCHANGE_S
+                and self._side[0] > self.last_reply_ts and (kind == "unknown" or self._side[1] != speaker))
+        if direct:
+            if wordset & _GROUP_WORDS:
+                return Decision(True, "asked the group", True)
+            if not side or near:
+                return Decision(True, "direct", True)
+            return Decision(False, "they are talking to each other")
+        if not side and 0.0 < now - self.last_reply_ts < CIRCLE_REACT_S:
+            if self._last_why == "chime":
+                return Decision(False, "she just joined in")   # she waits to be spoken to
+            return Decision(True, "follow-up", False) if soft_ok else Decision(False, soft_no)
+        again = CIRCLE_CHIME_AGAIN_S if self._last_why == "chime" else CIRCLE_CHIME_EVERY_S
+        if (len(words) >= 4 and self._overheard_since_reply >= CIRCLE_CHIME_LINES
+                and self._listening_since is not None and now - self._listening_since >= CIRCLE_CHIME_S
+                and now - self._last_chime_ts >= again):
+            return Decision(True, "chime", False) if soft_ok else Decision(False, soft_no)
+        return Decision(False, "they are talking to each other" if side else "overheard, not said to her")
+
     # -- her own turns --
 
     def replied(self, user: str | None, now: float, asked: bool = False, world: bool = True,
@@ -317,6 +441,10 @@ class Crowd:
             self._asked = (now, user or UNKNOWN) if (asked and world) else None
             self._overheard_since_reply = 0
             self._listening_since = now
+            self._reply_times.append(now)
+            self._last_why = why
+            if why == "chime":
+                self._last_chime_ts = now
 
     def still_wanted(self, hard: bool, heard_ts: float, still_talking: bool, size: str) -> bool:
         """A line reaches the front of the queue: is a reply still right? (One reply per lull.)
@@ -338,17 +466,30 @@ class Crowd:
             with self._lock:
                 recent = [(s, t) for ts, s, t, to_her in self._lines
                           if not to_her and ts > self.last_reply_ts and now - ts <= BUFFER_S]
-            said, total = [], 0
+                also = [f'{short_name(s)}: "{t.strip()[:CONTEXT_LINE_CHARS]}"' for ts, s, t in self._also
+                        if ts > self.last_reply_ts and now - ts <= BUFFER_S]
+            said, total = [], sum(len(line) for line in also)
+            if also:
+                parts.append("[Also said to you just now (pick these up in the same reply if you can): "
+                             + " | ".join(also) + "]")
             for speaker, text in recent[-CONTEXT_LINES:]:
                 line = f'{short_name(speaker)}: "{text.strip()[:CONTEXT_LINE_CHARS]}"'
                 if total + len(line) > CONTEXT_CHARS:
                     break
                 said.append(line)
                 total += len(line)
-            if said:
+            if said and size == "circle":
+                parts.append("[Room: said around you just now, to each other (pick up on it only if it "
+                             "fits): " + " | ".join(said) + "]")
+            elif said:
                 parts.append("[Room: others nearby were talking to each other, NOT to you (background "
                              "only, don't answer these): " + " | ".join(said) + "]")
         count = f"{n_people} people" if n_people else "several people"
+        if size == "circle":   # she is one of the circle: her normal length, the guest by name
+            who = (f"You are answering {user}: use their name when it helps."
+                   if speaker_kind(user) == "name" else "You can't tell who said this, so don't use a name.")
+            parts.append(f"[Small group, {count} here, all chatting together. {who} Your normal length.]")
+            return "\n".join(parts)
         if speaker_kind(user) == "name":
             parts.append(f"[Group chat, {count} here. Answer {user} only, in ONE short sentence. "
                          f"Say their name if it makes clear who you're answering.]")

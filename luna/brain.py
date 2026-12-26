@@ -96,6 +96,11 @@ VALID_ACTIONS = {
 }
 
 
+class _ReplyDropped(BaseException):
+    """The body dropped this reply before anyone heard it (ticket.dropped). Not an error: it must
+    pass every `except Exception` below, so it never counts as a model failure or starts a failover."""
+
+
 class _SentenceStreamer:
     """
     Accumulates streamed LLM text and emits each finished sentence (cleaned, with its emotion)
@@ -434,20 +439,33 @@ class AIHandler:
         return messages
 
     def generate_response_stream(self, message, platform, username, on_sentence,
-                                 context: str | None = None) -> str | None:
+                                 context: str | None = None, ticket=None) -> str | None:
         """
         Streams the reply and calls on_sentence(text, emotion) for each finished, cleaned sentence
         as soon as it is complete, so TTS can start on sentence 1 while the LLM is still writing.
         Sets last_action / last_emotion from tags. Returns the full spoken reply (or None).
         Blocking: run it in a worker thread.
+        `ticket` (optional; platforms/vrchat/reply_guard.py): the body may drop a reply nobody has
+        heard yet. ticket.dropped stops the stream; ticket.settle() says whether it was heard in the
+        end. A dropped reply returns None and leaves no trace in memory, the turn that asked for
+        it included (it is asked again, with what was said meanwhile).
         """
         self.last_action = None
         self.last_emotion = None
+        before = self.memory[-1] if self.memory else None
         messages = self._prepare_messages(message, platform, username, context)
+        asked = self.memory[-1] if self.memory and self.memory[-1] is not before else None
+        tk = {"ticket": ticket} if ticket is not None else {}
         spoken: list[str] = []
         skipped: list[str] = []
 
+        def forget_turn():
+            if asked is not None and self.memory and self.memory[-1] is asked and asked.get("role") == "user":
+                self.memory.pop()
+
         def fresh_only(text: str, emotion: str):
+            if ticket is not None and ticket.dropped:
+                return
             # The prompt asks her not to repeat herself; this makes sure of it
             if self.variety.is_repeat(text):
                 skipped.append(text)
@@ -456,7 +474,8 @@ class AIHandler:
             on_sentence(text, emotion)
 
         try:
-            full = self._stream_llm(messages, fresh_only, max_tokens=REPLY_TOKENS, temperature=REPLY_TEMPERATURE)
+            full = self._stream_llm(messages, fresh_only, max_tokens=REPLY_TOKENS,
+                                    temperature=REPLY_TEMPERATURE, **tk)
             if skipped:
                 print(f"[AI] skipped a line she already said: {skipped[0][:50]}")
                 if not spoken:  # the whole reply was a rerun: ask once more for something new
@@ -465,12 +484,18 @@ class AIHandler:
                         {"role": "user", "content": "[System: you said exactly that a moment ago. Answer "
                                                     "again with something new and different, one short line.]"}]
                     self._stream_llm(retry, fresh_only, max_tokens=REPLY_TOKENS,
-                                     temperature=min(1.0, REPLY_TEMPERATURE + 0.25))
+                                     temperature=min(1.0, REPLY_TEMPERATURE + 0.25), **tk)
                 full = " ".join(spoken)
+        except _ReplyDropped:
+            forget_turn()
+            return None
         except Exception as e:
             print(f"AI generation error ({self.provider} / {self.model}): {e}")
             return None
         if not full:
+            return None
+        if ticket is not None and not ticket.settle():   # waits (at most until her first sound) to learn
+            forget_turn()                                # whether anyone heard it: dropped = never said
             return None
         self._remember_reply(message, username, full)
         return full
@@ -485,10 +510,14 @@ class AIHandler:
         if guard is not None:
             guard.note(reply)
 
-    def _stream_llm(self, messages, on_sentence, max_tokens=REPLY_TOKENS, temperature=REPLY_TEMPERATURE) -> str:
-        """Groq streaming with failover (only before the first sentence is out). Ollama: emit after completion."""
+    def _stream_llm(self, messages, on_sentence, max_tokens=REPLY_TOKENS, temperature=REPLY_TEMPERATURE,
+                    ticket=None) -> str:
+        """Groq streaming with failover (only before the first sentence is out). Ollama: emit after completion.
+        ticket.dropped (see generate_response_stream): the stream is closed and _ReplyDropped raised."""
         if self.provider == "ollama":
             raw = self._call_llm(messages, max_tokens=max_tokens, temperature=temperature)
+            if ticket is not None and ticket.dropped:
+                raise _ReplyDropped()
             streamer = _SentenceStreamer(self, on_sentence)
             streamer.feed(raw)
             return streamer.finish(truncated=False)
@@ -507,7 +536,11 @@ class AIHandler:
             try:
                 kwargs = self._groq_kwargs(target_model, messages, max_tokens, temperature)
                 finish = None
-                for chunk in self.client.chat.completions.create(stream=True, **kwargs):
+                stream = self.client.chat.completions.create(stream=True, **kwargs)
+                for chunk in stream:
+                    if ticket is not None and ticket.dropped:   # nobody will hear this reply: stop paying for it
+                        getattr(stream, "close", lambda: None)()
+                        raise _ReplyDropped()
                     if not chunk.choices:
                         continue
                     choice = chunk.choices[0]
