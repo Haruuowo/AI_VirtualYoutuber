@@ -51,6 +51,7 @@ from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
 from platforms.vrchat import body_fit, radar_log  # noqa: E402
 from platforms.vrchat import speech_check, talk_gate  # noqa: E402
 from platforms.vrchat import one_reply, reply_guard  # noqa: E402
+from platforms.vrchat import reflect  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
 from platforms.vrchat import stay_close  # noqa: E402
 from platforms.vrchat import personal_space  # noqa: E402
@@ -639,6 +640,7 @@ class LunaInVRChat:
             if text.lower() in ("quit", "exit"):
                 self.osc.stop_all()
                 self.osc.clear()
+                await reflect.before_exit(self)   # one last look back at the session, at most 4 s
                 os._exit(0)
             if text.lower() in ("restart", "reload", "rs"):
                 # Body stays in VRChat (the VR driver idles her until the new brain connects)
@@ -647,6 +649,7 @@ class LunaInVRChat:
                 self.osc.clear()
                 if self.use_ptt:
                     self.osc.client.send_message("/input/Voice", 0)
+                await reflect.before_exit(self)   # one last look back at the session, at most 4 s
                 sys.stdout.flush()
                 os._exit(RESTART_EXIT_CODE)
             if text.lower() in ("join", "join me", "follow me"):
@@ -655,6 +658,8 @@ class LunaInVRChat:
                 continue
             if text.lower() in ("toggle", "ptt", "mute", "ears"):
                 self.toggle_ear_mode()
+                continue
+            if await reflect.console(self, text):   # memory / undo <n> / reflect (reflect.py)
                 continue
             if text:
                 now = time.time()
@@ -2474,6 +2479,7 @@ class LunaInVRChat:
             if radar_log.enabled():                     # first live checks of her head sensors
                 asyncio.create_task(radar_log.record(self.avatar.get))
         asyncio.create_task(self.console_loop())
+        asyncio.create_task(reflect.quiet_loop(self))   # after-session look back (LUNA_REFLECT)
         self.osc.start_drive()
         asyncio.create_task(self.account_guard_loop())
         asyncio.create_task(self.perception_loop())

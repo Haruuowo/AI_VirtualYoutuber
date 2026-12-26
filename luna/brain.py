@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 from luna.filter import filter_response
 from luna.dataset_retriever import SassyDatasetRetriever, PersistentMemory
 from luna.variety import VarietyTracker
-from luna import endings, prompter, web_feed
+from luna import endings, prompter, reflection, web_feed
 
 load_dotenv()
 
@@ -228,6 +228,8 @@ class AIHandler:
         self.endings = endings.EndingGuard()  # no question handed back at the end (luna/endings.py)
         # This week's memes and topics, and quick lookups, through Groq's web search (luna/web_feed.py)
         self.web = web_feed.WebFeed() if web_feed.enabled() and self.provider != 'ollama' else None
+        # After a session she looks back once and updates what she remembers (luna/reflection.py)
+        self.reflection = reflection.make(self.long_term_memory, creator=self.creator_name)
         # One vibe per session (a new random mood every message made her personality jump around)
         self.session_mood = random.choice(self.moods)
 
@@ -432,8 +434,10 @@ class AIHandler:
             messages = self._build_messages(full_system)
             web = getattr(self, "web", None)
             found = web.lookup(query_str) if web is not None else None   # only for "did you hear..." lines
-            # Notes for this turn only: the room, a lookup, and who is speaking (never stored)
-            notes = [context, found, prompter.speaker_note(uname, host_name, platform, creator)]
+            refl = getattr(self, "reflection", None)
+            own = refl.note_for(uname) if refl is not None else None   # open promises, lessons to herself
+            # Notes for this turn only: the room, a lookup, her own notes, who is speaking (never stored)
+            notes = [context, found, own, prompter.speaker_note(uname, host_name, platform, creator)]
             context = "\n".join(n for n in notes if n) or None
         if context and messages and messages[-1].get("role") == "user":
             messages[-1] = {**messages[-1], "content": f"{context}\n{messages[-1]['content']}"}
@@ -510,6 +514,9 @@ class AIHandler:
         guard = getattr(self, "endings", None)
         if guard is not None:
             guard.note(reply)
+        refl = getattr(self, "reflection", None)
+        if refl is not None:
+            refl.heard(username, message, reply)   # this session's talk, for her look back afterwards
 
     def _stream_llm(self, messages, on_sentence, max_tokens=REPLY_TOKENS, temperature=REPLY_TEMPERATURE,
                     ticket=None) -> str:
