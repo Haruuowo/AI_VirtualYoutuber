@@ -314,6 +314,8 @@ def conversation(sim, luna, period=16.0):
 
 def run(sim, eye_contact_on=True, talk=True):
     """Runs the real LunaInVRChat.perception_loop against the simulation. Returns a summary dict."""
+    # "before" runs are the old body all the way: turn pulses with their old fixed seconds (turn_size.py)
+    os.environ["VRCHAT_TURN_SIZE"] = "true" if eye_contact_on else "false"
     clock = types.SimpleNamespace(time=lambda: sim.t, monotonic=lambda: sim.t)
     vl.time = vt.time = clock
 

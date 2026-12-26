@@ -40,7 +40,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from platforms.vrchat import head_radar
+from platforms.vrchat import head_radar, turn_size
 from platforms.vrchat.flags import env_flag
 
 log = logging.getLogger(__name__)
@@ -209,6 +209,7 @@ class RadarFace:
         turned = wrap(before - bearing) * self._side         # + = the way she meant to turn
         self._gained += abs(before) - abs(bearing)
         if turned > 2.0:
+            turn_size.learn(turned / seconds)            # her other turns are sized from the same speed
             seen = max(RATE_LO, min(RATE_HI, turned / (stick * seconds)))
             self.rate = 0.5 * self.rate + 0.5 * seen if self.measured else seen
             self.measured = True
@@ -274,11 +275,19 @@ def side_for(luna, side: float, searching: bool = False) -> float:
                 return 0.0
             return toward * (abs(bearing) / UNITS_DEG if searching else min(abs(side), abs(bearing) / UNITS_DEG))
         if searching and abs(bearing) > START_DEG:
-            return toward * max(abs(side), min(1.0, abs(bearing) / 90.0))
+            return toward * abs(bearing) / UNITS_DEG
         return side
     except Exception:
         log.debug("radar_face.side_for failed", exc_info=True)
         return side
+
+
+def drive_turn(luna, turn: float) -> float:
+    """The follow drive's turn stick (+ = right), as her camera wants it: 0.0 when her sensors say
+    that would turn her away from the head in front of her (the same rule as side_for)."""
+    if turn and side_for(luna, 9.0 if turn > 0 else -9.0) == 0.0:
+        return 0.0
+    return turn
 
 
 def nearest_m(luna) -> float | None:

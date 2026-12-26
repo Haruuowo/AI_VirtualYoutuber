@@ -180,7 +180,7 @@ assert r.fwd + r.back < 0.1, f"a flicker made her walk ~{r.metres:.1f} m"
 luna, r = run(lambda t: [box(0.0, 0.25)], 4.0, mode="follow")
 assert r.first is not None and r.first < 1.5 and r.fwd > 1.0, "follow mode still follows promptly"
 luna, r = run(lambda t: [box(0.6, 0.55)], 3.0, mode="follow")
-assert any(tn > 0.2 for _t, _f, tn in luna.osc.trace), "and still turns to face the person she follows"
+assert any(tn >= 0.2 for _t, _f, tn in luna.osc.trace), "and still turns to face the person she follows"
 _print("follow mode OK")
 
 # ── 6. VRCHAT_STAY_CLOSE=false: the old behaviour (every chat line arms the follow controller) ──

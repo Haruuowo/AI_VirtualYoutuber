@@ -322,9 +322,13 @@ class Body:
 
 
 async def _fake_sleep(d=0, *a, **k):
-    world = running["world"]
+    world, body = running["world"], running.get("body")
     for _ in range(max(1, round(d * 30))):
         world.step(clock["t"] - T0, 1 / 30)
+        if body is not None and world.pulse is None and body.drive[1]:      # the follow drive's own turn stick
+            world.heading += body.drive[1] * 150.0 / 30
+            world.swept += abs(body.drive[1]) * 150.0 / 30
+        world.worst = max(getattr(world, "worst", 0.0), abs(world.bearing()))
         clock["t"] += 1 / 30
     await _sleep(0)
 
@@ -352,7 +356,7 @@ def live(world, seconds=10.0, boxes=(), players=("Kai",), talked_ago=5.0, walkin
     vl.print = rf.print = lambda *a, **k: out.append(" ".join(str(x) for x in a))
     vl.detect_avatars_yolo = lambda _img: list(boxes(clock["t"] - T0) if callable(boxes) else boxes)
     luna = object.__new__(vl.LunaInVRChat)
-    body = luna.osc = Body(world)
+    body = luna.osc = running["body"] = Body(world)
     luna.use_vr, luna.thinking, luna.speaking, luna._bg_tasks = True, False, False, set()
     luna.world = types.SimpleNamespace(snapshot=lambda: {"mode": "follow" if walking else "roam", "players": list(players)})
     luna.last_user_activity = T0 - talked_ago
@@ -583,6 +587,60 @@ world = Spin(-161.4, dist=0.83, digital=True)                   # from there on 
 r = spin(world, 8.0, face=face, later=15.0)
 assert abs(r.end) <= rf.START_DEG and r.sides <= {-1}, f"she ends up facing them ({r.end:.0f} deg off)"
 _print(f"live recording replayed: {refused} forward pushes refused at 0.5-0.75 m, no turning away, then round to face them OK")
+
+
+# ── 13. Someone standing still 0.8 m in front of her, and a camera that only catches pieces of them ──
+# (the geometry of the live recording: 66 swings of about 66 degrees in five minutes). Her body turns
+# 150 degrees a second while a turn is held, as measured. LIMIT: in 30 s her body may rotate 40 degrees
+# in all and never have them more than 25 degrees off her front; with her head sensors, not at all.
+from platforms.vrchat import turn_size  # noqa: E402
+
+
+def pieces(world):
+    def boxes(t):
+        k = int(t / 0.75)
+        if k % 4 == 3 or 12.0 <= t < 15.5:              # the detector drops them; once long enough for a search
+            return []
+        b = world.bearing() + (24.0 if (k // 4) % 2 == 0 else -24.0)    # an arm on one side for 3 s, then the other
+        if abs(b) >= 44.0:
+            return []
+        cx = 320.0 + 320.0 * math.tan(math.radians(b))
+        return [(cx - 35.0, 0.0, cx + 35.0, 360.0, 0.5)]
+    return boxes
+
+
+def stand(sensors_on, follow=False, **env):
+    for key, value in env.items():
+        os.environ[key] = value
+    turn_size.forget()
+    world = Spin(0.0, dist=0.8, digital=True)
+    if not sensors_on:
+        world.appears = 1e9
+    try:
+        return live(world, 30.0, boxes=pieces(world), walking=follow)
+    finally:
+        for key in env:
+            os.environ.pop(key)
+
+
+turn_size.forget()
+os.environ["VRCHAT_TURN_DEG_S"] = "90"
+assert turn_size.deg_per_s() == 90.0
+os.environ.pop("VRCHAT_TURN_DEG_S")
+spin(Spin(120.0, digital=True))
+assert turn_size._learned is not None and 120.0 <= turn_size.deg_per_s() <= 180.0, \
+    f"her other turns learn her speed from the sensors' pulses: {turn_size.deg_per_s():.0f} deg/s"
+for follow in (False, True):
+    mode = "told to follow" if follow else "in a conversation"
+    old = stand(False, follow, VRCHAT_TURN_SIZE="false", VRCHAT_RADAR_FACE="false")
+    cam = stand(False, follow)
+    rad = stand(True, follow)
+    _print(f"  {mode}, 30 s: before: body rotated {old.world.swept:4.0f} deg, up to {old.world.worst:3.0f} deg off them | "
+           f"camera only: {cam.world.swept:3.0f} deg, up to {cam.world.worst:2.0f} off | with head sensors: {rad.world.swept:.0f} deg")
+    assert old.world.swept >= 45.0 and old.world.worst > 30.0, f"(the script must reproduce the swinging: {old.world.swept:.0f} deg)"
+    assert cam.world.swept <= 40.0 and cam.world.worst <= 25.0, f"camera only, {mode}: {cam.world.swept:.0f} deg, {cam.world.worst:.0f} off"
+    assert rad.world.swept == 0.0, f"with her head sensors she does not turn at all ({mode}): {rad.world.swept:.0f} deg"
+_print("stands facing someone 0.8 m away instead of swinging round OK")
 
 
 _print("\nALL RADAR-FACE CHECKS PASSED")
