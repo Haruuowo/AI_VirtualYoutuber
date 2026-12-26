@@ -61,6 +61,7 @@ from platforms.vrchat import turn_size  # noqa: E402
 from platforms.vrchat import wall_sense  # noqa: E402
 from platforms.vrchat import group_talk  # noqa: E402
 from platforms.vrchat import initiative  # noqa: E402
+from platforms.vrchat import lean_stare  # noqa: E402
 from platforms.vrchat import reply_wording  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
@@ -1875,6 +1876,7 @@ class LunaInVRChat:
                 else:
                     continue  # autonomy_loop() decides where she goes when nobody is around
 
+            action = lean_stare.swap(action, self.osc.anims, seen_recently)   # now and then she leans in and stares
             self.world.record_action(action)
             try:
                 await self.osc.perform(action)

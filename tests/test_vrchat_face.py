@@ -56,7 +56,7 @@ for emo in sorted(VALID_EMOTIONS):
         assert set(look.overlays) <= set(fmap.overlays.values()), (emo, look)
 assert all(look.face == 0 and not look.overlays for look in fmap.emotions["neutral"]), "neutral = normal face"
 assert set(fmap.emotions) == set(VALID_EMOTIONS), "no faces for emotions the brain cannot send"
-assert set(fmap.actions) <= VALID_ACTIONS, set(fmap.actions) - VALID_ACTIONS
+assert set(fmap.actions) <= VALID_ACTIONS | {"lean_stare"}, set(fmap.actions) - VALID_ACTIONS   # lean_stare: her body's own (lean_stare.py), not a brain tag
 assert len({look.face for look in fmap.emotions["happy"]}) >= 2, "happy has some variety"
 print(f"emotion coverage OK ({len(fmap.emotions)} emotions)")
 

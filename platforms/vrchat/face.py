@@ -172,15 +172,16 @@ class Face:
             self._wear(self._pick(emo, fmap.emotions[emo]), now, hold_s)
         return True
 
-    def gesture(self, action: str | None) -> bool:
-        """The face that goes with a gesture, where the avatar file names one."""
+    def gesture(self, action: str | None, hold_s: float | None = None) -> bool:
+        """The face that goes with a gesture, where the avatar file names one (hold_s: for this long
+        instead of the avatar's usual moment, e.g. as long as the gesture's animation plays)."""
         fmap = self.map
         act = (action or "").lower()
         if fmap is None or not enabled() or act not in fmap.actions:
             return False
         now = self._clock()
         with self._lock:
-            self._wear(self._pick("action:" + act, fmap.actions[act]), now, None)
+            self._wear(self._pick("action:" + act, fmap.actions[act]), now, hold_s)
         return True
 
     def release(self):

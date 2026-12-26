@@ -66,7 +66,7 @@ data = load_avatar_data(LUNA_AVATAR_ID)
 sec = data["anims"]
 assert sec["param"] == P
 acts = {k: v for k, v in sec["actions"].items() if not k.startswith("_")}
-assert acts and set(acts) <= VALID_ACTIONS, set(acts) - VALID_ACTIONS
+assert acts and set(acts) <= VALID_ACTIONS | {"lean_stare"}, set(acts) - VALID_ACTIONS   # lean_stare: her body's own (lean_stare.py), not a brain tag
 assert P in luna_params(data)[0], "with the switch on VRChat's list is checked for the parameter"
 os.environ["VRCHAT_AVATAR_ANIMS"] = "false"
 assert P not in luna_params(data)[0], "off: nobody is told a parameter is missing"
@@ -283,15 +283,15 @@ finally:
     os.environ.pop("VRCHAT_AVATAR_ANIMS", None)
 print("in her body OK")
 
-# -- her real avatar file: the wave stays her streamed open wave. The avatar's "vroid_greeting" holds the
-#    arm up and only turns the wrist (seen live 26 Dec: it reads as a pose, not a wave). --
+# -- her real avatar file: her wave is the avatar's VRoid greeting again. It only "held her arm up" while a
+#    second, arms-only layer held her arms (fixed in Unity 27 Dec; the owner saw the VRoid ones play right). --
 import json as _json
 _real = _json.loads((Path(__file__).resolve().parents[1] / "platforms" / "vrchat" / "avatars"
                      / "avtr_83698850-8939-4a3d-8eaf-ac3c710f950c.json").read_text(encoding="utf-8"))
-assert "wave" not in _real["anims"]["actions"], "her wave must be the streamed one, not an avatar animation"
+assert _real["anims"]["actions"].get("wave") == "vroid_greeting", "her wave is the avatar's VRoid greeting"
 assert _real["anims"]["actions"].get("squat_bounce") == "vroid_squat", "the other actions keep their animations"
 # her clap too: the avatar's stock clap (VRChat swaps in its own clip) was seen broken live on 26 Dec
 assert "clap" not in _real["anims"]["actions"], "her clap must be the streamed one, not the stock emote"
-print("her wave is the streamed one OK")
+print("her wave and clap in the avatar file OK")
 
 print("\nALL AVATAR ANIMATION CHECKS PASSED")

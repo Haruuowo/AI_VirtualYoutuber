@@ -466,6 +466,8 @@ class VRChatOSC:
         # and the streamed pose and finger shape below are not sent on top of it
         anim_s = self.anims.start(action, moving=self._walking()) if self.anims is not None else None
         if anim_s is not None:
+            if self.face is not None and not self.vr_tracker.speaking:
+                self.face.gesture(action, hold_s=anim_s)      # its face, for as long as the animation plays
             await asyncio.sleep(anim_s)
             self.anims.finish(action)
             return

@@ -35,6 +35,7 @@
     },
     "actions": {
       "_about": "The face for a gesture she makes while NOT talking (while she talks, the sentence's emotion decides).",
+      "lean_stare": ["O_O"],
       "wave": ["Big_Smile"],
       "clap": ["Joy"],
       "cheer": ["><_Happy"],
@@ -84,6 +85,8 @@
     "_about": "Full-body animations inside the avatar (avatar_anims.py, VRCHAT_AVATAR_ANIMS, off by default). One synced Int picks one: 0 = none, N = animation N. What the avatar holds is in data/avatar_anims/<avatar id>.json, written by Unity (LunaAnimSetup). Here: which of her EXISTING action tags plays which animation by name; an action not listed, or naming an animation the avatar lacks, moves the streamed way as before. To give an action back its streamed gesture, delete its line.",
     "param": "Luna/Anim",
     "actions": {
+      "wave": "vroid_greeting",
+      "lean_stare": "lean_stare",
       "squat_bounce": "vroid_squat",
       "finger_gun": "vroid_shoot",
       "spin": "vroid_spin",
