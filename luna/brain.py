@@ -273,6 +273,7 @@ class AIHandler:
             self.model = model or groq_model()
             self.primary_model = self.model
             self._primary_retry_at = 0.0
+            self.groq_out_at = 0.0   # when every Groq pool last refused (0 = Groq answers); initiative.py reads it
             from groq import Groq
             # max_retries=0 ensures instant (<0.1s) failover across Groq model pools on 429
             self.client = Groq(api_key=os.getenv('GROQ_API_KEY'), max_retries=0)
@@ -428,6 +429,7 @@ class AIHandler:
                         self.model = target_model
                         if target_model != self.primary_model:
                             self._primary_retry_at = time.time() + PRIMARY_RETRY_AFTER_S
+                    self.groq_out_at = 0.0
                     return text
                 except Exception as e:
                     last_err = e
@@ -438,6 +440,8 @@ class AIHandler:
                         continue
                     raise
 
+            if last_err is not None:
+                self.groq_out_at = time.time()      # every Groq pool refused: a backup answers from here
             cloud = gemini_backup.ask(messages, max_tokens, temperature)    # the extra pool (gemini_backup.py)
             if cloud is not None:
                 text = (self._trim_truncated(cloud[0]) or "") if cloud[1] else cloud[0]
@@ -666,6 +670,7 @@ class AIHandler:
                     self.model = target_model
                     if target_model != self.primary_model:
                         self._primary_retry_at = time.time() + PRIMARY_RETRY_AFTER_S
+                self.groq_out_at = 0.0
                 return full
             except Exception as e:
                 last_err = e
@@ -680,6 +685,7 @@ class AIHandler:
                     continue
                 raise
         if last_err is not None:
+            self.groq_out_at = time.time()      # every Groq pool refused: a backup answers from here
             if ticket is not None and ticket.dropped:
                 raise last_err      # nobody is waiting for this reply: no backup is asked for it
             cloud = gemini_backup.ask(messages, max_tokens, temperature)    # the extra pool (gemini_backup.py)

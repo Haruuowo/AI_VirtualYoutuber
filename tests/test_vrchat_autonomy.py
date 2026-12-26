@@ -1,5 +1,6 @@
 """Luna's will: goal picking, skill running, interruption and gates (no VRChat, no network)."""
 import asyncio
+import os
 import sys
 import time
 import types
@@ -9,6 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import platforms.vrchat.vrchat_luna as vl  # noqa: E402
 from luna.brain import AIHandler  # noqa: E402
 from platforms.vrchat import skills as sk  # noqa: E402
+
+os.environ["VRCHAT_WILL_LLM"] = "true"      # this suite is about the LLM goal pick (default: initiative.py)
+for _key in ("VRCHAT_INITIATIVE_BUDGET", "VRCHAT_INITIATIVE_PER_HOUR", "VRCHAT_INITIATIVE_GAP_S"):
+    os.environ.pop(_key, None)
 
 # 1. pick_goal parses the model's JSON and rejects anything unusable
 ai = object.__new__(AIHandler)
