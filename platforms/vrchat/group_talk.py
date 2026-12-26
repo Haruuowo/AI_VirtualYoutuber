@@ -37,7 +37,7 @@ from __future__ import annotations
 import logging
 import time
 
-from platforms.vrchat import people
+from platforms.vrchat import people, turn_size
 from platforms.vrchat.attention import Attention, Focus
 from platforms.vrchat.people import Circle, Sight, call_name
 
@@ -222,7 +222,8 @@ class GroupTalk:
         self._turned = (focus.key, now)
         side = focus.bearing / 34.0
         print(f"[group] turning {'right' if side > 0 else 'left'} to where {call_name(focus.name or 'they')} stood")
-        await luna.osc.turn(speed=0.5 if side > 0 else -0.5, duration=min(0.7, 0.3 + 0.3 * abs(side)))
+        # sized in degrees from how fast she really turns (turn_size.py), like face_speaker's own turn
+        await luna.osc.turn(*turn_size.pulse(focus.bearing, (0.5 if side > 0 else -0.5, min(0.7, 0.3 + 0.3 * abs(side)))))
 
     def _say_ties(self) -> None:
         ties = self.circle.ties()
