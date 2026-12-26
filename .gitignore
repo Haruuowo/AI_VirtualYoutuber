@@ -46,6 +46,11 @@ data/luna_motion.tmp
 data/luna_last_launch.json
 data/luna_trends.json
 data/long_term_memory.backup.json
+# Her after-session look back (luna/reflection.py): notes, change log, day count, best lines
+data/luna_reflection.json
+data/luna_reflection_day.json
+data/luna_memory_changes.jsonl
+data/luna_best_lines.jsonl
 data/logs/
 
 # Motion paths exported from Unity (trial; third-party motion data, not redistributed)

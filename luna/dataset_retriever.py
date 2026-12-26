@@ -11,6 +11,7 @@ import json
 import math
 import random
 import re
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -120,6 +121,27 @@ class SassyDatasetRetriever:
         return "\n".join(lines)
 
 
+def swap_entry(items: list, before, after, at: int | None = None, back: list | None = None) -> int | None:
+    """One edit of a list of entries, in place: add `after` (at the end, or at `at`), replace the entry
+    equal to `before` with `after`, or remove it. `back` ([[place, entry], ...]) is put back in as well.
+    Returns the place, or None (nothing touched) when `before` is not in the list."""
+    place = None
+    if before is not None:
+        place = next((k for k, item in enumerate(items) if item == before), None)
+        if place is None:
+            return None
+        if after is not None:
+            items[place] = after
+        else:
+            del items[place]
+    elif after is not None:
+        place = len(items) if at is None else max(0, min(int(at), len(items)))
+        items.insert(place, after)
+    for k, entry in sorted(back or [], key=lambda pair: pair[0]):
+        items.insert(max(0, min(int(k), len(items))), entry)
+    return place
+
+
 class PersistentMemory:
     """Lightweight JSON-backed episodic memory for facts about Kai & VRChat players."""
 
@@ -156,7 +178,8 @@ class PersistentMemory:
         removed, kept = [], []
         for f in self.facts:
             m = re.match(r"^[^:]{1,40}: (.+)$", f.get("fact", ""), re.DOTALL)
-            if not f.get("friend") and m and not self.worth_remembering(m.group(1)):
+            if (not f.get("friend") and f.get("src") != "reflection" and m
+                    and not self.worth_remembering(m.group(1))):
                 removed.append(f["fact"])
             else:
                 kept.append(f)
@@ -191,7 +214,13 @@ class PersistentMemory:
             except Exception:
                 self.facts = []
 
+    _write_lock = threading.RLock()   # the reply thread and the look back never write the file at once
+
     def _save(self):
+        with self._write_lock:
+            self._write()
+
+    def _write(self):
         # Separate caps so friend entries never push personal facts out
         friends = [f for f in self.facts if f.get("friend")][-self.MAX_FRIENDS:]
         facts = [f for f in self.facts if not f.get("friend")][-self.MAX_FACTS:]
@@ -236,6 +265,21 @@ class PersistentMemory:
             if not any(f.get("fact", "").lower() == entry.lower() for f in self.facts):
                 self.facts.append({"user": user, "fact": entry, "ts": int(time.time())})
                 self._save()
+
+    def change(self, before: dict | None, after: dict | None, at: int | None = None,
+               back: list | None = None) -> tuple[int, list] | None:
+        """One change from her after-session look back (luna/reflection.py), through the same file and
+        the same caps as every other fact: add `after`, put `after` in place of `before`, or take
+        `before` out. `at` / `back` are for taking a change back: where the entry returns, and what the
+        caps had pushed out. Returns (place, [[place, entry] pushed out now]); None = `before` is gone."""
+        with self._write_lock:
+            place = swap_entry(self.facts, before, after, at, back)
+            if place is None:
+                return None
+            was = list(self.facts)
+            self._save()
+            kept = {id(f) for f in self.facts}
+            return place, [[k, f] for k, f in enumerate(was) if id(f) not in kept]
 
     def get_context_block(self, query: str = "", limit: int = 5) -> str:
         if not self.facts:
