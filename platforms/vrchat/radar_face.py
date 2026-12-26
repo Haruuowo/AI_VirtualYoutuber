@@ -261,7 +261,8 @@ def side_for(luna, side: float, searching: bool = False) -> float:
       (Close up her camera sees an arm or a shoulder at the edge of the picture, or nothing, and used
       to swing her 60 to 90 degrees away from someone standing 0.7 m in front of her.)
     - Several people: a search takes the sensors' side when the nearest head is well off her forward;
-      a turn to someone she can see is left alone (the nearest head may be someone else)."""
+      a turn to someone she can see is left alone (the nearest head may be someone else).
+      (Which head is whose, with several people: group_talk.radar_says, asked in steer below.)"""
     try:
         near = _fix_near(luna)
         if near is None:
@@ -313,13 +314,17 @@ def steer(luna, now: float, found: bool) -> bool:
         near = (found and now - getattr(luna, "_lock_since", 0.0) >= 1.0
                 and ((getattr(luna, "_raw_hr", None) or 0.0) >= NEAR_HR or (look is not None and look.cut)))
         wrong = getattr(world, "wrong_account", None)
+        # Two or more people around her: is the nearest head her target's? (group_talk.py) True: it IS
+        # them, as with one other person. False: she is with someone her camera has, no turning away.
+        grp = getattr(luna, "group", None)
+        say = grp.radar_says(now) if grp is not None else None
         turn = face.update(
             now, face.read(), tracker.head_yaw() if luna.use_vr else 0.0,
-            others=len(world.snapshot().get("players") or ()),
+            others=1 if say else len(world.snapshot().get("players") or ()),
             in_convo=now - getattr(luna, "last_user_activity", 0.0) < CONVO_S,
             camera_deg=luna._target_bearing() * UNITS_DEG if found else None, camera_near=near,
             busy=osc._move_lock.locked(),
-            hold=bool(getattr(luna, "is_seated", False)) or bool(wrong is not None and wrong()))
+            hold=bool(getattr(luna, "is_seated", False)) or bool(wrong is not None and wrong()) or say is False)
         for line in face.news():
             print(f"[turn] {line}")
         if not face.steering():

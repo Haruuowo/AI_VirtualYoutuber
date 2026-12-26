@@ -17,12 +17,26 @@ top of it has its own switch: VRCHAT_GROUP_GAZE=false.
 The numbers are not people: on real avatars the detector keeps dropping and re-finding the same
 body. eye_contact.py decides when a new number is her person again (`adopt`) and asks for her
 person to be remembered longer than anyone else (`keep_id`); VRCHAT_EYE_CONTACT=false turns both off.
+
+People standing next to each other (`strict`, switched on by eye_contact.py, off: VRCHAT_EYE_STRICT=false).
+A number used to move to any box within a fifth of her view, so when two people 110-150 px apart both
+dropped out and one came back, that one got the other's number (and with it their name). In strict mode:
+  - a body that was standing still when the detector lost it keeps its place for `ghost_keep_s`, and
+    only a box at that place is taken for it (`ghost_jump`); a box at someone else's place is theirs;
+  - while her own body turns, everyone in view slides sideways together: that common slide is worked
+    out first, so two people do not swap numbers; if nothing in view anchors it, remembered places
+    are dropped rather than guessed.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
 Box = tuple[float, float, float, float]  # x1, y1, x2, y2 (pixels)
+
+GHOST_AFTER_S = 0.6     # strict: unseen this long, a track is a remembered place, not a moving body
+STOOD_SPEED = 0.25      # strict: lost while crossing her view faster than this (view widths / s): they left
+STOOD_OFFSET = 0.7      # strict: ...or lost further out than this (0 = centre, 1 = edge): they left
+SLIDE_TOL = 0.05        # strict: boxes within this of a common slide (share of view width) agree with it
 
 
 def _iou(a: Box, b: Box) -> float:
@@ -46,6 +60,8 @@ class Track:
     vx: float = 0.0          # centre velocity, px/s (smoothed)
     seen_now: bool = True    # matched in the latest frame
     first_seen: float = field(default=0.0)
+    stood: bool = False      # strict: was standing still, well inside her view, when last seen
+    stale: bool = False      # strict: her body turned with nothing to anchor it: this place is no longer known
 
     @property
     def cx(self) -> float:
@@ -65,6 +81,9 @@ class PersonTracker:
         self.lock_changed = False             # True on the frame a new person was locked
         self.keep_id: int | None = None       # this track is remembered for keep_s instead (eye_contact.py)
         self.keep_s = 0.0
+        self.strict = False                   # people standing close keep their own numbers (see the top of this file)
+        self.ghost_keep_s = 8.0               # strict: how long someone who stood still keeps their place
+        self.ghost_jump = 0.09                # strict: only a box this close to that place is them (share of view width)
         self._next_id = 1
         self._last_t: float | None = None
 
@@ -78,16 +97,31 @@ class PersonTracker:
         dt = 0.0 if self._last_t is None else max(0.0, min(1.0, now - self._last_t))
         self._last_t = now
         dets = [tuple(float(v) for v in b[:4]) for b in boxes]
+        strict = self.strict
         preds: list[Box] = []
         for tr in self.tracks:
             unseen = now - tr.last_seen
             move = shift_px + tr.vx * min(dt, 0.5) * (1.0 if unseen < 0.6 else 0.0)
             x1, y1, x2, y2 = tr.box
             preds.append((x1 + move, y1, x2 + move, y2))
+            if strict and tr.seen_now:      # about to be lost? note whether they were standing still
+                tr.stood = (abs(tr.vx) <= STOOD_SPEED * frame_w
+                            and abs(tr.cx - frame_w / 2.0) <= STOOD_OFFSET * frame_w / 2.0)
             tr.seen_now = False
+        ghosts = [strict and now - tr.last_seen > GHOST_AFTER_S for tr in self.tracks]
+        if strict and turning:
+            slide = self._common_slide(preds, dets, ghosts, frame_w)
+            if slide is None:               # nothing in view says how far the room slid
+                for tr, ghost in zip(self.tracks, ghosts):
+                    tr.stale = tr.stale or ghost
+            elif slide:
+                preds = [(p[0] + slide, p[1], p[2] + slide, p[3]) for p in preds]
 
         pairs = []
         for ti, p in enumerate(preds):
+            if ghosts[ti] and self.tracks[ti].stale:
+                continue  # her body turned since: where they stood is no longer known
+            limit = self.ghost_jump if ghosts[ti] else max_jump
             pcx, pa = (p[0] + p[2]) / 2.0, _area(p)
             for di, d in enumerate(dets):
                 ratio = _area(d) / pa
@@ -95,8 +129,10 @@ class PersonTracker:
                     continue  # a much closer/farther body is a different person
                 dist = abs((d[0] + d[2]) / 2.0 - pcx) / max(1.0, frame_w)
                 iou = _iou(p, d)
-                if iou < 0.1 and dist > max_jump:
+                if iou < 0.1 and dist > limit:
                     continue
+                if strict and iou < 0.1 and self._someone_elses_place(d, ti, preds, dist * frame_w, frame_w):
+                    continue  # a jump onto the spot where another body stands (whatever size its box was)
                 pairs.append((iou + 0.5 * (1.0 - dist / max(max_jump, 1e-6)), ti, di))
         if not pairs and len(dets) == 1:
             # She knows of one person and sees one box of about that size: the same person, however
@@ -117,7 +153,7 @@ class PersonTracker:
                 tr.vx = max(-frame_w, min(frame_w, tr.vx + 0.5 * residual / gap))
             else:
                 tr.vx = 0.0
-            tr.box, tr.last_seen, tr.seen_now = d, now, True
+            tr.box, tr.last_seen, tr.seen_now, tr.stale = d, now, True, False
             tr.hits += 1
         for di, d in enumerate(dets):
             if di not in used_d:
@@ -127,9 +163,55 @@ class PersonTracker:
         for ti, tr in enumerate(self.tracks[:len(preds)]):
             if not tr.seen_now:
                 tr.box = preds[ti]
-        self.tracks = [t for t in self.tracks if now - t.last_seen < (
-            max(self.forget_after_s, self.keep_s) if t.id == self.keep_id else self.forget_after_s)]
+        self.tracks = [t for t in self.tracks if now - t.last_seen < self._remember_s(t)]
         return self.tracks
+
+    def _remember_s(self, t: Track) -> float:
+        keep = self.forget_after_s
+        if t.id == self.keep_id:
+            keep = max(keep, self.keep_s)
+        if self.strict and t.stood and not t.stale:
+            keep = max(keep, self.ghost_keep_s)
+        return keep
+
+    def _someone_elses_place(self, det: Box, ti: int, preds: list[Box], own_gap: float, frame_w: float) -> bool:
+        """Is this box standing on another track's place, nearer to it than to track `ti`?"""
+        cx, reach = (det[0] + det[2]) / 2.0, self.ghost_jump * frame_w
+        for qi, q in enumerate(preds):
+            if qi == ti or self.tracks[qi].stale:
+                continue
+            gap = abs((q[0] + q[2]) / 2.0 - cx)
+            if gap <= reach and gap < own_gap:
+                return True
+        return False
+
+    def _common_slide(self, preds: list[Box], dets: list[Box], ghosts: list[bool], frame_w: float) -> float | None:
+        """Her body is turning, so everyone in view slid sideways by the same amount: the slide that
+        puts the most bodies seen a moment ago onto a box. None when nothing anchors it (fewer than
+        two bodies agree, and it is not simply one body and one box)."""
+        live = [p for p, ghost in zip(preds, ghosts) if not ghost]
+        if not live or not dets:
+            return None
+        tol = SLIDE_TOL * frame_w
+
+        def fits(p: Box, slide: float) -> bool:
+            cx = (p[0] + p[2]) / 2.0 + slide
+            return any(0.45 < _area(d) / _area(p) < 2.2 and abs((d[0] + d[2]) / 2.0 - cx) <= tol for d in dets)
+
+        best, best_n = 0.0, 0
+        for p in live:
+            for d in dets:
+                if not 0.45 < _area(d) / _area(p) < 2.2:
+                    continue
+                slide = (d[0] + d[2]) / 2.0 - (p[0] + p[2]) / 2.0
+                if abs(slide) > self.turn_jump * frame_w:
+                    continue
+                n = sum(fits(q, slide) for q in live)
+                if n > best_n or (n == best_n and abs(slide) < abs(best)):
+                    best, best_n = slide, n
+        if best_n >= 2 or (best_n == 1 and len(live) == 1 and len(dets) == 1):
+            return best
+        return None
 
     def adopt(self, person_id: int, track: Track) -> None:
         """`track` is the person known as `person_id` (the caller decided so): it takes over that

@@ -55,6 +55,7 @@ from platforms.vrchat import stay_close  # noqa: E402
 from platforms.vrchat import personal_space  # noqa: E402
 from platforms.vrchat import radar_face  # noqa: E402
 from platforms.vrchat import turn_size  # noqa: E402
+from platforms.vrchat import group_talk  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat import eye_contact  # noqa: E402
@@ -276,6 +277,8 @@ class LunaInVRChat:
         # Her person stays her person when the detector blinks (eye_contact.py)
         self.eye_contact = (eye_contact.EyeContact(self.person_tracker, self.group_gaze)
                             if eye_contact.enabled() else None)
+        # Two or three people around her: whose body is whose, and her one target (group_talk.py)
+        self.group = group_talk.make(self)
         self.crowd = crowd.Crowd() if crowd.enabled() else None
         self.quiet = quiet_mode.QuietMode()   # "stop talking" works (quiet_mode.py)
         self._others_spoke_ts = 0.0           # last time a player other than Kai was heard in the room
@@ -533,7 +536,8 @@ class LunaInVRChat:
     def _on_heard(self, ev: LunaEvent):
         self.enqueue(ev)
         if ev.heard and getattr(self, "face_speaker_enabled", False):
-            self._bg(self.face_speaker(ev.user))  # look at them right away, not only once she replies
+            self._bg(self.face_speaker(ev.user, named=is_luna_mentioned(ev.text),   # look at them right away,
+                                       since=ev.timing.get("spoke_end")))           # not only once she replies
 
     # ── Face whoever is talking ────────────────────────────────────────────
 
@@ -552,8 +556,11 @@ class LunaInVRChat:
         for name, ox, _top in tags:
             if not self.world.is_self(name):
                 self._nametag_seen[name.lower()] = (ox - head_yaw / 34.0, now)
+        if getattr(self, "group", None) is not None:
+            self.group.tags(tags, head_yaw, now)
 
-    async def face_speaker(self, user: str, offset_x: float | None = None, role: str = "addressed") -> bool:
+    async def face_speaker(self, user: str, offset_x: float | None = None, role: str = "addressed",
+                           named: bool = False, since: float | None = None) -> bool:
         """Lock her eyes on the person who is talking to her. Uses where their nametag was last read
         (or `offset_x`, e.g. their chat bubble). If they're out of view, turns toward the side they
         were last seen on. Returns True if she locked onto someone.
@@ -561,6 +568,10 @@ class LunaInVRChat:
         pt = getattr(self, "person_tracker", None)
         if pt is None or not self.face_speaker_enabled or self.world.wrong_account():
             return False
+        if getattr(self, "group", None) is not None:
+            done = await self.group.face(user, offset_x, role, named, since)
+            if done is not None:
+                return done   # two or more people around her: her one target decides (group_talk.py)
         now = time.time()
         name = self._nametag_for(user)
         key = (name or user or "?").lower()
@@ -1407,6 +1418,8 @@ class LunaInVRChat:
             self._adopted = ec.reacquire(now, w, one_on_one=len(self.world.snapshot()["players"]) == 1, turning=turning)
             if self._adopted:
                 print(f"[eyes] person #{ec.person_id} again: a new box where they stood took their number")
+        if getattr(self, "group", None) is not None:
+            self.group.frame(now, w, h, head_yaw, turning)   # in a group: her person is her target's body
         self._nearest_hr = max(((t.box[3] - t.box[1]) / h for t in pt.tracks if t.seen_now), default=None)
         gg = getattr(self, "group_gaze", None)
         if gg is not None:
