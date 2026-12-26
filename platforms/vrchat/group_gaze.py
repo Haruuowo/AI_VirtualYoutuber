@@ -12,6 +12,9 @@ tracker (it only decides `tracker.locked_id`; the tracker still does the trackin
 - While listening she glances at the others now and then and comes back to her person; during her
   own sentence she looks at her partner at the start and at the end.
 - `someone_in_front()`: is somebody standing right in front of her.
+- With two or more others around, group_talk.py owns the choice of her person (`attend()`), stops a
+  nearer body from taking over while her person's box is out (`keep_home_until`) and says whose
+  turn the next glance is (`glance_chooser`). None of the three does anything unless it is used.
 
 VRCHAT_GROUP_GAZE=false -> off: the caller uses the PersonTracker directly (the old behaviour).
 Pure logic: all time comes in through `now`, all randomness through `rng`.
@@ -68,11 +71,25 @@ class GroupGaze:
         self._looking: int | None = None      # what target() last put in tracker.locked_id
         self._hard = False                    # next target() must report lock_changed
         self._frame_h = 360.0
+        self.keep_home_until = 0.0            # until then her person is not replaced when their box is lost
+        self.glance_chooser = None            # callable(list of track ids) -> the id to glance at, or None
 
     @property
     def glancing(self) -> bool:
         """True while her eyes are on a glance away from her person (listening or mid-sentence)."""
         return self._glance_id is not None
+
+    @property
+    def glance_id(self) -> int | None:
+        """The body her eyes are glancing at right now (None: they are on her person)."""
+        return self._glance_id
+
+    def attend(self, track_id: int, role: str | None, now: float) -> None:
+        """Her person is this body, by someone who knows who it is (group_talk.py): no name lookup,
+        no waiting for the current hold. role as in look_at(), or None for 'simply her person'."""
+        if track_id != self.home_id or ROLES.get(role, 0) != self.role:
+            self._home(track_id, role, now)
+        self.pending = None
 
     def eligible(self, frame_h: float | None = None) -> list[Track]:
         """Visible people worth looking at. A lone box always counts, however small."""
@@ -158,6 +175,11 @@ class GroupGaze:
             if now - asked < PENDING_MAX_AGE_S and any(t.id == tid for t in elig):
                 self._home(tid, role, now)
         home = tr.get(self.home_id)
+        if now < self.keep_home_until and (home is None or not home.seen_now):
+            # She knows where her person is and it is not one of these boxes: nobody takes their place
+            self._glance_id = self._next_glance = self._looking = None
+            tr.lock_changed = False
+            return None
         if home is None or now - home.last_seen >= tr.lose_after_s:  # nobody yet, or her person left
             self.role, self.answering, self.hold_until, home = 0, False, 0.0, None
             if elig:
@@ -210,6 +232,9 @@ class GroupGaze:
 
     def _start_glance(self, others: list[Track], until: float, mid: bool) -> None:
         pick = next((t for t in others if t.id == self._heard), None)  # whoever just made a sound
+        if pick is None and self.glance_chooser is not None:          # group_talk.py: whose turn it is
+            want = self.glance_chooser([t.id for t in others])
+            pick = next((t for t in others if t.id == want), None)
         if pick is None:                                              # else take turns, nearest first
             pick = max([t for t in others if t.id != self._last_glance] or others, key=_area)
         self._heard = None
