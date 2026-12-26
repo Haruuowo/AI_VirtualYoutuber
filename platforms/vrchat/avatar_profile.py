@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from platforms.vrchat import avatar_anims
+from platforms.vrchat import avatar_anims, wall_sense
 from platforms.vrchat.face import FaceMap
 from platforms.vrchat.flags import env_flag
 from platforms.vrchat.hands import HandMap
@@ -152,7 +152,7 @@ def load_avatar_data(avatar_id: str, root: Path | None = None) -> dict | None:
 
 
 def touch_sensors(data: dict | None) -> dict[str, str]:
-    """Contact parameters on the avatar that mean a touch: parameter name -> headpat | boop | slap."""
+    """Contact parameters on the avatar that mean a touch: parameter name -> headpat | boop | slap | hug."""
     sensors = ((data or {}).get("touch") or {}).get("sensors") or {}
     return {str(k): str(v).lower() for k, v in sensors.items() if not str(k).startswith("_")}
 
@@ -166,7 +166,7 @@ def luna_params(data: dict | None) -> tuple[list[str], list[str]]:
     anim_param = avatar_anims.param_for(data)      # only with VRCHAT_AVATAR_ANIMS on
     if anim_param and anim_param not in sets:
         sets.append(anim_param)
-    reads = list(touch_sensors(data)) + [str(n) for n in (data or {}).get("reads") or ()]
+    reads = list(touch_sensors(data)) + wall_sense.params(data) + [str(n) for n in (data or {}).get("reads") or ()]
     return sets, list(dict.fromkeys(reads))
 
 

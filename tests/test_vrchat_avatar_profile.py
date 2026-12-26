@@ -85,8 +85,10 @@ print("set_param skip + coerce OK")
 luna_data = load_avatar_data(LUNA_AVATAR_ID)
 sets, reads = luna_params(luna_data)
 assert sets[0] == "Luna/Face" and {"Luna/HandL", "Luna/HandR"} <= set(sets), sets
-assert all(r.startswith("Radar/") for r in reads) and len(reads) == 6, reads
-assert touch_sensors(luna_data) == {}, "her avatar has no touch sensors built yet"
+assert sum(r.startswith("Radar/") for r in reads) == 6 and sum(r.startswith("Wall/") for r in reads) == 4, reads
+assert touch_sensors(luna_data) == {"Touch/Headpat": "headpat", "Touch/Boop": "boop", "Touch/Slap": "slap",
+                                    "Touch/Hug": "hug"}, "her four touch sensors"
+assert set(touch_sensors(luna_data)) <= set(reads), "VRChat's saved list is checked for them"
 assert touch_sensors({"touch": {"sensors": {"Contact/Head": "Headpat", "_note": "x"}}}) == {"Contact/Head": "headpat"}
 assert luna_params(None) == ([], []) and touch_sensors(None) == {}
 sent.clear()

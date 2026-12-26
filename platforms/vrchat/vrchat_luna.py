@@ -58,6 +58,7 @@ from platforms.vrchat import stay_close  # noqa: E402
 from platforms.vrchat import personal_space  # noqa: E402
 from platforms.vrchat import radar_face  # noqa: E402
 from platforms.vrchat import turn_size  # noqa: E402
+from platforms.vrchat import wall_sense  # noqa: E402
 from platforms.vrchat import group_talk  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
@@ -271,6 +272,7 @@ class LunaInVRChat:
         self.personal_space = personal_space.for_avatar(self.avatar, self.osc.vr_tracker.head_yaw if self.use_vr else None)
         if self.personal_space is not None:
             self.osc.forward_gate = self.personal_space.gate
+        wall_sense.attach(self)     # the wall rays on her avatar: self.walls (steering only with VRCHAT_WALLS)
         # Her head sensors turn her to face someone beside or behind her (radar_face.py)
         self.radar_face = radar_face.make(self.avatar.get)
         # In a group: who gets her eyes and for how long (group_gaze.py), when she answers or just
@@ -1287,6 +1289,7 @@ class LunaInVRChat:
         data = load_avatar_data(avatar_id)
         self.osc.set_avatar(profile, data)  # no profile = unknown avatar: send everything
         self.touch.set_sensors(touch_sensors(data))
+        wall_sense.wear(self, data)
         self.avatar_watch.loaded(avatar_id, profile, data)
         if profile is None:
             # VRChat writes a brand-new avatar's config a moment after switching: look again once
@@ -1330,6 +1333,7 @@ class LunaInVRChat:
         """Back off and turn away from whatever she walked into."""
         seen_recently = time.time() - getattr(self, "_last_person_seen_ts", 0.0) < 3.0
         side = (1.0 if self._last_seen_offset_x >= 0 else -1.0) if seen_recently else random.choice((-1.0, 1.0))
+        side = wall_sense.unstick_side(self, side)      # toward open space when her wall rays know where it is
         await self.osc.move(vertical=-0.6, duration=0.5)
         await self.osc.turn(*turn_size.pulse(90.0 * side, (0.6 * side, 0.7)))
 
@@ -2490,6 +2494,7 @@ class LunaInVRChat:
             fit_body(startup_avatar_id())
             self.avatar.on_avatar_change(fit_body)
         if self.avatar.start(self.loop):
+            asyncio.create_task(wall_sense.loop(self))     # her wall rays: [walls] lines
             touch = touch_enabled()
             if touch:
                 self.touch.attach(self.avatar)

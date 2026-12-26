@@ -113,6 +113,7 @@ class VRChatOSC:
     face: Face | None = None
     hands: Hands | None = None
     anims: avatar_anims.AvatarAnims | None = None   # animations inside her avatar (avatar_anims.py)
+    walls = None        # wall_sense.WallSense: the wall rays on her avatar (a step into a wall becomes a turn)
     # personal_space.py: (forward stick, now, walking by sight) -> the forward stick she may push
     forward_gate = None
 
@@ -468,6 +469,14 @@ class VRChatOSC:
             await asyncio.sleep(anim_s)
             self.anims.finish(action)
             return
+        walls = self.walls
+        if walls is not None and action in ("walk_forward", "curious_approach", "wander_step"):
+            away = walls.turn_instead(time.time())      # a wall or an edge right in front of her (VRCHAT_WALLS)
+            if away:
+                from platforms.vrchat import turn_size
+                side = 1.0 if away > 0 else -1.0
+                await self.turn(*turn_size.pulse(away, (0.55 * side, 0.5)))
+                return
         # Trigger matching 6-DOF VR Head & Hand pose in driver_luna.dll (if running in VR mode)
         pose_dur = POSE_SECONDS.get(action, 2.6)
         if self.vr_tracker.speaking and action in self.vr_tracker.HOLD_POSES:
@@ -527,7 +536,7 @@ class VRChatOSC:
         elif action == "wander_step":
             # Casual autonomous stroll: turn toward a new angle, walk a few steps
             from platforms.vrchat import turn_size      # a new heading 30-90 degrees off, not half a circle
-            turn_dir = random.choice([-1.0, 1.0])
+            turn_dir = (walls.wander_side(time.time()) if walls is not None else 0.0) or random.choice([-1.0, 1.0])   # toward open space
             await self.turn(*turn_size.pulse(random.uniform(30.0, 90.0) * turn_dir, (0.55 * turn_dir, random.uniform(0.35, 0.9))))
             await asyncio.sleep(0.15)
             await self.move(vertical=0.75, duration=random.uniform(0.9, 1.8))

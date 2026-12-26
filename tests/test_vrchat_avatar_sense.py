@@ -155,9 +155,10 @@ async def reactor_checks():
         assert kind.emotion in fmap.emotions, f"touch '{kind.name}' asks for a face she has"
     print("touch face is a moment OK")
 
-    # 3c. Sensors come from the avatar file. Hers has none yet, so nothing reacts; and the old
-    #     avatar's parameter names mean nothing any more
-    assert touch_sensors(load_avatar_data(LUNA_AVATAR_ID)) == {}
+    # 3c. Sensors come from the avatar file: hers has four, each a kind she knows a reaction for,
+    #     and a reactor that was given none does nothing
+    hers = touch_sensors(load_avatar_data(LUNA_AVATAR_ID))
+    assert set(hers.values()) == {"headpat", "boop", "slap", "hug"} and set(hers.values()) <= set(TOUCHES), hers
     luna = make_luna()
     bare = TouchReactor(luna)
     for name in ("Headpat", "Boop", "Slap", HEAD):

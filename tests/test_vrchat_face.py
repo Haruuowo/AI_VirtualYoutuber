@@ -253,7 +253,7 @@ OLD_LIST = [param(n, "Bool") for n in ("Face/Cheek", "Face/Sweat", "Face/Tear", 
                                        "Face/HeartEye", "Cos/Shoes")] + [
     param("VelocityMagnitude", "Float", settable=False)]                    # saved before the re-publish
 NEW_LIST = OLD_LIST + [param(PARAM, "Int"), param("Luna/HandL", "Int"), param("Luna/HandR", "Int")] + [
-    param(n, "Float", settable=False) for n in data.get("reads", [])]
+    param(n, "Float", settable=False) for n in luna_params(data)[1]]     # head radar, touch sensors, wall rays
 
 osc_root = Path(tempfile.mkdtemp()) / "OSC"
 cfg = write_config(osc_root, LUNA_AVATAR_ID, NEW_LIST)

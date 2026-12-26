@@ -95,8 +95,18 @@
   },
 
   "touch": {
-    "_about": "Contact receivers on the avatar that mean someone touched her: avatar parameter name -> headpat | boop | slap (touch.py). None are built yet; add them here once they exist in Unity.",
-    "sensors": {}
+    "_about": "Contact receivers on the avatar that mean someone touched her: avatar parameter name -> headpat | boop | slap | hug (touch.py). Built in Unity by Assets/Editor/LunaSensorSetup.cs: other players only, local only, not synced. Headpat: top of her head, 10 cm sphere, hands and fingers. Boop: nose tip, 2.5 cm, fingers. Slap: cheeks and mouth, 7.5 cm, a hand arriving faster than 1.2 m/s. Hug: chest, 11 cm, another player's torso.",
+    "sensors": {"Touch/Headpat": "headpat", "Touch/Boop": "boop", "Touch/Slap": "slap", "Touch/Hug": "hug"}
+  },
+
+  "walls": {
+    "_about": "VRChat raycasts on the avatar against the world only (wall_sense.py; steering behind VRCHAT_WALLS, off by default). Built by LunaSensorSetup.cs on the avatar's root, 0.83 m above her feet. Each reports 0..1 of its length (1 = nothing hit). deg: off straight ahead, + to her right. floor_m: where the floor ray meets level ground. These numbers MUST match the Unity script.",
+    "rays": {
+      "F": {"param": "Wall/F_Ratio", "max_m": 3.0, "deg": 0},
+      "L": {"param": "Wall/L_Ratio", "max_m": 3.0, "deg": -40},
+      "R": {"param": "Wall/R_Ratio", "max_m": 3.0, "deg": 40},
+      "D": {"param": "Wall/D_Ratio", "max_m": 2.0, "floor_m": 1.025}
+    }
   },
 
   "reads": ["Radar/R", "Radar/L", "Radar/U", "Radar/D", "Radar/F", "Radar/B"]
