@@ -62,6 +62,7 @@ from platforms.vrchat import wall_sense  # noqa: E402
 from platforms.vrchat import group_talk  # noqa: E402
 from platforms.vrchat import initiative  # noqa: E402
 from platforms.vrchat import lean_stare  # noqa: E402
+from platforms.vrchat import gemini_ears, local_ears  # noqa: E402
 from platforms.vrchat import reply_wording  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
@@ -794,9 +795,20 @@ class LunaInVRChat:
             except Exception as e:
                 if "429" in str(e) or "rate_limit" in str(e).lower():
                     self._groq_stt_cooldown_until = time.time() + STT_RATE_LIMIT_PAUSE_S
-                    spell.limited(time.time(), STT_RATE_LIMIT_PAUSE_S)
+                    spell.limited(time.time(), STT_RATE_LIMIT_PAUSE_S,
+                                  backup=local_ears.shared().label() if local_ears.shared().ready() else "")
                 else:
                     log.warning("Groq Whisper STT failed (%s); falling back to Google STT", e)
+        own = local_ears.shared()       # Whisper on this PC (local_ears.py): judged exactly like Groq's answer
+        if own.ready():
+            prompt = self._stt_prompt(hint=check.wants_hint(clip) if check else True)
+            heard = own.hear(audio_data.get_raw_data(convert_rate=16000, convert_width=2), prompt)
+            if heard is not None:
+                text = heard["text"]
+                stock = text.lower() in self._WHISPER_NOISE or hearing.is_prompt_echo(text, prompt)
+                if check:
+                    return check.judge(text, clip, heard, heard["model"], stock=stock)
+                return "" if stock else text
         import speech_recognition as sr
         if rec is None:
             # WASAPI world-ears path has no Recognizer of its own
@@ -806,6 +818,10 @@ class LunaInVRChat:
                 self._fallback_recognizer = rec
         if check and check.skip_backup(clip):
             return ""   # by its sound not Kai, and the backup recogniser could not tell us otherwise
+        if gemini_ears.available():     # whole sentences where Google hears a word or two (gemini_ears.py)
+            text = gemini_ears.hear(audio_data.get_wav_data(convert_rate=16000, convert_width=2), [HOST_NAME])
+            if text is not None:
+                return check.judge(text, clip, None, "gemini") if check else text
         try:
             text = rec.recognize_google(audio_data)
         except sr.UnknownValueError:
@@ -906,6 +922,8 @@ class LunaInVRChat:
     def start_all_ears(self):
         """Starts listening to your microphone and to what her own VRChat plays (the players around her)."""
         self._start_vrc_talk_and_hotkey_monitor()
+        local_ears.shared().warm()      # her own recogniser loads in the background (local_ears.py)
+        gemini_ears.arm()               # and Gemini may be asked when that one is not there (gemini_ears.py)
         mic_dev = os.getenv("VRCHAT_LISTEN_DEVICE", "").strip()
         threading.Thread(
             target=self._start_stt_listener,

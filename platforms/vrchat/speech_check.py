@@ -100,6 +100,7 @@ METER_TALKING = 0.45  # ... above this = he was talking, however quiet the clip 
 OWN_VOICE = 0.45      # share of the clip during which Luna herself was talking
 BACKUP_QUIET_DB = 12.0   # on the backup recogniser: this far under his usual loudness = not him
 BACKUP_BRIEF_S = 0.2     # ... and less sound than this = not worth sending
+NO_FIGURES = ("google", "gemini")   # recognisers that give no confidence figures: the backup's stricter rules
 SKIP_SAY_S = 30.0        # clips not sent to the backup recogniser: one console line per this long
 FOR_HER = frozenset({"luna", "lunar", "stop", "wait", "quiet", "hush", "shut", "enough", "hey", "listen"})
 
@@ -392,8 +393,8 @@ class MicCheck:
         if stock or not text or bare:
             self._record("stock" if text else "nothing", bare, text, clip, figures, model)
             return ""
-        backup = model == "google" and backup_enabled()
-        model_why = model_doubts(text, figures, whisper=model != "google")
+        backup = model in NO_FIGURES and backup_enabled()
+        model_why = model_doubts(text, figures, whisper=model not in NO_FIGURES)
         sound_why = sound_doubts(clip, self.usual.value(), self._evidence)
         if backup:
             doubt = backup_doubt(clip, self.usual.value(), self._evidence, text)
@@ -412,7 +413,7 @@ class MicCheck:
         if clip is not None and proper and not own and clip.sound_s >= BRIEF_S:
             self.usual.note(clip.level_db)   # a proper sentence of his: this is how loud he is
         self._record("heard", "", text, clip, figures, model)
-        if model == "google" and cut_short(text):
+        if model in NO_FIGURES and cut_short(text):
             return text + "..."              # the backup wrote down part of it (hearing.cut_short)
         return text
 

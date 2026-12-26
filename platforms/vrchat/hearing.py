@@ -52,11 +52,16 @@ class BackupSpell:
         self.since = 0.0
         self._answers = 0
 
-    def limited(self, now: float, retry_s: float = 30.0):
+    def limited(self, now: float, retry_s: float = 30.0, backup: str = ""):
+        """backup: what she listens with meanwhile, when it is not Google (e.g. her own recogniser)."""
         self._answers = 0
         if self.active:
             return
         self.active, self.since = True, now
+        if backup:
+            self.out(f"[ears] Groq speech-to-text is rate limited: she is listening with {backup} until "
+                     f"Groq answers again (tried every {retry_s:.0f} s).")
+            return
         self.out("[ears] Groq speech-to-text is rate limited: she is on the backup recogniser (Google) until "
                  f"Groq answers again (tried every {retry_s:.0f} s). It hears less well, and far-away or "
                  "quiet sound is ignored meanwhile.")
