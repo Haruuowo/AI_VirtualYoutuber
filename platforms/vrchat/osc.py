@@ -68,7 +68,7 @@ EMOTION_GESTURE = {
 # her avatar file, and perform() waits this many seconds so two gestures never overlap.
 GESTURE_SECONDS = {"wave": 2.4, "clap": 2.4, "point": 2.2, "cheer": 2.6, "dance": 5.2, "blush": 2.4,
                    "headpat": 2.2, "boop": 1.8, "sassy_react": 1.6, "stick": 2.2, "stare_smug": 0.4,
-                   "cutesy_idle": 0.3}
+                   "cutesy_idle": 0.3, "finger_gun": 2.6}
 # Fixed steps and turns: action -> (VRChatOSC method, its arguments)
 FIXED_STEPS = {
     "walk_forward": ("move", dict(vertical=0.85, duration=1.6)),

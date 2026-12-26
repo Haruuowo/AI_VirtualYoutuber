@@ -133,12 +133,13 @@ class VirtualVRPoseController:
         self._clips = clips
         if clips is None and motion_clips.enabled():
             found = motion_clips.load_clips()
-            # Which clip is her wave and which her idle: VRCHAT_CLIP_WAVE / VRCHAT_CLIP_IDLE (file names, no .json)
-            wave = (os.getenv("VRCHAT_CLIP_WAVE") or "").strip() or motion_clips.DEFAULT_ACTIONS["wave"]
+            # Which clip each action plays and which she idles with: VRCHAT_CLIP_<ACTION> / VRCHAT_CLIP_IDLE
             idle = (os.getenv("VRCHAT_CLIP_IDLE") or "").strip() or motion_clips.DEFAULT_IDLE
-            self._clips = motion_clips.ClipPlayer(found, idle=idle, actions={"wave": wave}) if found else None
+            actions = motion_clips.action_clips()
+            self._clips = motion_clips.ClipPlayer(found, idle=idle, actions=actions) if found else None
+            used = ", ".join(f"{a} = {k}" for a, k in sorted(actions.items()) if k in found)
             print("[body] Unity motion clips: " + (", ".join(sorted(found)) or "none found in data/motion_clips")
-                  + f" (wave = {wave}, idle = {idle})")
+                  + f" (idle = {idle}; {used or 'no action has a clip'})")
         # Natural movement (natural_motion.py); False = the old one-speed poses. Off: VRCHAT_NATURAL_MOTION=false
         self.natural = natural_motion.enabled() if natural is None else bool(natural)
         self._rng = rng or random.Random()
@@ -470,8 +471,9 @@ class VirtualVRPoseController:
             r_pitch, r_yaw, r_roll = 65.0, 0.0, -wave_x * 160.0
             l_x, l_y, l_z = -0.23, 1.16, -0.07
 
-        elif act in ("point", "stick"):
-            # Extend right arm straight forward at the user (or wave/bonk with her stick!)
+        elif act in ("point", "stick", "finger_gun"):
+            # Extend right arm straight forward at the user (or wave/bonk with her stick!). A finger gun
+            # is the same arm with another hand shape (hands.py), unless its clip is there (motion_clips.py)
             h_roll = -10.0
             h_z = -0.04
             bob = math.sin(dt * 8.0) * 0.05 if act == "stick" else math.sin(dt * 4.0) * 0.02

@@ -155,6 +155,60 @@ def sample_poses(fit=None, eye=None):
     return rows
 
 
+# Motion-capture clips (motion_clips.py): clip file -> the action it would play for, how long that action
+# lasts, the moments to look at, and the code-made pose to compare with (None = there is none).
+CLIP_TRIALS = (("vroid_wave", "wave", 2.6, (0.6, 1.3, 2.0), "wave"),
+               ("vroid_peace", "peace", 2.6, (0.6, 1.3, 2.0), None),
+               ("vroid_gun", "finger_gun", 2.6, (0.6, 1.2, 1.9), "point"),
+               ("vroid_squat", "squat_bounce", 2.4, (0.5, 1.0, 1.9), "squat_bounce"),
+               ("vroid_show", "show", 4.0, (0.9, 1.9, 3.3), None),
+               ("vroid_spin", "spin", 5.0, (1.5, 2.6, 3.6), None))
+
+
+def sample_clips(body, folder, idle="vroid_pose", eye=None):
+    """Her clips the way the live stream plays them (clip, then the body fit), next to the code-made pose."""
+    from platforms.vrchat import motion_clips
+    eye = default_eye_height() if eye is None else eye
+    found = motion_clips.load_clips(folder)
+    rows = []
+
+    def add(name, floats):
+        rows.append({"name": name, "group": "clip", "f": [round(float(v), 5) for v in floats[:21]]})
+
+    def controller(player):
+        vr = VirtualVRPoseController(natural=True, rng=random.Random(3), clips=player)
+        vr.eye_height = eye
+        vr.set_body_fit(body)
+        t, _ = _run(vr, T0, 0.1)
+        _quiet(vr)
+        return vr, t
+
+    if idle in found:
+        vr, t = controller(motion_clips.ClipPlayer(found, idle=idle, actions={}))
+        begin = t
+        for moment in (1.2, 2.4, 3.9, 6.0):
+            t, f = _run(vr, t, begin + moment - t)
+            add(f"{idle}@{moment}", f)
+        vr, t = controller(None)
+        t, f = _run(vr, t, 3.0)
+        add("code_idle", f)
+    for key, act, seconds, moments, code in CLIP_TRIALS:
+        if key not in found:
+            continue
+        for name, player, action in ((key, motion_clips.ClipPlayer(found, idle=idle, actions={act: key}), act),
+                                     ("code_" + str(code), None, code)):
+            if action is None:
+                continue
+            vr, t = controller(player)
+            t, _ = _run(vr, t, 1.0)
+            begin = t
+            vr.current_action, vr.action_started, vr.action_until = action, begin, begin + seconds
+            for moment in (moments if player is not None else moments[1:2]):
+                t, f = _run(vr, t, begin + moment - t)
+                add(f"{name}@{moment}" if player is not None else name, f)
+    return rows
+
+
 def bench_settings(body, eye=None, show=(), hide=()):
     """What the Unity half needs to know about the avatar and about VRChat's handling of her controllers
     (the same numbers the body fit works with, so the bench and the fit cannot disagree)."""
@@ -249,8 +303,9 @@ def print_metrics(rows, only=None):
         print(f"{row['name']:22s} | " + " | ".join(cells))
 
 
-def make_sheet(folder, out, only=None, views=None, cell_w=300, title=""):
-    """One picture: a column per pose, a row per view, from the pictures Unity rendered into `folder`."""
+def make_sheet(folder, out, only=None, views=None, cell_w=300, title="", wrap=0):
+    """One picture: a column per pose, a row per view, from the pictures Unity rendered into `folder`.
+    `wrap` > 0 starts a new band of rows after that many poses."""
     from PIL import Image, ImageDraw, ImageFont
     folder = Path(folder)
     solved = json.loads((folder / "solved.json").read_text(encoding="utf-8-sig"))
@@ -262,7 +317,10 @@ def make_sheet(folder, out, only=None, views=None, cell_w=300, title=""):
     cell_h = round(cell_w * first.height / first.width)
     head = 30 if title else 0
     label_h = 22
-    sheet = Image.new("RGB", (cell_w * len(names), head + (cell_h + 0) * len(views) + label_h), (245, 246, 248))
+    wrap = wrap if wrap > 0 else len(names)
+    bands = [names[i:i + wrap] for i in range(0, len(names), wrap)]
+    band_h = cell_h * len(views) + label_h
+    sheet = Image.new("RGB", (cell_w * min(wrap, len(names)), head + band_h * len(bands)), (245, 246, 248))
     draw = ImageDraw.Draw(sheet)
     try:
         font = ImageFont.truetype("arial.ttf", 15)
@@ -271,11 +329,13 @@ def make_sheet(folder, out, only=None, views=None, cell_w=300, title=""):
         font = big = ImageFont.load_default()
     if title:
         draw.text((8, 4), title, fill=(20, 20, 30), font=big)
-    for c, name in enumerate(names):
-        for r, view in enumerate(views):
-            img = Image.open(folder / f"{_safe(name)}_{view}.png").convert("RGB").resize((cell_w, cell_h), Image.LANCZOS)
-            sheet.paste(img, (c * cell_w, head + r * cell_h))
-        draw.text((c * cell_w + 6, head + len(views) * cell_h + 3), name, fill=(20, 20, 30), font=font)
+    for b, band in enumerate(bands):
+        top = head + b * band_h
+        for c, name in enumerate(band):
+            for r, view in enumerate(views):
+                img = Image.open(folder / f"{_safe(name)}_{view}.png").convert("RGB").resize((cell_w, cell_h), Image.LANCZOS)
+                sheet.paste(img, (c * cell_w, top + r * cell_h))
+            draw.text((c * cell_w + 6, top + len(views) * cell_h + 3), name, fill=(20, 20, 30), font=font)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     sheet.save(out)
     return sheet.size
@@ -295,6 +355,12 @@ def main(argv=None) -> int:
     p.add_argument("--hide", default="", help="comma-separated renderer objects to switch off for the pictures")
     p.add_argument("--eye", type=float, default=None, help="streamed eye height (default: what the live stream uses)")
     p.add_argument("--out", required=True)
+    c = sub.add_parser("clips", help="write the poses her motion clips give, next to the code-made ones")
+    c.add_argument("--fit", required=True)
+    c.add_argument("--clips", default=None, help="folder of clip files (default: data/motion_clips)")
+    c.add_argument("--idle", default="vroid_pose")
+    c.add_argument("--hide", default="")
+    c.add_argument("--out", required=True)
     s = sub.add_parser("sheet", help="contact sheet from the Unity pictures")
     s.add_argument("--dir", required=True)
     s.add_argument("--out", required=True)
@@ -303,6 +369,7 @@ def main(argv=None) -> int:
     s.add_argument("--views", default=None)
     s.add_argument("--cell", type=int, default=300)
     s.add_argument("--title", default="")
+    s.add_argument("--wrap", type=int, default=0, help="poses per band (default: all in one)")
     m = sub.add_parser("metrics", help="numbers from what Unity solved")
     m.add_argument("--dir", required=True)
     m.add_argument("--torso", default=None, help="<name>_torso.json from the Unity bench")
@@ -321,9 +388,22 @@ def main(argv=None) -> int:
         print(f"wrote {len(data['poses'])} poses ({data['note']}, streamed eye {data['stream_eye']:.3f} m, "
               f"avatar eye {data['avatar_eye']:.3f} m, tracking scale {data['scale']:.3f}) to {args.out}")
         return 0
+    if args.cmd == "clips":
+        path = Path(args.fit)
+        fit = body_fit.load(path.stem, path.parent)
+        if fit is None:
+            print(f"Could not read a body fit from {path}")
+            return 1
+        data = {"note": "motion clips through the body fit"}
+        data.update(bench_settings(fit, None, (), [n for n in args.hide.split(",") if n]))
+        data["poses"] = sample_clips(fit, args.clips, args.idle)
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(json.dumps(data, indent=1), encoding="utf-8")
+        print(f"wrote {len(data['poses'])} poses to {args.out}: " + ", ".join(p["name"] for p in data["poses"]))
+        return 0
     if args.cmd == "sheet":
         only = None if args.all else (args.only.split(",") if args.only else list(SHEET_POSES))
-        size = make_sheet(args.dir, args.out, only, args.views.split(",") if args.views else None, args.cell, args.title)
+        size = make_sheet(args.dir, args.out, only, args.views.split(",") if args.views else None, args.cell, args.title, args.wrap)
         print(f"wrote {args.out} ({size[0]}x{size[1]})")
         return 0
     solved = json.loads((Path(args.dir) / "solved.json").read_text(encoding="utf-8-sig"))

@@ -5,7 +5,10 @@ Unity exports where a motion-capture character's head and two hands go during a 
 idle). This module replays those paths on top of the 60 Hz pose stream vr_tracker.py already produces, so
 the result can be compared with her procedural movement (natural_motion.py):
 
-  - while she does an action that has a clip ("wave" -> waving.json), that clip drives her head and hands
+  - while she does an action that has a clip ("wave" -> waving.json), that clip drives her head and hands.
+    Which clip an action uses: DEFAULT_ACTIONS, or VRCHAT_CLIP_<ACTION>=<file name without .json> in .env
+    (VRCHAT_CLIP_WAVE=vroid_wave; VRCHAT_CLIP_WAVE=none = her own code-made wave). An action whose clip
+    file is not in the folder moves exactly as it does with clips off
   - while she is calm, the idle clip (happy_idle.json) does
   - every change (into a clip, from one clip to another, the same wave asked for again, back to her own
     pose) is one cross-fade of BLEND_S seconds that starts from wherever her head and hands are
@@ -38,7 +41,7 @@ CLIP_DIR = Path(__file__).resolve().parents[2] / "data" / "motion_clips"
 BLEND_S = 0.45            # seconds to cross-fade into a clip, between clips, or back out
 MAX_HEAD_DEG = 20.0       # the clip may turn her head at most this far from where she is already looking
 SEAM_S = 0.4              # a clip that ends away from where it began is eased back over its last SEAM_S
-DEFAULT_ACTIONS = {"wave": "waving"}    # [action:x] -> clip key
+DEFAULT_ACTIONS = {"wave": "waving", "squat_bounce": "vroid_squat", "finger_gun": "vroid_gun"}   # [action:x] -> clip key
 DEFAULT_IDLE = "happy_idle"
 
 # One exported frame: nine xyz triples (Unity space in the file, stream space once loaded).
@@ -57,6 +60,18 @@ _UP, _BACK = (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
 
 def enabled() -> bool:
     return env_flag("VRCHAT_UNITY_CLIPS", False)
+
+
+def action_clips(env=None) -> dict[str, str]:
+    """Which clip each action plays: DEFAULT_ACTIONS, each replaceable by VRCHAT_CLIP_<ACTION> (a clip
+    file's name without .json; "none" or "off" = no clip for that action)."""
+    env = os.environ if env is None else env
+    out = {}
+    for action, default in DEFAULT_ACTIONS.items():
+        key = (env.get("VRCHAT_CLIP_" + action.upper()) or "").strip() or default
+        if key.lower() not in ("none", "off"):
+            out[action] = key
+    return out
 
 
 def hand_pitch_offset_deg() -> float:

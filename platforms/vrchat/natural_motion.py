@@ -89,7 +89,7 @@ class SpringBank:
 WINDUP_S = 0.14            # how long her hands hold back before a big move
 WINDUP_BACK = 0.07         # ...and how far they go the other way (share of the move)
 WINDUP_MIN_TRAVEL = 0.12   # metres; smaller moves just start
-REACH_ACTIONS = ("point", "stick", "boop", "high_five", "hug")   # hands aim at a person: never resized
+REACH_ACTIONS = ("point", "stick", "finger_gun", "boop", "high_five", "hug")   # hands aim at a person: never resized
 HEIGHT_ACTIONS = ("crouch", "sit_floor")                         # depth is exact: never resized
 
 

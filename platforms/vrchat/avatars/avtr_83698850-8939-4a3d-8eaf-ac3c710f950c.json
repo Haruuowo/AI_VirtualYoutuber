@@ -61,6 +61,7 @@
       "wave": {"right": "open"},
       "high_five": {"right": "open"},
       "point": {"right": "point"},
+      "finger_gun": {"right": "gun"},
       "boop": {"right": "point"},
       "stick": {"right": "fist"},
       "air_punch": {"left": "fist", "right": "fist"},
