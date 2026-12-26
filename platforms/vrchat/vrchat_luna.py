@@ -50,6 +50,7 @@ from platforms.vrchat.skills import SKILLS, engaged_skills, run_skill, stay_enga
 from platforms.vrchat.avatar_sense import AvatarSense  # noqa: E402
 from platforms.vrchat import body_fit, radar_log  # noqa: E402
 from platforms.vrchat import speech_check, talk_gate  # noqa: E402
+from platforms.vrchat import reply_guard  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
 from platforms.vrchat import stay_close  # noqa: E402
 from platforms.vrchat import personal_space  # noqa: E402
@@ -531,6 +532,7 @@ class LunaInVRChat:
 
     def _on_heard(self, ev: LunaEvent):
         self.enqueue(ev)
+        self._heard_lines = (getattr(self, "_heard_lines", []) + [(ev.created, ev.user, ev.text)])[-8:]
         if ev.heard and getattr(self, "face_speaker_enabled", False):
             self._bg(self.face_speaker(ev.user))  # look at them right away, not only once she replies
 
@@ -1042,9 +1044,13 @@ class LunaInVRChat:
 
         self.osc.typing(True)
         self._set_thinking(True)
+        # reply_guard.py: this reply is dropped if the person she answers carries on before her first sound
+        guard, self._turn_guard = getattr(self, "_turn_guard", None), None
+        extra = {"guard": guard} if guard is not None else {}
         gen = asyncio.ensure_future(
             asyncio.to_thread(self.ai.generate_response_stream, prompt, "VRChat", user, on_sentence,
-                              **({"context": context} if context else {}))
+                              **({"context": context} if context else {}),
+                              **({"ticket": guard.ticket} if guard is not None else {}))
         )
         # Runs on the loop after every sentence put above, so None always arrives last
         gen.add_done_callback(lambda _f: sent_q.put_nowait(None))
@@ -1052,7 +1058,7 @@ class LunaInVRChat:
         async def _sentences():
             first = True
             while True:
-                item = await sent_q.get()
+                item = await (guard.first(sent_q) if first and guard is not None else sent_q.get())
                 if item is None:
                     return
                 if first:
@@ -1063,9 +1069,11 @@ class LunaInVRChat:
 
         try:
             spoken = await self._speak_stream(_sentences(), action=action, tag=tag,
-                                              allow_roam_action=allow_roam_action, timing=t)
+                                              allow_roam_action=allow_roam_action, timing=t, **extra)
         finally:
             self.osc.typing(False)
+            if guard is not None:
+                guard.settle()   # whatever happened: the brain's thread must not be left waiting
         try:
             await gen
         except Exception:
@@ -1091,13 +1099,17 @@ class LunaInVRChat:
         tag: str = "luna",
         allow_roam_action: bool = False,
         timing: dict | None = None,
+        guard=None,
     ) -> str:
         """
         Speaks (text, emotion) sentences as they arrive: sentence N+1 is synthesized while sentence N
         plays, PTT stays held for the whole reply, and the chatbox / speech envelope follow the audio.
         Never interrupted. Only called from the conductor, never concurrently.
+        guard (reply_guard.py): asked once, right before her first sound, whether to drop the reply.
         """
         spoken: list[str] = []
+        dropped = False
+        said_before = (self._recent_self, getattr(self, "_last_question_ts", 0.0))
         shown: list[str] = []
         mic = self._talk_key()      # opens her VRChat mic for the whole reply, in either mic mode
 
@@ -1156,6 +1168,9 @@ class LunaInVRChat:
                     seg = await self.voice.synth_sentence(text, emotion=emo, lead_s=0.15 if idx == 0 else 0.0)
                     if timing is not None and idx == 0:
                         timing["tts"] = time.time()
+                    if idx == 0 and guard is not None and guard.drop_now():
+                        dropped = True
+                        break
                     if seg is not None:
                         if mic is not None:
                             await mic.verify()      # still muted in VRChat? press again before the audio
@@ -1163,6 +1178,9 @@ class LunaInVRChat:
                     else:
                         self.osc.send_chatbox(text[:CHATBOX_LIMIT])
                 else:
+                    if idx == 0 and guard is not None and guard.drop_now():
+                        dropped = True
+                        break
                     self.osc.apply_emotion_face(emo)
                     self.osc.vr_tracker.set_emotion(emo)
                     await self.osc.say(text)
@@ -1191,10 +1209,14 @@ class LunaInVRChat:
             if mic is not None:
                 await mic.close()
             self.speaking = False
-            self._last_speak_end_ts = time.time()
-            self.last_activity = self._last_speak_end_ts
-            if getattr(self, "group_gaze", None) is not None:
-                self.group_gaze.reply_done(self._last_speak_end_ts)
+            if dropped:     # nobody heard a word of it: she did not speak
+                spoken.clear()
+                self._recent_self, self._last_question_ts = said_before
+            else:
+                self._last_speak_end_ts = time.time()
+                self.last_activity = self._last_speak_end_ts
+                if getattr(self, "group_gaze", None) is not None:
+                    self.group_gaze.reply_done(self._last_speak_end_ts)
         return " ".join(spoken)
 
     # ── Single perception loop (5 Hz) + motor reactions ────────────────────
@@ -2103,6 +2125,8 @@ class LunaInVRChat:
         print(f"[queue] merged {len(merged)} messages from {ev.user}")
         if any(e.timing.get("hard") for e in merged):
             latest.timing["hard"] = True  # one of them was clearly said to her: the merged line is too
+        if any(e.timing.get("restarted") for e in merged):
+            latest.timing["restarted"] = True  # a reply to this was dropped once already (reply_guard.py)
         return replace(
             latest,
             seq=ev.seq,
@@ -2189,6 +2213,24 @@ class LunaInVRChat:
                 await self._look_and_store()
             except Exception:
                 log.debug("background vision refresh failed", exc_info=True)
+
+    def _new_reply_guard(self, ev: LunaEvent, since: float):
+        """Watches this chat turn until her first sound (reply_guard.py). None = off, or already restarted once."""
+        if not reply_guard.enabled() or ev.timing.get("restarted"):
+            return None
+        src, voice = ev.timing.get("src"), None
+        if src == "mic" and getattr(self, "_kai_voice_seen", False):
+            voice = self._kai_voice_log          # your avatar's voice meter: yours alone
+        elif src == "world" and self._room_size() == "pair":
+            voice = self._world_voice_log        # one on one, what her VRChat plays is that one person
+
+        def said_more() -> bool:
+            return any(ts > since and who == ev.user and not quiet_mode.is_hush(text)
+                       for ts, who, text in getattr(self, "_heard_lines", []))
+
+        return reply_guard.ReplyGuard(
+            ev.user, since, said_more=said_more,
+            talk_s=(lambda a, b: voice.coverage(a, b) * (b - a)) if voice is not None else None)
 
     def _crowd_context(self, user: str) -> str | None:
         """What the room was saying since she last spoke, plus how to answer in a group (crowd.py)."""
@@ -2277,13 +2319,22 @@ class LunaInVRChat:
                 if ev.kind == "chat":
                     if ev.heard and getattr(self, "face_speaker_enabled", False):
                         self._bg(self.face_speaker(ev.user, role="answering"))  # she looks at who she's answering
+                    guard = self._turn_guard = self._new_reply_guard(ev, t_picked)
                     await self.respond(ev.user, ev.text, ev.timing)
-                    self._log_latency(ev)
+                    if guard is not None and guard.dropped:
+                        # They carried on before she made a sound: back in the queue, once. She waits
+                        # for the floor again and answers it together with what they added.
+                        ev.timing["restarted"] = True
+                        ev.created = time.time()
+                        self.events.put_nowait(ev)
+                    else:
+                        self._log_latency(ev)
                 else:
                     await self._run_prompt_event(ev)
             except Exception:
                 log.exception("conductor failed on %s event (%s)", ev.kind, ev.tag)
             finally:
+                self._turn_guard = None
                 self.osc.typing(False)
                 self.busy = False
                 self._note_reply(ev, t_picked)
