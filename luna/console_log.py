@@ -56,6 +56,8 @@ class _Sink:
                     self._file.write(time.strftime("%H:%M:%S ", time.localtime(self._clock())))
                 self._file.write(piece)
                 self._at_line_start = piece.endswith("\n")
+            if self._at_line_start:     # a finished line goes to disk now: the file is read while she runs
+                self._file.flush()
 
     def flush(self):
         with self._lock:

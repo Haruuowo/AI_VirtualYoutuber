@@ -91,9 +91,10 @@ with tempfile.TemporaryDirectory() as d:
     try:
         path = console_log.start_console_log(folder)
         print("[mic heard Kai] hello there")
+        # a finished line is on disk at once, so the file can be read while she is still running
+        assert path.read_text(encoding="utf-8").rstrip().endswith("hello there"), "the line is still in a buffer"
         print("two\nlines")
         sys.stderr.write("[WARNING x] careful\n")
-        sys.stdout.flush()
     finally:
         tee_out = sys.stdout
         sys.stdout, sys.stderr = real_out, real_err
