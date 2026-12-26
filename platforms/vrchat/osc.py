@@ -497,15 +497,18 @@ class VRChatOSC:
 
         elif action == "look_around":
             # Curious glance left then right (or right then left)
+            from platforms.vrchat import turn_size      # a glance of 30-50 degrees and back to where she was
             direction = random.choice([-1.0, 1.0])
-            await self.turn(speed=0.45 * direction, duration=random.uniform(0.35, 0.65))
+            glance = random.uniform(30.0, 50.0) * direction
+            await self.turn(*turn_size.pulse(glance, (0.45 * direction, random.uniform(0.35, 0.65))))
             await asyncio.sleep(random.uniform(0.4, 0.9))
-            await self.turn(speed=-0.45 * direction, duration=random.uniform(0.4, 0.75))
+            await self.turn(*turn_size.pulse(-glance, (-0.45 * direction, random.uniform(0.4, 0.75))))
 
         elif action == "wander_step":
             # Casual autonomous stroll: turn toward a new angle, walk a few steps
+            from platforms.vrchat import turn_size      # a new heading 30-90 degrees off, not half a circle
             turn_dir = random.choice([-1.0, 1.0])
-            await self.turn(speed=0.55 * turn_dir, duration=random.uniform(0.35, 0.9))
+            await self.turn(*turn_size.pulse(random.uniform(30.0, 90.0) * turn_dir, (0.55 * turn_dir, random.uniform(0.35, 0.9))))
             await asyncio.sleep(0.15)
             await self.move(vertical=0.75, duration=random.uniform(0.9, 1.8))
 

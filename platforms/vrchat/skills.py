@@ -19,6 +19,7 @@ from typing import Awaitable, Callable
 
 from platforms.vrchat.motion import FOLLOW_STOP_HR
 from platforms.vrchat.flags import env_flag
+from platforms.vrchat import turn_size
 
 
 @dataclass
@@ -61,7 +62,7 @@ async def _look_for_people(luna):
     for _ in range(8):                      # ~ one full turn in steps
         if _sees_someone(luna, 0.5):
             return
-        await luna.osc.turn(speed=0.45 * direction, duration=0.45)
+        await luna.osc.turn(*turn_size.pulse(turn_size.STEP_DEG * direction, (0.45 * direction, 0.45)))
         await asyncio.sleep(0.5)            # let perception catch up
 
 

@@ -54,6 +54,7 @@ from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, 
 from platforms.vrchat import stay_close  # noqa: E402
 from platforms.vrchat import personal_space  # noqa: E402
 from platforms.vrchat import radar_face  # noqa: E402
+from platforms.vrchat import turn_size  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat import eye_contact  # noqa: E402
@@ -613,7 +614,7 @@ class LunaInVRChat:
             if name:
                 self._nametag_seen.pop(name.lower(), None)
             print(f"[eyes] turning {'right' if side > 0 else 'left'} to find {user}")
-            await self.osc.turn(speed=0.5 if side > 0 else -0.5, duration=min(0.7, 0.3 + 0.3 * abs(side)))
+            await self.osc.turn(*turn_size.pulse(side * 34.0, (0.5 if side > 0 else -0.5, min(0.7, 0.3 + 0.3 * abs(side)))))
         return False
 
     async def console_loop(self):
@@ -1269,7 +1270,7 @@ class LunaInVRChat:
         seen_recently = time.time() - getattr(self, "_last_person_seen_ts", 0.0) < 3.0
         side = (1.0 if self._last_seen_offset_x >= 0 else -1.0) if seen_recently else random.choice((-1.0, 1.0))
         await self.osc.move(vertical=-0.6, duration=0.5)
-        await self.osc.turn(speed=0.6 * side, duration=0.7)
+        await self.osc.turn(*turn_size.pulse(90.0 * side, (0.6 * side, 0.7)))
 
     async def body_sense_loop(self):
         while True:
@@ -1486,7 +1487,8 @@ class LunaInVRChat:
                 who = getattr(getattr(self, "person_tracker", None), "locked_id", None)
                 print(personal_space.walk_line(who, why, hr, space.distance(now) if space is not None else None))
             self._legs_moving = cmd.forward > 0.0
-            self.osc.set_drive(cmd.forward, cmd.turn)
+            turn = turn_size.standing_turn(self, now, cmd.forward, cmd.turn, bearing * 34.0)
+            self.osc.set_drive(cmd.forward, radar_face.drive_turn(self, turn))
         else:
             if self._approaching:
                 self.motion.cancel()
@@ -1499,12 +1501,13 @@ class LunaInVRChat:
             # Idle: neck/eyes do the work; only turn the body when the person is well off to the side,
             # and never for a lock under a second old (a flicker of scenery is not someone to face)
             bearing = radar_face.side_for(self, bearing)    # not away from a head her sensors feel in front of her
-            if (not away and abs(bearing) > 0.45 and now - self._last_turn_ts > 1.5 and not self.osc._move_lock.locked()
+            calm = turn_size.steady(self, now, bearing * 34.0)   # not for one look at an arm at the edge of her view
+            if (calm and not away and abs(bearing) > 0.45 and now - self._last_turn_ts > 1.5 and not self.osc._move_lock.locked()
                     and now - getattr(self, "_lock_since", 0.0) > 1.0
                     and (stay is None or stay.may_turn(now, now - self.last_user_activity))):
                 self._last_turn_ts = now
                 dur = min(0.45, max(0.16, (abs(bearing) - 0.18) * 0.42))
-                self._bg(self.osc.turn(speed=0.42 if bearing > 0 else -0.42, duration=dur))
+                self._bg(self.osc.turn(*turn_size.pulse(bearing * 34.0, (0.42 if bearing > 0 else -0.42, dur))))
 
     def _learn_from_settle(self, hr: float | None, bearing: float, now: float):
         av = getattr(self, "avatar", None)
@@ -1565,7 +1568,8 @@ class LunaInVRChat:
             self._last_search_ts = now
             direction = radar_face.side_for(self, 1.0 if self._last_seen_offset_x >= 0.0 else -1.0, searching=True)
             if direction:
-                self._bg(self.osc.turn(speed=0.42 if direction > 0 else -0.42, duration=min(0.40, 0.2 + 0.2 * abs(direction))))
+                self._bg(self.osc.turn(*turn_size.pulse(direction * 34.0, (0.42 if direction > 0 else -0.42,
+                                                                           min(0.40, 0.2 + 0.2 * abs(direction))))))
         elif lost_for > 4.0:
             # Gently relax neck & eyes back toward straight ahead
             if self.use_vr:

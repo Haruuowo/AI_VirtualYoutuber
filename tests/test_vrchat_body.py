@@ -138,6 +138,9 @@ async def follow_test():
     see(0.2, 0.5); await asyncio.sleep(0)
     assert luna.osc.turns == [], "idle: small offsets are neck-only"
     see(0.7, 0.5); await asyncio.sleep(0.01)
+    assert luna.osc.turns == [], "idle: not for one look, the bearing must hold (turn_size.steady)"
+    await asyncio.sleep(0.7)
+    see(0.7, 0.5); await asyncio.sleep(0.01)
     assert luna.osc.turns and luna.osc.turns[0] > 0, "idle: big offset turns body toward them"
     # While she glances away on purpose (natural movement) the person only SEEMS far off to the side:
     # no neck correction and no body turn for that moment; her eyes still follow them
