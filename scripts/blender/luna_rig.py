@@ -69,6 +69,10 @@ def smoother(x):            # 0..1, softer still: no jolt where the move starts 
 def swell(t, t0, t1, t2, t3):   # like bump(), with the softer ease: up between t0 and t1, held to t2, down by t3
     return smoother((t - t0) / (t1 - t0)) * (1.0 - smoother((t - t2) / (t3 - t2)))
 
+def lift(t, t0, t1, t2, t3):    # swell() for a limb: off quickly and a long ease into place; on the way back it lets go slowly, then falls
+    up, down = min(1.0, max(0.0, (t - t0) / (t1 - t0))), min(1.0, max(0.0, (t - t2) / (t3 - t2)))
+    return smoother(1.0 - (1.0 - up) ** 1.45) * (1.0 - smoother(down ** 1.35))
+
 def span(t, t0, t1):        # 0 before t0, 1 after t1, eased in between
     return ease((t - t0) / (t1 - t0)) if t1 > t0 else float(t >= t1)
 
@@ -301,6 +305,120 @@ def blend(a, b, w, bones=None):
     w = min(1.0, max(0.0, w))
     D = {n: (Da[n].slerp(Db[n], w) if bones is None or n in bones else Da[n]) for n in Da}
     return (mix(oa, ob, w) if bones is None or "Hips" in bones else oa), D
+
+# ── follow-through: what keeps a clip from looking driven by a machine ──
+# A clip says where her hands, chest and hips should be at every moment. Played back as written, every part
+# of her starts and stops on the same frame and stands dead still in between. fluid() puts a soft spring
+# between what the clip asks for and what she does:
+#   - a hand the clip places arrives a touch too far and settles, instead of stopping dead
+#   - how that hand is turned, and her fingers, trail her wrist (they drag behind and catch up)
+#   - an arm that only hangs swings a little in the room's axes when her body moves (upper arm, then
+#     forearm, then hand: each looser than the one before)
+#   - her hips and chest ease into every lean, and a lifted foot never goes past the floor
+# "ahead" channels look a moment into the clip, so the spring does not make them late (a beat stays on
+# its beat); the trailing ones are meant to be late.
+def rig(hips_off, hips_rot, L, feet=None, hands=None, W=None):
+    """What solve() takes, as one bundle: a clip's frame before it is solved."""
+    return {"hips_off": hips_off, "hips_rot": hips_rot, "L": L, "feet": dict(feet or {}), "hands": dict(hands or {}), "W": dict(W or {})}
+
+FLUID = {              # how fast it follows (Hz), damping (under 1: a little too far, then settles), ahead?
+    "hips":   (3.0, 0.85, True),
+    "body":   (2.4, 0.65, True),       # spine, chest, neck, head, shoulders
+    "wrist":  (2.4, 0.45, True),       # where a placed hand is: one small bounce as it arrives
+    "hand":   (2.2, 0.50, False),      # how a placed hand is turned
+    "finger": (2.8, 0.60, False),
+    "foot":   (3.5, 1.00, True),
+    "arm":    ((1.5, 0.50), (1.7, 0.50), (1.9, 0.45)),     # a hanging arm: upper arm, forearm, hand
+}
+_SOFT = ["Spine", "Chest", "Neck", "Head", "Shoulder_L", "Shoulder_R"]
+_DIGITS = [f + j + s for s, _ in SIDES for f in ("Thumb",) + FINGERS for j in ("Proximal", "Intermediate", "Distal")]
+
+def _spring_vec(xs, hz, zeta, dt, x0=None):
+    w = 2.0 * math.pi * hz
+    x, v, out = (xs[0] if x0 is None else x0).copy(), Vector((0.0, 0.0, 0.0)), []
+    for target in xs:
+        v = v + ((target - x) * (w * w) - v * (2.0 * zeta * w)) * dt
+        x = x + v * dt
+        out.append(x.copy())
+    return out
+
+def _spring_rot(qs, hz, zeta, dt, q0=None):
+    w = 2.0 * math.pi * hz
+    q, av, out = (qs[0] if q0 is None else q0).copy(), Vector((0.0, 0.0, 0.0)), []
+    for target in qs:
+        d = target @ q.inverted()
+        if d.w < 0.0: d.negate()
+        axis, angle = d.to_axis_angle()
+        av = av + (Vector(axis) * (angle * w * w) - av * (2.0 * zeta * w)) * dt
+        if av.length > 1e-9:
+            q = Quaternion(av.normalized(), av.length * dt) @ q
+            q.normalize()
+        out.append(q.copy())
+    return out
+
+def fluid(rig_at, seconds, loop=False, tail=0.0, tune=None):
+    """rig_at(t) -> rig(...), the clip as written. Returns (seconds, frame): frame(t) -> (hips_off, D) with
+    follow-through. loop: an idle (it is run three times over and the last round kept, so it still joins
+    itself). tail: seconds added after a one-shot for her to settle in (rig_at is asked past its end, where
+    it should be standing). tune: {channel: values} instead of FLUID's, for a clip that must be crisper."""
+    P = dict(FLUID); P.update(tune or {})
+    SUB = 4
+    dt = 1.0 / (FPS * SUB)
+    total = seconds if loop else seconds + tail
+    frames = int(round(total * FPS))                      # output frames 0..frames (a loop: `frames` is 0 again)
+    N = frames * SUB + (0 if loop else 1)
+    laps = 3 if loop else 1
+    raw = [rig_at(i * dt) for i in range(N)]
+    r0 = raw[0]
+    def run(get, key):
+        hz, zeta, lead = P[key]
+        xs = [get(r) for r in raw]
+        first = xs[0]
+        k = int(round(2.0 * zeta / (2.0 * math.pi * hz) / dt)) if lead else 0
+        if k: xs = (xs[k:] + xs[:k]) if loop else (xs[k:] + [xs[-1]] * k)
+        spring = _spring_rot if isinstance(first, Quaternion) else _spring_vec
+        return spring(xs * laps, hz, zeta, dt, None if loop else first)[-N:]
+    placed = lambda r, s: (lambda v: Vector(v[0]) if isinstance(v, (tuple, list)) else Vector(v))(r["hands"][s])
+    hips_off, hips_rot = run(lambda r: r["hips_off"], "hips"), run(lambda r: r["hips_rot"], "hips")
+    Lf = {b: run(lambda r, b=b: r["L"][b], "body") for b in _SOFT if b in r0["L"]}
+    Lf.update({b: run(lambda r, b=b: r["L"][b], "finger") for b in _DIGITS if b in r0["L"]})
+    wrist = {s: run(lambda r, s=s: placed(r, s), "wrist") for s in r0["hands"]}
+    Wf = {"Hand" + s: run(lambda r, s=s: r["W"]["Hand" + s], "hand") for s in r0["hands"] if "Hand" + s in r0["W"]}
+    Wf.update({b: run(lambda r, b=b: r["W"][b], "foot") for b in r0["W"] if b[:-2] in ("Foot", "Toe")})
+    feet = {s: run(lambda r, s=s: Vector(r["feet"][s]), "foot") for s in r0["feet"]}
+    def at(i):
+        r = raw[i]
+        L, W = dict(r["L"]), dict(r["W"])
+        for b, ys in Lf.items(): L[b] = ys[i]
+        for b, ys in Wf.items(): W[b] = ys[i]
+        hands = {s: ((wrist[s][i], v[1]) if isinstance(v, (tuple, list)) else wrist[s][i]) for s, v in r["hands"].items()}
+        return hips_off[i], hips_rot[i], L, {s: feet[s][i] for s in feet}, hands, W
+    swing, say = {}, []
+    hanging = [s for s, _ in SIDES if s not in r0["hands"]]
+    if hanging:
+        solved = [solve(*at(i)) for i in range(N)]
+        for s in hanging:
+            for part, (hz, zeta) in zip(("UpperArm", "LowerArm", "Hand"), P["arm"]):
+                b = part + s
+                if b in r0["W"]: continue
+                xs = [D[b] for D in solved]
+                swing[b] = _spring_rot(xs * laps, hz, zeta, dt, None if loop else xs[0])[-N:]
+            b = "LowerArm" + s
+            if b in swing: say.append("her hanging %s forearm swings up to %.1f deg off the clip" % (
+                "left" if s == "_L" else "right", max(_turn(swing[b][i], solved[i][b]) for i in range(N))))
+    for s in wrist:
+        say.append("her %s wrist is up to %.0f mm off the clip" % ("left" if s == "_L" else "right", max((wrist[s][i] - placed(raw[i], s)).length for i in range(N)) * 1000.0))
+        if "Hand" + s in Wf: say.append("that hand trails by up to %.0f deg" % max(_turn(Wf["Hand" + s][i], raw[i]["W"]["Hand" + s]) for i in range(N)))
+    out = []
+    for f in range(frames + (0 if loop else 1)):
+        ho, hr, L, ft, hands, W = at(f * SUB)
+        for b, ys in swing.items(): W[b] = ys[f * SUB]
+        out.append((ho, solve(ho, hr, L, ft, hands, W)))
+    print("LUNA-BL fluid: " + "; ".join(say))
+    def frame(t):
+        f = int(round(t * FPS))
+        return out[f % frames] if loop else out[min(max(f, 0), frames)]
+    return total, frame
 
 # ── checking a clip before anyone looks at it ──
 def _turn(a, b):            # degrees between two rotations (q and -q are the same rotation)

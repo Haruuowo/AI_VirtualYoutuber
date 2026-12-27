@@ -1,6 +1,8 @@
 # Blender, headless: her hand gestures, authored for her own skeleton and written as tracks JSON (the
 # format LunaAnimSetup bakes from). Each one starts and ends in her everyday stand (luna_rig.stand at
 # second 0, the first frame of main_idle), so it can cut in on that idle and hand back to it without a jump.
+# A gesture is written here as where things should be (a rig frame); the loop at the bottom plays it
+# through luna_rig.fluid, which is what makes it move like a person and not like a machine.
 #   talk_*            small arm and hand movements for while she talks. "pose" animations in her avatar:
 #                     her head stays tracked, so the head in these clips only matters for the preview.
 #   idle_*            little things she does in a quiet moment of her main idle (a peace sign with a foot pop,
@@ -22,14 +24,16 @@ def pulse(t, at, half):       # a soft bell around `at`: 0 -> 1 -> 0, no corners
     x = (t - at) / half
     return math.cos(0.5 * math.pi * x) ** 2 if abs(x) < 1.0 else 0.0
 
+RISE = 0.82                   # her hand goes up a little quicker than the times below say (and settles: luna_rig.fluid)
 def raise_hand(t, L, hands, W, side, when, target, fingers_dir, palm_dir, shape, arc=(0.0, 0.0, 0.0), nudge=None, turn=None, k=0.0, elbow=None):
     """One hand leaves her side for `target` (a wrist position) and comes back: when = (leaves, there, stays
     until, back). It travels on an arc with a soft start and stop; her hand turns a little after her wrist
     moves and her fingers take their shape after that (they drag behind), and while it is up it never
     stops dead: it keeps drifting a few millimetres. nudge: an offset while it is up (the beats).
     turn: a rotation on top (a wag). k: makes the drift of two hands differ. elbow: which way it points."""
-    w = swell(t, *when)
-    late = lambda dt: swell(t - dt, when[0], when[1], when[2] - dt * 0.5, when[3] - dt)     # leaves later, is back in time
+    when = (when[0], when[0] + RISE * (when[1] - when[0]), when[2], when[3])
+    w = lift(t, *when)
+    late = lambda dt: lift(t - dt, when[0], when[1], when[2] - dt * 0.5, when[3] - dt)      # leaves later, is back in time
     drift = V((0.004 * math.sin(2.1 * t + k), 0.003 * math.sin(1.7 * t + 1.0 + k), 0.005 * math.sin(2.6 * t + 2.0 + k))) * w
     wrist = mix(s_pos["Hand" + side], V(target), w) + V(arc) * math.sin(math.pi * w) + drift
     if nudge is not None: wrist = wrist + nudge * w
@@ -53,8 +57,7 @@ def finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.0, shift=0.0, feet
     (metres; her hips tip with it). feet: an ankle that leaves its spot ({"_R": position})."""
     hips_off = hips_off + V((shift, 0.0, -dip - 0.15 * abs(shift)))
     hips_rot = rot(Y, -140.0 * shift) @ hips_rot
-    act = (hips_off, solve(hips_off, hips_rot, L, feet=feet, hands=hands, W=W))
-    return blend((s_off, s_D), act, smoother(t / 0.2) * (1.0 - smoother((t - (seconds - 0.4)) / 0.4)))
+    return rig(hips_off, hips_rot, L, feet, hands, W)         # as written; the loop at the bottom adds the follow-through
 
 # Every gesture: she stands on the spot (the stand's sway held at its first frame, so it joins her main idle)
 # but keeps BREATHING, her chest moves a moment before her arm does, and the arm takes about 0.8 s each way.
@@ -263,10 +266,26 @@ GESTURES = {"talk_open": talk_open, "talk_both": talk_both, "talk_point": talk_p
             "talk_chest": talk_chest, "talk_peace": talk_peace, "talk_fist": talk_fist, "absolute_cinema": absolute_cinema,
             "idle_peace": idle_peace, "idle_tap": idle_tap, "idle_yes": idle_yes}
 LIFTS = {"idle_peace": ("_L",)}            # a clip where a foot leaves the floor: only the other one is checked for sliding
+TAIL = 0.35                                # seconds after a gesture for her arm to settle at her side
+TUNE = {"idle_tap": {"wrist": (3.4, 0.70, True)}}      # {name: {channel: values}}: her fingertips have to meet, so no bounce there
+def with_follow_through(name):
+    """The gesture as written, with follow-through (luna_rig.fluid), starting and ending exactly in her stand."""
+    written, rig_at = GESTURES[name]()
+    seconds, moved = fluid(rig_at, written, tail=TAIL, tune=TUNE.get(name))
+    env = lambda t: smoother(t / 0.2) * (1.0 - smoother((t - (seconds - 0.4)) / 0.4))
+    return seconds, lambda t: blend((s_off, s_D), moved(t), env(t))
 for name in (GESTURES if which == "all" else [which]):
-    seconds, frame = GESTURES[name]()
     print("LUNA-BL", name)
+    seconds, frame = with_follow_through(name)
     check_clip(frame, seconds, planted=LIFTS.get(name, ("_L", "_R")))
+    if name == "idle_tap":
+        tips = []
+        for f in range(int(round(seconds * FPS)) + 1):
+            off, D = frame(f / FPS)
+            pos = positions(head["Hips"] + off, D)
+            tips.append(((pos["IndexDistal_L"] + D["IndexDistal_L"] @ (B["IndexDistal_L"].tail_local - head["IndexDistal_L"]))
+                         - (pos["IndexDistal_R"] + D["IndexDistal_R"] @ (B["IndexDistal_R"].tail_local - head["IndexDistal_R"]))).x * 1000.0)
+        print("LUNA-BL her index fingertips: nearest %.0f mm apart (under 0 = crossed)" % min(tips[30:-30]))
     if os.environ.get("LUNA_CLEAR"): clearance(frame, seconds)
     write_tracks(os.path.join(out, name + ".json") if which == "all" else out, name, seconds, frame, loop=False,
                  source="Blender, authored for her skeleton (make_gestures.py)")

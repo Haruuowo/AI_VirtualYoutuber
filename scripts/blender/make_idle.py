@@ -16,7 +16,7 @@ which, out_path = args[:2]
 
 # ── her everyday stand: hands down, weight settling from one leg to the other (luna_rig.stand) ──
 def main_idle():
-    return STAND_S, lambda t: (stand(t)[0], solve(*stand(t)))
+    return fluid(lambda t: rig(*stand(t)), STAND_S, loop=True)       # with follow-through: her arms swing a little behind her hips
 
 
 # ── a pose from another clip, HELD: her hips sway left and right, a hand that rests on her stays there ──
