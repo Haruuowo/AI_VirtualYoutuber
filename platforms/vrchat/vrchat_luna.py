@@ -62,7 +62,7 @@ from platforms.vrchat import turn_size  # noqa: E402
 from platforms.vrchat import wall_sense  # noqa: E402
 from platforms.vrchat import group_talk  # noqa: E402
 from platforms.vrchat import initiative, solo_talk  # noqa: E402
-from platforms.vrchat import lean_stare  # noqa: E402
+from platforms.vrchat import lean_stare, rps  # noqa: E402
 from platforms.vrchat import stare_prank  # noqa: E402
 from platforms.vrchat import emotes  # noqa: E402
 from platforms.vrchat import mood  # noqa: E402
@@ -491,7 +491,7 @@ class LunaInVRChat:
         if norm and text.strip().endswith("?"):
             self._last_question_ts = time.time()
         if norm:
-            self._recent_self = (self._recent_self + [(time.time(), _word_set(text), norm)])[-12:]
+            self._recent_self = (self._recent_self + [(time.time(), rps.unecho(_word_set(text)), norm)])[-12:]
 
     def _is_own_chatbox_echo(self, text: str, window_s: float = 90.0) -> bool:
         """Her own chatbox bubble read back by OCR: often cut off mid-word, spaces lost, spanning two
@@ -1763,7 +1763,10 @@ class LunaInVRChat:
 
         # A running (or just requested) mini-game adds a short note so she keeps score and her secret straight
         games = getattr(self, "games", None)
-        note = games.note_for(text) if games is not None else None
+        played = await rps.turn(self, user, text, t)    # rock-paper-scissors says its own lines (rps.py)
+        if played is rps.SPOKEN:
+            return
+        note = played or (games.note_for(text) if games is not None else None)
         if note:
             print(f"[game] {note}")
 
@@ -1912,7 +1915,8 @@ class LunaInVRChat:
         while True:
             await asyncio.sleep(random.uniform(6.0, 10.5))
             # Never wander off while she's thinking of a reply, talking, or about to answer someone
-            if not self.autonomy_enabled or self.speaking or self.busy or not self.events.empty():
+            if (not self.autonomy_enabled or self.speaking or self.busy or not self.events.empty()
+                    or rps.showing(self)):
                 continue
             if stare_prank.on(self):
                 continue    # a small idle gesture would end the lean

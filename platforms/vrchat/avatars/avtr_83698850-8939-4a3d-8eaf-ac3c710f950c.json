@@ -86,6 +86,13 @@
       "sassy_react": {"left": "open", "right": "open"},
       "dance": {"left": "open", "right": "peace"}
     },
+    "throws": {
+      "_about": "Rock-paper-scissors (rps.py): the fist she counts down with, then her throw. Not action tags.",
+      "rps_ready": {"right": "fist"},
+      "rps_rock": {"right": "fist"},
+      "rps_paper": {"right": "open"},
+      "rps_scissors": {"right": "peace"}
+    },
     "idle": {"shapes": ["open"], "every_s": [20, 45], "hold_s": [2.0, 4.5]}
   },
 

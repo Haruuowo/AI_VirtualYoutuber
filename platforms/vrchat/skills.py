@@ -19,7 +19,7 @@ from typing import Awaitable, Callable
 
 from platforms.vrchat.motion import FOLLOW_STOP_HR
 from platforms.vrchat.flags import env_flag
-from platforms.vrchat import initiative, lean_stare, stare_prank, turn_size
+from platforms.vrchat import initiative, lean_stare, rps, stare_prank, turn_size
 
 
 @dataclass
@@ -98,13 +98,17 @@ GAME_OFFER_PROMPT = ("[System: It's been quiet. Ask whoever is here if they want
                      "20 Questions, Would You Rather, or trivia. One short, playful line.]")
 
 
+def game_offer_prompt() -> str:
+    return GAME_OFFER_PROMPT.replace(", or trivia", ", trivia, or rock paper scissors") if rps.enabled() else GAME_OFFER_PROMPT
+
+
 async def _offer_game(luna):
     """Suggests a game out loud (at most every 10 minutes, see GameManager.may_offer)."""
     now = time.time()
     luna.games.last_offer_ts = now
     luna._will_spoke_ts = now
     initiative.spent(luna, "a game offer", now)     # one of her few unprompted lines this hour
-    luna.enqueue_prompt(GAME_OFFER_PROMPT, ttl=8.0, tag="luna (game offer)", priority=luna.IDLE_PRIORITY)
+    luna.enqueue_prompt(game_offer_prompt(), ttl=8.0, tag="luna (game offer)", priority=luna.IDLE_PRIORITY)
 
 
 async def _greet_newcomer(luna):

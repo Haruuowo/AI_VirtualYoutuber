@@ -566,6 +566,19 @@ class VirtualVRPoseController:
             r_pitch, r_roll = 82.0, 0.0
             l_x, l_y, l_z = -0.24, 1.16, -0.06
 
+        elif act in ("rps_ready", "rps_rock", "rps_paper", "rps_scissors"):
+            # Rock-paper-scissors (rps.py): her fist pumps in front of her for the countdown, then her hand
+            # is held up beside her face, fingers up and palm toward them, so they can read her throw
+            # (fingers: hands.py; further out in front her fingertips would point at them instead)
+            h_roll, h_pitch = 7.0, 3.0
+            if act == "rps_ready":
+                r_x, r_y, r_z, r_yaw = self._reach_point(1.0, 0.30, 1.40 + 0.08 * math.sin(dt * 8.0))
+                r_pitch, r_roll = 45.0, 0.0
+            else:
+                r_x, r_y, r_z = 0.28 + math.sin(math.radians(self._reach_dir()[0])) * 0.10, 1.72, -0.20
+                r_pitch, r_yaw, r_roll = 82.0, 0.0, 0.0
+            l_x, l_y, l_z = -0.24, 1.16, -0.06
+
         elif act == "flex":
             # Both arms up and bent, showing off
             pump = math.sin(dt * 6.0) * 0.025
