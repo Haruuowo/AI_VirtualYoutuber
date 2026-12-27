@@ -24,7 +24,7 @@ for key in ("VRCHAT_BODY_PICK", "VRCHAT_BODY_PICK_GAP_S", "VRCHAT_BODY_PICK_TIME
     os.environ.pop(key, None)
 os.environ["VRCHAT_AVATAR_ANIMS"] = "true"
 
-HELD = ("main_idle", "vroid_greeting", "luna_clap", "cheer", "giggle", "pout", "lean_stare", "idle_peace", "idle_tap", "idle_yes")
+HELD = ("main_idle", "luna_wave", "luna_clap", "luna_cheer", "giggle", "pout", "lean_stare", "idle_peace", "idle_tap", "idle_yes")
 AMAP = aa.AnimMap.build(load_avatar_data(LUNA_AVATAR_ID), {"param": "Luna/Anim", "anims": [
     {"name": n, "number": i + 1, "seconds": 0.05, "loop": n == "main_idle", "mode": "emote"} for i, n in enumerate(HELD)]})
 
@@ -87,8 +87,8 @@ async def main():
 
     # 2. rules only (the picker off): instant, no model
     os.environ["VRCHAT_LISTEN_REACT"] = "true"
-    for text, want in (("haha that was great", "giggle"), ("okay lmao what", "giggle"), ("bye everyone", "vroid_greeting"),
-                       ("see you later Zed", "vroid_greeting"), ("good night guys", "vroid_greeting"),
+    for text, want in (("haha that was great", "giggle"), ("okay lmao what", "giggle"), ("bye everyone", "luna_wave"),
+                       ("see you later Zed", "luna_wave"), ("good night guys", "luna_wave"),
                        ("congrats on the win", "luna_clap"), ("happy birthday Zed", "luna_clap")):
         luna = make_luna("cheer")
         out = await hear(luna, text)
@@ -136,7 +136,7 @@ async def main():
     await hear(luna, "haha that was great")
     assert luna.played == ["giggle"], "never the same emote inside the emote gap"
     await hear(luna, "bye everyone")
-    assert luna.played == ["giggle", "vroid_greeting"]
+    assert luna.played == ["giggle", "luna_wave"]
 
     def speaking(l): l.speaking = True
     def walking(l): l.osc._walking = lambda: True

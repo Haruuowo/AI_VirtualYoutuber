@@ -29,9 +29,9 @@ os.environ["OLLAMA_MODEL"] = "tiny-test-model"
 
 DATA = load_avatar_data(LUNA_AVATAR_ID)
 P = "Luna/Anim"
-NAMES = ("main_idle", "vroid_greeting", "luna_clap", "clap", "cheer", "giggle", "pout", "lean_stare", "idle_peace",
-         "idle_tap", "idle_yes", "absolute_cinema", "dance", "vroid_spin", "vroid_squat", "vroid_shoot")
-TABLE = {"param": P, "anims": [{"name": n, "number": i + 1, "seconds": 0.05, "loop": n in ("main_idle", "dance"),
+NAMES = ("main_idle", "luna_wave", "luna_clap", "clap", "luna_cheer", "giggle", "pout", "lean_stare", "idle_peace",
+         "idle_tap", "idle_yes", "absolute_cinema", "luna_dance", "vroid_spin", "vroid_squat", "vroid_shoot")
+TABLE = {"param": P, "anims": [{"name": n, "number": i + 1, "seconds": 0.05, "loop": n in ("main_idle", "luna_dance"),
                                 "mode": "pose" if "idle" in n else "emote"} for i, n in enumerate(NAMES)]}
 AMAP = aa.AnimMap.build(DATA, TABLE)
 NUM = {a.name: a.number for a in AMAP.by_name.values()}
@@ -126,7 +126,7 @@ assert not {"absolute_cinema", "dance", "spin", "squat_bounce", "finger_gun"} & 
 for name, c in notes.items():
     assert c["when"] and "\n" not in c["when"] and set(c["moments"]) <= {"reply", "listen"} and c["moments"], name
 assert "lean_stare" not in dict(bp.menu(make_osc().anims, "listen", seen=False)), "nobody in front of her: no lean"
-small = aa.AnimMap.build(DATA, {"param": P, "anims": [r for r in TABLE["anims"] if r["name"] in ("giggle", "dance")]})
+small = aa.AnimMap.build(DATA, {"param": P, "anims": [r for r in TABLE["anims"] if r["name"] in ("giggle", "luna_dance")]})
 assert set(dict(bp.menu(make_osc(small).anims, "reply", seen=True))) == {"giggle"}, "only what the worn avatar holds"
 bare = {"anims": {k: v for k, v in DATA["anims"].items() if k != "choices"}}
 assert bp.menu(make_osc(aa.AnimMap.build(bare, TABLE)).anims, "reply", seen=True) == []
@@ -298,10 +298,10 @@ print("one in flight OK")
 luna = make_luna("giggle")
 luna.ai.last_action = "wave"
 speak(luna, HAT)
-assert luna.asked == [] and luna.osc.sent == [NUM["vroid_greeting"], 0], "the brain's own tag stays"
+assert luna.asked == [] and luna.osc.sent == [NUM["luna_wave"], 0], "the brain's own tag stays"
 luna = make_luna("giggle")
 speak(luna, HAT, action="wave")
-assert luna.asked == [] and luna.osc.sent == [NUM["vroid_greeting"], 0], "a player's request stays"
+assert luna.asked == [] and luna.osc.sent == [NUM["luna_wave"], 0], "a player's request stays"
 luna = make_luna("clap")
 speak(luna, ("Hmph. I was winning.", "neutral"))
 assert luna.asked == [] and luna.osc.sent == [NUM["pout"], 0], "a word cue stays"

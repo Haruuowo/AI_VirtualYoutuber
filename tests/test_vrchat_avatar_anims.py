@@ -783,12 +783,19 @@ finally:
     os.environ.pop("VRCHAT_AVATAR_ANIMS", None)
 print("in her body OK")
 
-# -- her real avatar file: her wave is the avatar's VRoid greeting again. It only "held her arm up" while a
-#    second, arms-only layer held her arms (fixed in Unity 27 Dec; the owner saw the VRoid ones play right). --
+# -- her real avatar file: her wave, cheer and dance are the ones made for her own body in Blender (28 Dec). The
+#    VRoid greeting took her whole body over in a quarter second ("snaps to her saying hello"), and the Mixamo and
+#    stock clips looked stiff on her. The new wave and cheer start and end in her stand, her head stays tracked. --
 import json as _json
 _real = _json.loads((Path(__file__).resolve().parents[1] / "platforms" / "vrchat" / "avatars"
                      / "avtr_83698850-8939-4a3d-8eaf-ac3c710f950c.json").read_text(encoding="utf-8"))
-assert _real["anims"]["actions"].get("wave") == "vroid_greeting", "her wave is the avatar's VRoid greeting"
+assert _real["anims"]["actions"].get("wave") == "luna_wave", "her wave is her own: it starts and ends in her stand"
+assert _real["anims"]["actions"].get("cheer") == "luna_cheer" and _real["anims"]["actions"].get("dance") == "luna_dance", \
+    "her cheer and dance are her own too (the avatar no longer holds the stock ones)"
+if real_table is not None:      # what Unity wrote on this machine: nothing she uses names an animation the avatar lacks
+    _held = {r["name"] for r in real_table["anims"]}
+    _lost = {k: v for k, v in _real["anims"]["actions"].items() if not k.startswith("_") and v not in _held}
+    assert not _lost, f"these actions name animations her avatar does not hold: {_lost}"
 assert _real["anims"]["actions"].get("squat_bounce") == "vroid_squat", "the other actions keep their animations"
 # her clap too: the avatar's stock clap (VRChat swaps in its own clip) was seen broken live on 26 Dec
 assert _real["anims"]["actions"].get("clap") == "luna_clap", "her clap is the one made for her own body (the stock emote's hands missed each other)"

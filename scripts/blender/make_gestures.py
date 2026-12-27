@@ -9,6 +9,10 @@
 #                     fingertips tapping together, two little "yes!" fists). "pose" animations too.
 #   absolute_cinema   the meme: both hands up beside her head, palms out, held. An "emote" (her whole body);
 #                     the words are a sign on her avatar that shows while it plays (Unity: LunaPropSetup.cs).
+#   luna_wave, luna_cheer   her own hello and "yay!" (28 Dec: the Mixamo and stock ones looked stiff and the
+#                     VRoid greeting snapped in). "pose" animations: they start and end in her stand and
+#                     her head stays tracked, so she keeps looking at whoever she greets.
+#   luna_dance        a looping dance on the spot, two beats a second: paws at her chest, then arms up.
 #   blender -b yumeka.blend --python make_gestures.py -- <name> <out.json>      (names: GESTURES below)
 #   blender -b yumeka.blend --python make_gestures.py -- all <out folder>       (every one, <name>.json each)
 import sys, os
@@ -247,6 +251,88 @@ def absolute_cinema():
     return seconds, frame
 
 
+# ── her own hello, "yay!" and dance ──
+
+# "hiii!": her right hand up beside her head, palm out, a quick little wave from her elbow; she leans in as it
+# arrives, tilts toward her hand and bounces with it. Her other arm hangs and swings along.
+def luna_wave():
+    seconds = 3.7
+    def frame(t):
+        hips_off, hips_rot, L = stand(0.0, breath_t=t)
+        hands, W = {}, {}
+        going = swell(t, 0.78, 1.08, 2.50, 2.82)                               # while she waves
+        wag = math.sin(2.0 * math.pi * 2.1 * (t - 0.80)) * going               # + = toward her left
+        w = raise_hand(t, L, hands, W, "_R", (0.14, 0.90, 2.72, 3.52), (-0.208, -0.112, 1.150), (-0.14, -0.06, 1.0), (0.0, -1.0, 0.06), "open",
+                       arc=(-0.07, -0.06, 0.0), nudge=V((0.030, 0.0, 0.004)) * wag, turn=rot(Y, 18.0 * wag), elbow=(-0.55, 0.30, -1.0))
+        lead = swell(t, 0.05, 0.85, 2.62, 3.45)
+        hello = pulse(t, 0.95, 0.50)                                           # the little lean in
+        body(t, L, lean=1.2 * lead + 2.6 * hello, turn=-3.0 * lead, tilt=-7.0 * lead - 1.5 * wag, lift={"_R": 7.0 * w})
+        L["UpperArm_L"] = rot(X, 4.0 * lead) @ L["UpperArm_L"]                  # her other arm drifts back a touch
+        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.008 * hello + 0.004 * abs(wag), shift=0.020 * lead)
+    return seconds, frame
+
+# her heel lifted: the joint of her toes stays where it stands and her toes stay flat on the floor
+BALL = {side: head["Toe" + side] - head["Foot" + side] for side, _ in SIDES}       # ankle -> the joint of her toes, at rest
+def tiptoe(side, up):
+    """(where her ankle is, how her foot is turned) with her heel lifted by `up` degrees."""
+    turn = foot_turn(side)
+    foot = turn @ rot(X, up)
+    return foot_rest(side) + turn @ BALL[side] - foot @ BALL[side], foot
+
+# "yay!": a little dip first, then both arms fly up in a V and she bounces three times on her toes, each
+# bounce smaller than the one before
+def luna_cheer():
+    seconds = 3.5
+    def frame(t):
+        hips_off, hips_rot, L = stand(0.0, breath_t=t)
+        hands, W = {}, {}
+        crouch = pulse(t, 0.42, 0.34)
+        hop = min(1.0, pulse(t, 0.98, 0.30) + 0.75 * pulse(t, 1.52, 0.28) + 0.5 * pulse(t, 2.02, 0.26))
+        ws = {}
+        for side, sg in SIDES:
+            ws[side] = raise_hand(t, L, hands, W, side, (0.28 + 0.03 * sg, 1.02 + 0.03 * sg, 2.30, 3.25), (sg * 0.262, -0.035, 1.300),
+                                  (sg * 0.30, -0.05, 1.0), (0.0, -1.0, 0.10), "open", arc=(sg * 0.06, -0.09, 0.0),
+                                  nudge=V((sg * 0.006, 0.0, 0.016)) * hop, turn=rot(Y, sg * 6.0 * hop), k=0.65 + 0.65 * sg,
+                                  elbow=(sg * 1.0, 0.30, -0.35))
+        lead = swell(t, 0.25, 0.95, 2.20, 3.15)
+        body(t, L, lean=3.0 * crouch - 2.5 * lead, lift={"_L": 9.0 * ws["_L"], "_R": 9.0 * ws["_R"]})
+        feet = {}
+        for side, _ in SIDES:
+            feet[side], W["Foot" + side] = tiptoe(side, 20.0 * hop)
+            W["Toe" + side] = foot_turn(side)
+        return finish(t, seconds, hips_off + V((0.0, -0.012 * hop, 0.0)), hips_rot, L, hands, W, dip=0.020 * crouch - 0.026 * hop, feet=feet)
+    return seconds, frame
+
+# a dance on the spot that loops: her hips go left and right once a second and she sinks into each side.
+# First half: little paws in front of her chest, one up while the other is down. Second half: both arms up,
+# swaying over her head. Her feet stay where they are (her skirt and VRChat's floor like that best).
+def luna_dance():
+    seconds = 8.0
+    def frame(t):
+        t = t % seconds
+        hips_off, hips_rot, L = stand(0.0, breath_t=t)
+        hands, W = {}, {}
+        ph = 2.0 * math.pi * t                                # one sway left and right a second
+        sway = settle(ph, 1.2)                                # +1 = her weight on her left leg
+        sink = 0.5 - 0.5 * math.cos(2.0 * ph)                 # down as her weight arrives on a side
+        up = smoother((t - 3.3) / 0.9) * (1.0 - smoother((t - 7.1) / 0.9))
+        for side, sg in SIDES:
+            bob = math.sin(ph + (0.0 if sg > 0 else math.pi))
+            paw = V((sg * 0.100 - 0.018 * sway, -0.168, 1.015 + 0.022 * bob))
+            high = V((sg * 0.225 + 0.050 * sway, -0.050, 1.265 + 0.010 * sink))
+            wrist = mix(paw, high, up) + V((sg * 0.05, -0.04, 0.0)) * math.sin(math.pi * up)
+            drooping = hand_facing(side, (-sg * 0.05, -0.85, -0.50), (0.0, 0.50, -0.85))        # a paw: her hand hangs from her wrist
+            waving = hand_facing(side, (sg * 0.12 + 0.20 * sway, -0.05, 1.0), (0.0, -1.0, 0.08))
+            W["Hand" + side] = drooping.slerp(waving, up)
+            hands[side] = (wrist, mix(V(TUCK(sg)), V((sg * 1.0, 0.30, -0.40)), up))
+            fingers(L, side, "soft", 1.0)
+            fingers(L, side, "open", up)
+        body(t, L, lean=1.5 + 1.0 * sink - 2.0 * up, turn=3.0 * sway * (1.0 - up), tilt=-5.5 * sway, lift={"_L": 3.0 + 5.0 * up, "_R": 3.0 + 5.0 * up})
+        L["Head"] = rot(Y, 7.0 * settle(ph - 0.5, 1.2)) @ L["Head"]            # her head tips with the beat, a moment late
+        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.014 * sink, shift=0.030 * sway)
+    return seconds, frame
+
+
 def clearance(frame, seconds, step=2):
     """How near her hands come to her front (rest-pose surface): the smallest gap in mm, and when. LUNA_CLEAR=1."""
     worst = (1e9, "", 0.0)
@@ -264,8 +350,10 @@ def clearance(frame, seconds, step=2):
 
 GESTURES = {"talk_open": talk_open, "talk_both": talk_both, "talk_point": talk_point,
             "talk_chest": talk_chest, "talk_peace": talk_peace, "talk_fist": talk_fist, "absolute_cinema": absolute_cinema,
-            "idle_peace": idle_peace, "idle_tap": idle_tap, "idle_yes": idle_yes}
-LIFTS = {"idle_peace": ("_L",)}            # a clip where a foot leaves the floor: only the other one is checked for sliding
+            "idle_peace": idle_peace, "idle_tap": idle_tap, "idle_yes": idle_yes,
+            "luna_wave": luna_wave, "luna_cheer": luna_cheer, "luna_dance": luna_dance}
+LOOPS = ("luna_dance",)                    # these go round and round: no stand at the start or the end
+LIFTS = {"idle_peace": ("_L",), "luna_cheer": ()}     # a clip where a foot leaves the floor: only the others are checked for sliding
 TAIL = 0.35                                # seconds after a gesture for her arm to settle at her side
 TUNE = {"idle_tap": {"wrist": (3.4, 0.70, True)}}      # {name: {channel: values}}: her fingertips have to meet, so no bounce there
 def with_follow_through(name):
@@ -276,8 +364,12 @@ def with_follow_through(name):
     return seconds, lambda t: blend((s_off, s_D), moved(t), env(t))
 for name in (GESTURES if which == "all" else [which]):
     print("LUNA-BL", name)
-    seconds, frame = with_follow_through(name)
-    check_clip(frame, seconds, planted=LIFTS.get(name, ("_L", "_R")))
+    if name in LOOPS:
+        written, rig_at = GESTURES[name]()
+        seconds, frame = fluid(rig_at, written, loop=True, tune=TUNE.get(name))
+    else:
+        seconds, frame = with_follow_through(name)
+    check_clip(frame, seconds, loop=name in LOOPS, planted=LIFTS.get(name, ("_L", "_R")))
     if name == "idle_tap":
         tips = []
         for f in range(int(round(seconds * FPS)) + 1):
@@ -287,5 +379,5 @@ for name in (GESTURES if which == "all" else [which]):
                          - (pos["IndexDistal_R"] + D["IndexDistal_R"] @ (B["IndexDistal_R"].tail_local - head["IndexDistal_R"]))).x * 1000.0)
         print("LUNA-BL her index fingertips: nearest %.0f mm apart (under 0 = crossed)" % min(tips[30:-30]))
     if os.environ.get("LUNA_CLEAR"): clearance(frame, seconds)
-    write_tracks(os.path.join(out, name + ".json") if which == "all" else out, name, seconds, frame, loop=False,
+    write_tracks(os.path.join(out, name + ".json") if which == "all" else out, name, seconds, frame, loop=name in LOOPS,
                  source="Blender, authored for her skeleton (make_gestures.py)")
