@@ -459,6 +459,93 @@ assert sent == [], "only the idles our notes give gestures to"
 os.environ.pop("VRCHAT_AVATAR_IDLE")
 print("talking gestures OK")
 
+# ── quiet moments: in an idle our notes give fidgets to ("fidgets"), her hands do something small now and
+#    then (a peace sign, fingertips tapping together) and she goes straight back to that idle ──
+TABLE_F = {"param": P, "anims": TABLE["anims"] + [
+    {"name": "fid_a", "number": 31, "seconds": 2.0, "loop": False, "mode": "pose"},
+    {"name": "fid_b", "number": 32, "seconds": 2.0, "loop": False, "mode": "pose"}]}
+NOTES_F = {"anims": {"param": P, "actions": NOTES["anims"]["actions"],
+                     "fidgets": {"happy_idle": ["fid_a", "fid_b", "dance", "not_in_the_table"], "_about": "x"}}}
+fidmap = aa.AnimMap.build(NOTES_F, TABLE_F)
+assert [g.name for g in fidmap.fidgets["happy_idle"]] == ["fid_a", "fid_b"], "a loop or a name the avatar lacks is no fidget"
+assert set(fidmap.fidgets) == {"happy_idle"} and amap.fidgets == {}, "notes without the section: none"
+aa.FIDGET_GAP_S = (5.0, 5.0)
+os.environ["VRCHAT_AVATAR_IDLE"] = "happy_idle"
+os.environ.pop("VRCHAT_IDLE_FIDGET_S", None)
+FIDS = (31, 32)
+
+a, sent, clock, looks = talking(fidmap)      # she stands in her idle, quiet
+calm_for_a(a, clock, 4.0)
+assert sent == [], "not before the wait is over"
+calm_for_a(a, clock, 1.5)
+assert len(sent) == 1 and sent[0][1] in FIDS, sent
+first = a.playing
+assert first.number == sent[0][1] and looks[-2:] == [("happy_idle", False), (first.name, True)], "the idle's look goes, the fidget may bring its own"
+calm_for_a(a, clock, 1.0)
+assert len(sent) == 1, "it plays to its end"
+calm_for_a(a, clock, 1.5)
+assert sent[1:] == [(P, 1)] and a.playing.name == "happy_idle", ("then straight back to her idle, never through her tracked body (0)", sent)
+assert looks[-2:] == [(first.name, False), ("happy_idle", True)], "its look ends with it, and the idle's is on again"
+calm_for_a(a, clock, 4.0)
+assert len(sent) == 2, "the wait starts again"
+calm_for_a(a, clock, 1.5)
+assert len(sent) == 3 and sent[2][1] in FIDS and sent[2][1] != first.number, ("another one next time", sent)
+calm_for_a(a, clock, 60.0)
+played = [n for _p, n in sent if n != 1]
+assert len(played) >= 6 and all(x != y for x, y in zip(played, played[1:])), "never the same one twice in a row"
+assert (P, 0) not in sent
+
+# never while she talks; the wait starts over when she is quiet again; one that has started plays out
+a, sent, clock, looks = talking(fidmap)
+calm_for_a(a, clock, 4.0)
+talk_for(a, clock, 3.0)                      # she talks through the moment it was due
+assert sent == [], "no fidget in the middle of her sentence"
+calm_for_a(a, clock, 4.0)
+assert sent == [], "quiet again: a full wait first"
+calm_for_a(a, clock, 1.5)
+assert len(sent) == 1 and sent[0][1] in FIDS
+talk_for(a, clock, 0.5)
+assert len(sent) == 1 and a.playing.number in FIDS, "she starts a sentence mid-fidget: it plays out"
+
+# what else she does: a stance of her head keeps it, an action's animation takes over, her own gesture or her legs end it
+a, sent, clock, looks = talking(fidmap)
+calm_for_a(a, clock, 5.5)
+n, fid = len(sent), a.playing
+for stance in aa.IDLE_KEEPS:
+    assert a.start(stance) is None and len(sent) == n and a.playing == fid, stance
+assert a.start("wave") == 3.4 and sent[-1] == (P, 6), "an action with an animation of its own takes over"
+assert looks[-1] == (fid.name, False), "and the fidget's look ends there"
+a, sent, clock, looks = talking(fidmap)
+calm_for_a(a, clock, 5.5)
+assert a.start("point") is None and sent[-1] == (P, 0), "her streamed gesture needs her arms"
+a, sent, clock, looks = talking(fidmap)
+calm_for_a(a, clock, 5.5)
+clock.t += 0.1
+a.tick(calm=True, moving=True)
+assert sent[-1] == (P, 0), "walking ends a fidget like it ends an idle"
+
+# off switch, the owner's own pace, and an idle with no fidgets named
+os.environ["VRCHAT_IDLE_FIDGETS"] = "false"
+a, sent, clock, looks = talking(fidmap)
+calm_for_a(a, clock, 30.0)
+assert sent == [], "VRCHAT_IDLE_FIDGETS=false: she simply stands in her idle"
+os.environ.pop("VRCHAT_IDLE_FIDGETS")
+os.environ["VRCHAT_IDLE_FIDGET_S"] = "20"    # about every 20 seconds: between 14 and 26
+a, sent, clock, looks = talking(fidmap)
+calm_for_a(a, clock, 13.0)
+assert sent == []
+calm_for_a(a, clock, 14.0)
+assert len(sent) >= 1 and sent[0][1] in FIDS
+os.environ.pop("VRCHAT_IDLE_FIDGET_S")
+os.environ["VRCHAT_AVATAR_IDLE"] = "dance"
+a, sent, clock = make(amap=fidmap)
+calm_for_a(a, clock, aa.IDLE_AFTER_S + 0.3)
+del sent[:]
+calm_for_a(a, clock, 30.0)
+assert sent == [], "only the idles our notes give fidgets to"
+os.environ.pop("VRCHAT_AVATAR_IDLE")
+print("idle fidgets OK")
+
 # ── console: anim <name or number>, anim off ───────────────────────────────
 a, sent, clock = make()
 del sent[:]
@@ -617,14 +704,19 @@ _moods = {k: v for k, v in _real["anims"]["talk_moods"].items() if not k.startsw
 from luna.brain import VALID_EMOTIONS as _EMOTIONS  # noqa: E402
 assert set(_moods) < set(_talk["main_idle"]) and all(v and set(v) <= _EMOTIONS for v in _moods.values()), _moods
 assert not {"talk_open", "talk_both"} & set(_moods), "the two plain gestures fit any mood"
+# her hands in quiet moments (made in Blender 27 Dec): a peace sign, fingertips tapping, a small "yes!" fist
+_fid = _real["anims"]["fidgets"]
+assert [k for k in _fid if not k.startswith("_")] == ["main_idle"], "they start and end in her main stand too"
+assert sorted(_fid["main_idle"]) == ["idle_peace", "idle_tap", "idle_yes"]
 # ... and with an avatar build that holds them, her real notes give her all of it
-_names = ["main_idle"] + _talk["main_idle"] + ["luna_clap", "giggle", "pout", "absolute_cinema"]
+_names = ["main_idle"] + _talk["main_idle"] + ["luna_clap", "giggle", "pout", "absolute_cinema"] + _fid["main_idle"]
 _m = aa.AnimMap.build(_real, {"param": "Luna/Anim", "anims": [{"name": n, "number": i + 1, "seconds": 3.0, "loop": n == "main_idle",
-                                                              "mode": "pose" if n.startswith(("main", "talk")) else "emote"}
+                                                              "mode": "pose" if n.startswith(("main", "talk", "idle_")) else "emote"}
                                                              for i, n in enumerate(_names)]})
 assert [g.name for g in _m.talk["main_idle"]] == _talk["main_idle"] and _m.talk_moods["talk_point"] == set(_moods["talk_point"])
+assert [g.name for g in _m.fidgets["main_idle"]] == _fid["main_idle"]
 assert {a: _m.actions[a].name for a in ("clap", "giggle", "pout", "absolute_cinema")} == {
     "clap": "luna_clap", "giggle": "giggle", "pout": "pout", "absolute_cinema": "absolute_cinema"}
-print("her wave, clap, emotes and talking gestures in the avatar file OK")
+print("her wave, clap, emotes, talking gestures and fidgets in the avatar file OK")
 
 print("\nALL AVATAR ANIMATION CHECKS PASSED")

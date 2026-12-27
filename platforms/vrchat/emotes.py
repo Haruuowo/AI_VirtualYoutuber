@@ -17,7 +17,13 @@ A gesture that was asked for (the brain's own [action:x], a player's request) is
 pose replaces it. Which animation and which face an emote is: our notes on the avatar
 (platforms/vrchat/avatars/<id>.json, "anims" > "actions" and "face" > "actions").
 
+An emote's face is part of it (a giggle's closed happy eyes, a pout's puffed cheek), so unlike every
+other gesture it wears that face for as long as it plays, also while she talks (own_face); her
+sentence's emotion gets her face back when the emote is over.
+
 VRCHAT_EMOTES=false          off: every gesture is the one it was (console `anim giggle` still works)
+VRCHAT_EMOTE_FACES=false     an emote no longer brings its face while she talks: the sentence's emotion
+                             decides, as with every other gesture
 VRCHAT_EMOTES_GAP_S=30       at least this long before the same emote again (never under 5)
 VRCHAT_EMOTES_CHANCE=0.3     how often a mood alone brings its emote once the gap has passed (0..1)
 
@@ -40,6 +46,7 @@ CUES = (
     (POUT, re.compile(r"\b(?:h+m+p[hf]+|humph|pout(?:s|ing|y)?|no fair|meanie)\b", re.I)),
 )
 MOODS = {GIGGLE: ("happy", "teasing"), POUT: ("annoyed",)}
+EMOTES = (GIGGLE, POUT, CINEMA)
 
 
 def enabled() -> bool:
@@ -51,6 +58,11 @@ def _num(name: str, default: float) -> float:
         return float(os.getenv(name) or default)
     except ValueError:
         return default
+
+
+def own_face(action: str | None) -> bool:
+    """This gesture is an emote that keeps its own face while it plays, also mid-sentence."""
+    return action in EMOTES and env_flag("VRCHAT_EMOTE_FACES", True)
 
 
 def gap_s() -> float:

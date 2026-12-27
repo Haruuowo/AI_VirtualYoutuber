@@ -61,7 +61,11 @@ assert all(look.face == 0 and not look.overlays for look in fmap.emotions["neutr
 assert set(fmap.emotions) == set(VALID_EMOTIONS), "no faces for emotions the brain cannot send"
 # lean_stare: her body's own (lean_stare.py); smug_idle: an idle inside her avatar (avatar_anims.py). Neither is a brain tag.
 # giggle, pout, absolute_cinema: her body's own emotes (emotes.py), not brain tags either.
-assert set(fmap.actions) <= VALID_ACTIONS | {"lean_stare", "smug_idle", "giggle", "pout", "absolute_cinema"}, set(fmap.actions) - VALID_ACTIONS
+# idle_peace, idle_yes: fidgets of her quiet moments (avatar_anims.py), which bring a face of their own.
+assert set(fmap.actions) <= VALID_ACTIONS | {"lean_stare", "smug_idle", "giggle", "pout", "absolute_cinema",
+                                             "idle_peace", "idle_yes"}, set(fmap.actions) - VALID_ACTIONS
+assert fmap.actions.get("idle_peace") and fmap.actions.get("idle_yes"), "a peace sign and a little 'yes!' come with a smile"
+assert "idle_tap" not in fmap.actions, "tapping her fingertips keeps her normal face (blinking, eyes on people)"
 for _emote in ("giggle", "pout", "absolute_cinema"):
     assert fmap.actions.get(_emote), f"her {_emote} has a face of its own for when she is not talking"
 assert {look.face for look in fmap.actions["giggle"]} == {fmap.faces["Giggle"], fmap.faces["Joy"]}
@@ -168,6 +172,47 @@ clock.t += fmap.linger_s + 0.05
 f.tick()
 assert len(sent) == n and sent[-1][1] in {look.face for look in fmap.emotions["happy"]}
 print("face dropped with its idle OK")
+
+# 4b3. An emote (a giggle, a pout, the cinema pose) is different: its face is part of it, so it stays for as
+#      long as the emote plays, also while she talks. Her sentence's emotion waits and takes over after it.
+giggle_faces = {look.face for look in fmap.actions["giggle"]}
+sad_faces = {look.face for look in fmap.emotions["sad"]}
+f, sent, clock = make_face()
+f.show("happy")                               # her sentence has started
+assert f.gesture("giggle", hold_s=2.7, firm=True) is True and sent[-1][1] in giggle_faces
+n = len(sent)
+clock.t += 1.0
+assert f.show("sad") is False and len(sent) == n, "her next sentence does not paint over the giggle"
+clock.t += 1.8
+f.tick()                                      # the giggle is over and she is still talking
+assert sent[-1][1] in sad_faces, "then her sentence's own face"
+f.release()
+clock.t += fmap.linger_s + 0.05
+f.tick()
+assert sent[-1] == (PARAM, 0)
+# ... a one-word reply: she is done talking before the giggle is, and its face still plays out
+f, sent, clock = make_face()
+f.show("happy")
+f.gesture("giggle", hold_s=fmap.linger_s + 3.0, firm=True)
+n = len(sent)
+clock.t += 0.5
+f.release()
+clock.t += fmap.linger_s + 0.05
+f.tick()
+assert len(sent) == n and sent[-1][1] in giggle_faces, "her last word does not cut the giggle's face short"
+clock.t += 3.0
+f.tick()
+assert sent[-1] == (PARAM, 0), "and with nothing more to say she is back to normal, not to the old sentence"
+# ... a touch reaction (forced) still takes her face at once, and the emote does not come back after it
+f, sent, clock = make_face()
+f.gesture("pout", hold_s=3.2, firm=True)
+assert f.show("surprised", force=True) is True and sent[-1][1] in {look.face for look in fmap.emotions["surprised"]}
+assert f.show("sad") is True and sent[-1][1] in sad_faces
+# ... and every other gesture gives way to her sentence, as before
+f, sent, clock = make_face()
+f.gesture("wave", hold_s=5.0)
+assert f.show("sad") is True and sent[-1][1] in sad_faces
+print("an emote keeps its face while she talks OK")
 
 # 4c. Several sentences with one emotion are one moment, not a mask held for the whole reply
 f, sent, clock = make_face()
@@ -357,6 +402,33 @@ osc.apply_emotion_face("sad")
 sad_face = sent[-1]
 asyncio.run(osc.perform("wave"))
 assert [m for m in sent if m[0] == face_addr][-1] == sad_face, "talking: the wave does not paint over her sad face"
+# ... but an emote inside her avatar brings its own face, also mid-sentence (VRCHAT_EMOTE_FACES=false: it does not)
+import platforms.vrchat.avatar_anims as aa  # noqa: E402
+
+_real_table = aa.load_table
+aa.load_table = lambda avatar_id, root=None: {"param": "Luna/Anim", "anims": [
+    {"name": "giggle", "number": 29, "seconds": 2.7, "loop": False, "mode": "emote"}]}
+write_config(osc_root, LUNA_AVATAR_ID, NEW_LIST + [param("Luna/Anim", "Int")])
+os.environ["VRCHAT_AVATAR_ANIMS"] = "true"
+try:
+    for flag, own in ((None, True), ("false", False)):
+        os.environ.pop("VRCHAT_EMOTE_FACES", None)
+        if flag is not None:
+            os.environ["VRCHAT_EMOTE_FACES"] = flag
+        osc, sent = make_osc()
+        osc.set_avatar(load_avatar(LUNA_AVATAR_ID, osc_root), data)
+        assert osc.anims.active, "this check needs her avatar's animations on"
+        osc.vr_tracker = types.SimpleNamespace(speaking=True, HOLD_POSES=(), trigger_pose=lambda *a, **k: None)
+        osc.apply_emotion_face("sad")
+        asyncio.run(osc.perform("giggle"))
+        assert ("/avatar/parameters/Luna/Anim", 29) in sent, "she giggles either way"
+        worn = [m[1] for m in sent if m[0] == face_addr][-1]
+        assert (worn in giggle_faces) is own and (worn in sad_faces) is not own, (flag, worn)
+finally:
+    aa.load_table = _real_table
+    os.environ.pop("VRCHAT_AVATAR_ANIMS", None)
+    os.environ.pop("VRCHAT_EMOTE_FACES", None)
+    write_config(osc_root, LUNA_AVATAR_ID, NEW_LIST)
 osc_mod.asyncio = asyncio
 # an avatar with no file of ours: the profile loads, but no face is ever sent
 other = write_config(osc_root, "avtr_someone-elses", OLD_LIST, name="Borrowed")

@@ -36,12 +36,14 @@
       "curious":   [{"face": "normal", "weight": 2}, {"face": "normal", "overlays": ["sparkle"], "weight": 1}]
     },
     "actions": {
-      "_about": "The face for a gesture she makes while NOT talking (while she talks, the sentence's emotion decides).",
+      "_about": "The face for a gesture she makes while NOT talking (while she talks, the sentence's emotion decides). Her emotes (giggle, pout, absolute_cinema) are the exception: their face is part of them and stays for as long as they play, also mid-sentence (emotes.py, VRCHAT_EMOTE_FACES). idle_*: the fidgets of her quiet moments.",
       "lean_stare": ["O_O"],
       "smug_idle": ["Smug_Quiet"],
       "giggle": [{"face": "Giggle", "weight": 2}, {"face": "Joy", "weight": 1}],
       "pout": [{"face": "Hmph", "weight": 2}, {"face": "Puku-", "weight": 1}],
       "absolute_cinema": ["Deadpan"],
+      "idle_peace": [{"face": "Big_Smile", "weight": 2}, {"face": "Joy", "weight": 1}],
+      "idle_yes": ["><_Happy"],
       "wave": ["Big_Smile"],
       "clap": ["Joy"],
       "cheer": ["><_Happy"],
@@ -114,6 +116,10 @@
       "talk_chest": ["soft", "sad", "surprised"],
       "talk_peace": ["happy", "excited"],
       "talk_fist": ["excited", "happy"]
+    },
+    "fidgets": {
+      "_about": "What her hands do in a QUIET moment of an idle (avatar_anims.py, VRCHAT_IDLE_FIDGETS): idle name -> the one-shot animations that cut in on it now and then. Like the talking gestures, each starts and ends in that idle's own stand. A fidget may have a face: section face > actions, under its own name.",
+      "main_idle": ["idle_peace", "idle_tap", "idle_yes"]
     }
   },
 

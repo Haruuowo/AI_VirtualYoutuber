@@ -3,6 +3,8 @@
 # second 0, the first frame of main_idle), so it can cut in on that idle and hand back to it without a jump.
 #   talk_*            small arm and hand movements for while she talks. "pose" animations in her avatar:
 #                     her head stays tracked, so the head in these clips only matters for the preview.
+#   idle_*            little things her hands do in a quiet moment of her main idle (a peace sign, fingertips
+#                     tapping together, a small "yes!" fist). "pose" animations too.
 #   absolute_cinema   the meme: both hands up beside her head, palms out, held. An "emote" (her whole body);
 #                     the words are a sign on her avatar that shows while it plays (Unity: LunaPropSetup.cs).
 #   blender -b yumeka.blend --python make_gestures.py -- <name> <out.json>      (names: GESTURES below)
@@ -146,6 +148,62 @@ def talk_fist():
     return seconds, frame
 
 
+# ── quiet moments of her main idle: her hands do something small, then hang again ──
+
+# a peace sign beside her face (her LEFT hand; the talking one is her right), two little bounces
+def idle_peace():
+    seconds = 3.6
+    def frame(t):
+        hips_off, hips_rot, L = stand(0.0, breath_t=t)
+        hands, W = {}, {}
+        b1, b2 = pulse(t, 1.28, 0.27), pulse(t, 1.80, 0.27)
+        w = raise_hand(t, L, hands, W, "_L", (0.16, 0.96, 2.45, 3.40), (0.200, -0.155, 1.105), (0.30, -0.10, 1.0), (-0.12, -1.0, 0.0), "peace",
+                       arc=(0.07, -0.05, 0.0), nudge=V((0.006, 0.0, 0.010)) * (b1 + b2), turn=rot(Y, -7.0 * (b1 - b2)))
+        lead = swell(t, 0.05, 0.86, 2.35, 3.30)
+        body(t, L, lean=1.0 * lead, turn=2.5 * lead, tilt=3.5 * lead, lift={"_L": 4.5 * w})
+        L["UpperArm_R"] = rot(X, 3.0 * lead) @ L["UpperArm_R"]                  # her other arm drifts back a touch
+        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.008 * (b1 + b2))
+    return seconds, frame
+
+# her index fingertips tapping together in front of her chest, three taps, a small rock from side to side
+TIP = {side: B["IndexDistal" + side].tail_local - head["Hand" + side] for side, _ in SIDES}     # wrist -> index fingertip at rest
+def idle_tap():
+    seconds = 4.0
+    front = front_at(0.99, 0.0, 0.05)
+    tip_y = (front if front is not None else -0.10) - 0.075          # that far in front of her chest
+    def frame(t):
+        hips_off, hips_rot, L = stand(0.0, breath_t=t)
+        hands, W = {}, {}
+        taps = pulse(t, 1.32, 0.23) + pulse(t, 1.82, 0.23) + pulse(t, 2.32, 0.23)
+        gap = 0.040 - 0.034 * min(1.0, taps)                         # between her fingertips: apart, touching, apart
+        rock = math.sin(2.6 * (t - 1.0)) * swell(t, 0.7, 1.3, 2.5, 3.3)
+        ws = {}
+        for side, sg in SIDES:
+            fdir, pdir = V((-sg, -0.12, 0.10)), V((0.0, 0.50, -0.87))          # fingers toward her other hand, palm to her and down
+            wrist = V((sg * gap / 2, tip_y, 0.985 + 0.004 * sg * rock)) - hand_facing(side, fdir, pdir) @ TIP[side]
+            ws[side] = raise_hand(t, L, hands, W, side, (0.20 + 0.03 * sg, 1.02 + 0.03 * sg, 2.80, 3.78), wrist, fdir, pdir, "point",
+                                  arc=(sg * 0.04, -0.05, 0.0), k=0.65 + 0.65 * sg)
+        lead = swell(t, 0.06, 0.92, 2.70, 3.65)
+        body(t, L, lean=2.4 * lead, tilt=1.6 * rock, lift={"_L": 4.0 * ws["_L"], "_R": 4.0 * ws["_R"]})
+        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.002 * min(1.0, taps))
+    return seconds, frame
+
+# "yes!": her right fist comes up beside her shoulder and pulls down once, her knees dip with it
+def idle_yes():
+    seconds = 3.0
+    def frame(t):
+        hips_off, hips_rot, L = stand(0.0, breath_t=t)
+        hands, W = {}, {}
+        pull = pulse(t, 1.30, 0.30)
+        w = raise_hand(t, L, hands, W, "_R", (0.14, 0.90, 1.95, 2.85), (-0.165, -0.140, 1.080), (0.10, -0.12, 1.0), (0.97, 0.25, 0.0), "fist",
+                       arc=(-0.06, -0.05, 0.0), nudge=V((0.0, 0.004, -0.045)) * pull)
+        lead = swell(t, 0.05, 0.82, 1.85, 2.75)
+        body(t, L, lean=1.5 * lead + 2.0 * pull, turn=-2.0 * lead, tilt=-2.0 * lead, lift={"_R": 5.0 * w})
+        L["UpperArm_L"] = rot(X, 3.0 * lead) @ L["UpperArm_L"]
+        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.013 * pull)
+    return seconds, frame
+
+
 # ── "absolute cinema": both hands up beside her head, palms out, fingers spread, and she holds it ──
 WIDE = ((1, 0, 1, 3), (-12, -4), 13)       # a hand spread wide: fingers straight and fanned, thumb out
 def absolute_cinema():
@@ -182,7 +240,8 @@ def clearance(frame, seconds, step=2):
     print("LUNA-BL clearance: nearest her front %.0f mm (%s at %.2f s); negative = inside her" % worst)
 
 GESTURES = {"talk_open": talk_open, "talk_both": talk_both, "talk_point": talk_point,
-            "talk_chest": talk_chest, "talk_peace": talk_peace, "talk_fist": talk_fist, "absolute_cinema": absolute_cinema}
+            "talk_chest": talk_chest, "talk_peace": talk_peace, "talk_fist": talk_fist, "absolute_cinema": absolute_cinema,
+            "idle_peace": idle_peace, "idle_tap": idle_tap, "idle_yes": idle_yes}
 for name in (GESTURES if which == "all" else [which]):
     seconds, frame = GESTURES[name]()
     print("LUNA-BL", name)

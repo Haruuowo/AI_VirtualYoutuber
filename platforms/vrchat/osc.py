@@ -31,7 +31,7 @@ import time
 import logging
 
 from pythonosc.udp_client import SimpleUDPClient
-from platforms.vrchat import avatar_anims
+from platforms.vrchat import avatar_anims, emotes
 from platforms.vrchat.avatar_profile import AvatarProfile, luna_params
 from platforms.vrchat.face import Face, FaceMap
 from platforms.vrchat.hands import HandMap, Hands
@@ -434,8 +434,8 @@ class VRChatOSC:
             self.anims.feel(emotion)        # some talking gestures belong to a mood
 
     def _idle_look(self, idle, on: bool = True):
-        """One of her idles is on in a quiet moment: the face her avatar file names for it, if it names one
-        (face "actions", e.g. "smug_idle"). on=False: the idle ended, and a face it brought goes with it.
+        """One of her idles (or a fidget of its quiet moments) is on: the face her avatar file names for it,
+        if it names one (face "actions", e.g. "smug_idle"). on=False: it ended, and a face it brought goes with it.
         avatar_anims decides when (VRCHAT_IDLE_FACE=false turns it off)."""
         if self.face is None:
             return
@@ -486,8 +486,9 @@ class VRChatOSC:
         # and the streamed pose and finger shape below are not sent on top of it
         anim_s = self.anims.start(action, moving=self._walking()) if self.anims is not None else None
         if anim_s is not None:
-            if self.face is not None and not self.vr_tracker.speaking:
-                self.face.gesture(action, hold_s=anim_s)      # its face, for as long as the animation plays
+            firm = emotes.own_face(action)      # a giggle, a pout, the cinema pose: their face is part of them
+            if self.face is not None and (firm or not self.vr_tracker.speaking):
+                self.face.gesture(action, hold_s=anim_s, firm=firm)   # its face, for as long as the animation plays
             await asyncio.sleep(anim_s)
             self.anims.finish(action)
             return

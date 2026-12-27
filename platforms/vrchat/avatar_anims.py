@@ -46,6 +46,12 @@ VRCHAT_TALK_GESTURES=false   no talking gestures. Default: while she talks in an
                              she is not frozen while she speaks. "talk_moods" keeps a gesture to the emotions
                              named for it (a raised finger for smug lines). Off, or an idle with no gestures
                              named: she holds the idle while she talks, as before.
+VRCHAT_IDLE_FIDGETS=false    no fidgets. Default: in quiet moments of an idle our notes give fidgets to (section
+                             "anims" > "fidgets": idle -> short one-shot animations that start and end in that
+                             idle's stand), her hands do something small now and then (a peace sign beside her
+                             face, her fingertips tapping together) and she goes straight back to the idle.
+                             Never while she talks. A fidget may bring a face (section "face" > "actions").
+VRCHAT_IDLE_FIDGET_S=        about how many seconds between two fidgets (never under 8). Not set: 25 to 55.
 Console: `anim` lists them, `anim <name or number>` plays one (a loop stays until `anim off`).
 
 Pure: the caller hands in how to send a parameter and the clock; only changes are sent.
@@ -72,9 +78,12 @@ IDLE_BACK_S = 1.2           # ... but an idle that was only interrupted is back 
 IDLE_AFTER_S = 4.0          # calm for this long before the idle starts
 TALK_FIRST_S = (0.3, 1.0)   # a talking gesture this long into her sentence ...
 TALK_GAP_S = (1.6, 4.5)     # ... and the next one this long after the last has ended, while she still talks
+FIDGET_GAP_S = (25.0, 55.0)  # quiet in her idle for this long, then her hands do something small
 MODES = ("emote", "pose", "arms")
 _IDLE = "(idle)"            # who started what is playing: an action's name, the idle, a talking gesture or the console
 _TALK = "(talk)"
+_FIDGET = "(fidget)"
+_OVER_IDLE = (_IDLE, _TALK, _FIDGET)    # what plays on top of, or as, her idle and hands back to it
 _CONSOLE = "(console)"
 
 
@@ -121,6 +130,7 @@ class AnimMap:
     actions: dict[str, Anim] = field(default_factory=dict)      # action tag -> its animation
     talk: dict[str, list[Anim]] = field(default_factory=dict)   # idle -> the gestures she makes while she talks in it
     talk_moods: dict[str, set[str]] = field(default_factory=dict)   # gesture -> only for these emotions
+    fidgets: dict[str, list[Anim]] = field(default_factory=dict)    # idle -> what her hands do in its quiet moments
 
     @classmethod
     def build(cls, data, table) -> "AnimMap | None":
@@ -145,12 +155,13 @@ class AnimMap:
             anim = amap.by_name.get(str(name).lower())
             if anim is not None and not str(action).startswith("_"):
                 amap.actions[str(action)] = anim
-        talk = sec.get("talk")
-        for idle, names in (talk.items() if isinstance(talk, dict) else ()):
-            found = [amap.by_name.get(str(n).lower()) for n in (names if isinstance(names, list) else ())]
-            gestures = [g for g in found if g is not None and not g.loop]
-            if gestures and not str(idle).startswith("_"):
-                amap.talk[str(idle).lower()] = gestures
+        for key, into in (("talk", amap.talk), ("fidgets", amap.fidgets)):
+            section = sec.get(key)
+            for idle, names in (section.items() if isinstance(section, dict) else ()):
+                found = [amap.by_name.get(str(n).lower()) for n in (names if isinstance(names, list) else ())]
+                oneshots = [g for g in found if g is not None and not g.loop]
+                if oneshots and not str(idle).startswith("_"):
+                    into[str(idle).lower()] = oneshots
         moods = sec.get("talk_moods")
         for name, emotions in (moods.items() if isinstance(moods, dict) else ()):
             if isinstance(emotions, list) and not str(name).startswith("_"):
@@ -174,10 +185,20 @@ def _idle_swap_s(between: tuple[float, float] = IDLE_SWAP_S) -> float:
         return random.uniform(*between)
 
 
+def _fidget_gap_s() -> float:
+    """Seconds of quiet before her next fidget."""
+    try:
+        about = max(8.0, float(os.environ["VRCHAT_IDLE_FIDGET_S"]))
+    except (KeyError, ValueError):
+        return random.uniform(*FIDGET_GAP_S)
+    return random.uniform(0.7 * about, 1.3 * about)
+
+
 class AvatarAnims:
     """Which animation her avatar is playing. send(parameter, number) is her own OSC only.
     on_idle(anim, on), if given: on=True when an idle starts in a quiet moment and each time its look is
-    due again while it stays on; on=False when it ends. Her body does the face (osc._idle_look)."""
+    due again while it stays on; on=False when it ends. The same for a fidget: on when it starts, off when it
+    ends. Her body does the face (osc._idle_look)."""
 
     def __init__(self, send, clock=time.monotonic, on_idle=None):
         self._send = send
@@ -195,6 +216,8 @@ class AvatarAnims:
         self._look_at = 0.0                 # when the idle's look is due again
         self._talk_at: float | None = None  # when her next talking gesture is due (None: she is not talking)
         self._talk_last: Anim | None = None
+        self._fidget_at: float | None = None  # when her next fidget is due (None: not waiting for one yet)
+        self._fidget_last: Anim | None = None
         self._mood = ""                     # her sentence's emotion (feel)
         self._sent: int | None = None
 
@@ -206,6 +229,7 @@ class AvatarAnims:
         """She wears this avatar now. has_param: VRChat's list for it has the parameter."""
         self.map, self.has_param = amap, bool(has_param)
         self.playing, self._until, self._calm_since, self._sent = None, None, None, None
+        self._fidget_at = None
         if self.active:
             self._set(0)        # a number left on by a brain that stopped mid-animation
 
@@ -215,8 +239,8 @@ class AvatarAnims:
             self._send(self.map.param, number)
 
     def _idle_over(self, then: Anim | None = None):
-        """The idle that was on ends here (not when the same one simply goes on): its look ends with it."""
-        if self.playing is not None and self._by == _IDLE and self.playing != then and self.on_idle is not None:
+        """The idle (or fidget) that was on ends here (not when the same one simply goes on): its look ends with it."""
+        if self.playing is not None and self._by in (_IDLE, _FIDGET) and self.playing != then and self.on_idle is not None:
             self.on_idle(self.playing, False)
 
     def _play(self, anim: Anim, by: str, until: float | None):
@@ -237,7 +261,7 @@ class AvatarAnims:
         if not self.active or self._by == _CONSOLE and self.playing is not None:
             return None
         anim = self.map.actions.get(action)
-        if (anim is None and not moving and self._by in (_IDLE, _TALK) and action in IDLE_KEEPS
+        if (anim is None and not moving and self._by in _OVER_IDLE and action in IDLE_KEEPS
                 and env_flag("VRCHAT_AVATAR_IDLE_TALK", True)):
             return None                     # a stance of her head: streamed as always, her idle stays on
         if anim is None or moving:          # her own gesture or her legs: nothing of ours in the way
@@ -268,20 +292,22 @@ class AvatarAnims:
         idles = [i for i in (self.map.find(n.strip()) for n in names if n.strip()) if i is not None]
         if calm:
             self._talk_at = None            # her next sentence starts with its own short wait
-        if self.playing is not None and self._by == _TALK and not moving and now >= self._until and idles:
+        else:
+            self._fidget_at = None          # and the wait for her next fidget starts when she is quiet again
+        if self.playing is not None and self._by in (_TALK, _FIDGET) and not moving and now >= self._until and idles:
             self._talk_at = None if calm else now + random.uniform(*TALK_GAP_S)
             self._next_idle(idles, now, calm)       # the gesture is over: straight back to her idle, not through 0
             return
         if self.playing is not None and self._until is not None and now >= self._until:
             self.stop()
-        if self.playing is not None and self._by not in (_IDLE, _TALK):
+        if self.playing is not None and self._by not in _OVER_IDLE:
             return
         if moving or (not calm and not env_flag("VRCHAT_AVATAR_IDLE_TALK", True)):
             if self.playing is not None:
                 self.stop()
             self._calm_since = None
             return
-        if self.playing is not None and self._by == _TALK:
+        if self.playing is not None and self._by in (_TALK, _FIDGET):
             return                          # a gesture that has started plays out, also when her sentence is over
         if not idles:
             return
@@ -291,7 +317,7 @@ class AvatarAnims:
             elif not calm:
                 self._look_at = max(self._look_at, now + IDLE_FACE_REST_S)   # her sentence's face first
                 self._talk(now)
-            elif now >= self._look_at:
+            elif not self._fidget(now) and now >= self._look_at:
                 self._look(now)
             return
         if self._calm_since is None:
@@ -335,6 +361,23 @@ class AvatarAnims:
         pick = random.choice(fresh + [g for g in fresh if g.name in moods])     # one made for this mood: twice as likely
         self._talk_last = pick
         self._play(pick, _TALK, now + pick.seconds)
+
+    def _fidget(self, now: float) -> bool:
+        """She is quiet in an idle: something small with her hands when it is due, if our notes give this
+        idle any. True = one started."""
+        fidgets = self.map.fidgets.get(self.playing.name) if env_flag("VRCHAT_IDLE_FIDGETS", True) else None
+        if not fidgets:
+            return False
+        if self._fidget_at is None:
+            self._fidget_at = now + _fidget_gap_s()
+        if now < self._fidget_at:
+            return False
+        pick = random.choice([f for f in fidgets if f != self._fidget_last] or fidgets)
+        self._fidget_last, self._fidget_at = pick, None
+        self._play(pick, _FIDGET, now + pick.seconds)
+        if self.on_idle is not None and env_flag("VRCHAT_IDLE_FACE", True):
+            self.on_idle(pick, True)        # the face our notes name for it, if they name one
+        return True
 
     def _look(self, now: float):
         self._look_at = now + IDLE_FACE_S + IDLE_FACE_REST_S

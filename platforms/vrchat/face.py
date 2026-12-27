@@ -13,6 +13,10 @@ so most of the time she wears the normal face. Several sentences in a row with t
 are one moment. Overlays (blush, sweat, sparkle eyes) are separate on/off parameters that go on
 and off with the face. Only changes are sent.
 
+A gesture may bring a face too (gesture()), but only while she is quiet: mid-sentence her sentence's
+emotion decides. The exception is a gesture whose face is part of it (firm=True: her emotes, a giggle
+or a pout): that face stays for as long as the gesture plays, and the sentence's face follows it.
+
 She is strictly platonic: anything with "heart" in its name is dropped while the file is read,
 whatever the file says.
 
@@ -140,6 +144,7 @@ class Face:
         self._emotion: str | None = None   # emotion of the current reply's last moment
         self._emotion_ts = -1e9
         self._gesture: str | None = None   # the gesture (or idle) whose face is on, if that is what brought it
+        self._firm_until: float | None = None   # an emote's face is on and keeps her face until then
         self._last_pick: dict[str, Look] = {}
 
     # ── which avatar ───────────────────────────────────────────────────────
@@ -170,13 +175,18 @@ class Face:
             if not force and emo == self._emotion and now - self._emotion_ts < fmap.repeat_gap_s:
                 return False
             self._emotion, self._emotion_ts = emo, now
+            if not force and self._firm_until is not None and now < self._firm_until:
+                return False        # an emote has her face until it is over; tick() puts this emotion's on then
+            self._firm_until = None
             self._gesture = None
             self._wear(self._pick(emo, fmap.emotions[emo]), now, hold_s)
         return True
 
-    def gesture(self, action: str | None, hold_s: float | None = None) -> bool:
+    def gesture(self, action: str | None, hold_s: float | None = None, firm: bool = False) -> bool:
         """The face that goes with a gesture, where the avatar file names one (hold_s: for this long
-        instead of the avatar's usual moment, e.g. as long as the gesture's animation plays)."""
+        instead of the avatar's usual moment, e.g. as long as the gesture's animation plays).
+        firm: the face is part of the gesture (an emote: a giggle, a pout), so it stays for all of that
+        time, also while she talks; her sentence's emotion gets her face when it is over."""
         fmap = self.map
         act = (action or "").lower()
         if fmap is None or not enabled() or act not in fmap.actions:
@@ -185,6 +195,7 @@ class Face:
         with self._lock:
             self._wear(self._pick("action:" + act, fmap.actions[act]), now, hold_s)
             self._gesture = act
+            self._firm_until = self._until if firm else None
         return True
 
     def release(self):
@@ -195,8 +206,9 @@ class Face:
             return
         with self._lock:
             self._emotion = None
-            if self._until is not None:
-                self._until = min(self._until, self._clock() + fmap.linger_s)
+            now = self._clock()
+            if self._until is not None and not (self._firm_until is not None and now < self._firm_until):
+                self._until = min(self._until, now + fmap.linger_s)     # an emote's face plays out instead
 
     def drop(self, action: str | None):
         """The gesture that brought her face is over before its time (an idle that wears one and ended):
@@ -207,6 +219,7 @@ class Face:
         with self._lock:
             if self._until is not None and self._gesture is not None and self._gesture == (action or "").lower():
                 self._gesture = None
+                self._firm_until = None
                 self._until = min(self._until, self._clock() + fmap.linger_s)
 
     def tick(self):
@@ -215,10 +228,16 @@ class Face:
         if fmap is None or self._until is None:
             return
         with self._lock:
-            if self._until is not None and self._clock() >= self._until:
+            now = self._clock()
+            if self._until is not None and now >= self._until:
+                emote_over, self._firm_until = self._firm_until is not None, None
                 self._until = None
                 self._gesture = None
-                if enabled():
+                if not enabled():
+                    return
+                if emote_over and self._emotion in fmap.emotions:       # she is still talking: her sentence's face
+                    self._wear(self._pick(self._emotion, fmap.emotions[self._emotion]), now, None)
+                else:
                     self._put(Look(fmap.neutral))
 
     # ── internals (lock held) ──────────────────────────────────────────────
