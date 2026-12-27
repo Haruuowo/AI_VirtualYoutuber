@@ -107,8 +107,10 @@ cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
 
 name = tr["name"]
 os.makedirs(out_dir, exist_ok=True)
-for k in range(n_stills):
-    scene.frame_set(1 + round(k * (frames - 1) / max(1, n_stills - 1)))
+picks = [int(x) for x in os.environ.get("LUNA_STILL_FRAMES", "").split(",") if x.strip()]     # exact frames instead of an even spread
+picks = picks or [1 + round(k * (frames - 1) / max(1, n_stills - 1)) for k in range(n_stills)]
+for k, at in enumerate(picks):
+    scene.frame_set(at)
     scene.render.image_settings.file_format = "PNG"
     scene.render.filepath = os.path.join(out_dir, f"{name}_still_{k}.png")
     bpy.ops.render.render(write_still=True)

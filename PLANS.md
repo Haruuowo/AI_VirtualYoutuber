@@ -67,7 +67,7 @@ Kai wants her to converse naturally with other people, not only with him.
 | What | Status |
 |---|---|
 | Full-body animations inside her avatar (16 now). The VRoid ones play right since the arms-only layer was removed. | Seen live 27 Dec |
-| Three idles: a main one with her hands down (`anim 19`, 3 to 5 minutes), and two changes from it, 1 to 2 minutes each, after which she returns to the main one: hand on hip held with a hip sway (`anim 18`) and hands behind her back (`anim 17`). An idle fades in over 0.8 s. She keeps the idle while she talks and while she turns; only walking or an arm gesture ends it, and it is back in about a second. | Built 27 Dec; needs a publish and a restart of her VRChat. Not seen live |
+| Three idles: a main one with her hands down (`anim 19`, 3 to 5 minutes), and two changes from it, 1 to 2 minutes each, after which she returns to the main one: hand on hip held with a hip sway (`anim 18`) and hands behind her back (`anim 17`). An idle fades in over 0.8 s. She keeps the idle while she talks and while she turns; only walking or an arm gesture ends it, and it is back in about a second. All three were re-made in Blender the same evening (section 4b). | The maths versions were published 27 Dec 16:46; the Blender versions need one more publish and a restart of her VRChat. Not seen live |
 | Lean and stare (`anim 16`): she bends toward you slowly, creeps closer, straightens up. Her body decides when. | Built 27 Dec; needs the publish below |
 | After every publish Luna's VRChat has to be restarted (close her window, run `start_vrchat.bat`): it keeps wearing the old build until then, and restarting only her brain is not enough. | Published 27 Dec 14:59; her VRChat was closed, so the next start loads it |
 | Touch sensors (headpat, boop, slap, hug) and four wall rays (ahead, left, right, down ahead). | Built 26 Dec; needs one publish |
@@ -91,6 +91,8 @@ Kai wants her to converse naturally with other people, not only with him.
 2. Moving previews: Unity renders each clip as a short GIF, so a clip can be judged before a publish instead of after.
 3. Softer changes between idles: a longer cross-fade inside the avatar (0.25 s now) so she does not snap from one to the next.
 4. Walk up, then lean: she steps to about a metre from the person before `lean_stare` starts.
+
+**Where it stands (27 Dec, evening):** Blender 5.3.1 is installed at `D:\blend` and the pipeline works both ways. Scripts and a README are in `scripts/blender/`; her model as a `.blend` and all renders are under `D:\Unity\Export\blender`. A round trip (Unity data to Blender and back) differs by at most 0.455 degrees on any bone. Her three idles were re-made there and are baked into her avatar project, waiting for a publish: `main_idle` (weight settling from leg to leg), `hip_idle` (the hand-on-hip pose held, only her hips swaying left and right), `cute_idle` (hands behind her back, shoulders rocking). Each can be watched as a video before publishing. Not seen live yet. Next: talking gestures, then clap, giggle and pout, then fitting the VRoid emotes to her body.
 
 **Setting Blender up (once):**
 5. Blender from blender.org, the portable zip (about 400 MB, free, no installer) into `D:\Blender`. Needs Kai's OK for the download.
