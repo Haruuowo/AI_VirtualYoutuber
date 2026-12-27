@@ -162,21 +162,56 @@ def solve(hips_off, hips_rot, L, feet=None, hands=None, W=None):
     return D
 
 # ── her hands ──
-# Finger curl in degrees at the knuckle: index, middle, ring, little. Then: thumb (fold toward her palm, bend), spread.
+# Finger curl in degrees at the knuckle: index, middle, ring, little. Then her thumb, then the spread.
+# Her thumb is either two angles (swing AWAY from her fingers, bend the same way: only for a hand that is
+# open or nearly so) or, for a hand that closes, three numbers: where her thumb TIP rests (thumb_reach).
+# The two angles cannot fold a thumb over her palm: with big numbers it swings back toward her wrist and
+# comes out through her cuff, which is how her first peace sign looked.
 HAND_SHAPES = {
     "relaxed": ((14, 19, 24, 29), (10, 8), 0),
     "open":    ((2, 3, 4, 6), (0, 0), 6),
-    "fist":    ((82, 86, 88, 90), (38, 40), 0),
-    "point":   ((3, 84, 87, 90), (40, 42), 0),
-    "peace":   ((2, 3, 86, 90), (44, 46), 9),
-    "soft":    ((40, 46, 52, 58), (22, 20), 0),        # loosely curled, a hand held near her mouth
+    "fist":    ((82, 86, 88, 90), (52, -6, -29), 0),   # her thumb across her index and middle fingers
+    "point":   ((3, 84, 87, 90), (52, -4, -29), 0),    # ... across her middle finger
+    "peace":   ((2, 3, 86, 90), (50, 4, -29), 9),      # ... holding her ring finger down
+    "soft":    ((40, 46, 52, 58), (66, -30, -16), 0),  # loosely curled, a hand held near her mouth: thumb beside her index
 }
+THUMB = ("ThumbProximal", "ThumbIntermediate", "ThumbDistal")
+
+def thumb_reach(side, tip_mm, bulge=(0.0, -0.5, -1.0)):
+    """The rotations (on top of her hand, like L) that put her thumb tip at tip_mm: millimetres from her
+    wrist in her LEFT hand's rest axes (x along her fingers, -y toward her thumb's side, -z out of her
+    palm), mirrored for her right hand. Her thumb's two joints bend by the same amount and bulge toward
+    `bulge` (out of her palm and to her thumb's side), like a thumb laid over curled fingers."""
+    sg = 1.0 if side == "_L" else -1.0
+    mirror = lambda v: Vector((sg * v[0], v[1], v[2]))
+    names = [part + side for part in THUMB]
+    joints = [head[n] for n in names] + [B[names[-1]].tail_local.copy()]
+    segs = [joints[i + 1] - joints[i] for i in range(3)]
+    l1, l2, l3 = (seg.length for seg in segs)
+    to = head["Hand" + side] + mirror(Vector(tip_mm) / 1000.0) - joints[0]
+    reach = min(to.length, (l1 + l2 + l3) * 0.999)
+    span_of = lambda th: math.hypot(l1 + l2 * math.cos(th) + l3 * math.cos(2 * th), l2 * math.sin(th) + l3 * math.sin(2 * th))
+    lo, hi = 0.0, math.radians(110.0)                    # the bend at each joint that makes her thumb span `reach`
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if span_of(mid) > reach else (lo, mid)
+    th = (lo + hi) / 2
+    lift = math.atan2(l2 * math.sin(th) + l3 * math.sin(2 * th), l1 + l2 * math.cos(th) + l3 * math.cos(2 * th))
+    n = to.normalized()
+    b = mirror(Vector(bulge)); b = (b - n * b.dot(n)).normalized()
+    out, prev = {}, ID
+    for i in range(3):
+        a = i * th - lift                                # this segment's angle from the line to her thumb tip
+        D = from_to(prev @ segs[i], n * math.cos(a) - b * math.sin(a)) @ prev
+        out[names[i]] = prev.inverted() @ D
+        prev = D
+    return out
 
 def fingers(L, side, shape="relaxed", amount=1.0):
     """Puts a hand shape into L (local rotations) for that side. amount 0..1: 0 leaves the hand as L has it
     (the stand's relaxed hand), 1 is the full shape, so a hand can open or close over time without a pop."""
     sg = 1.0 if side == "_L" else -1.0
-    curls, (fold, bend), spread = HAND_SHAPES[shape] if isinstance(shape, str) else shape
+    curls, thumb, spread = HAND_SHAPES[shape] if isinstance(shape, str) else shape
     def put(bone, q): L[bone] = mix(L.get(bone, ID), q, min(1.0, max(0.0, amount)))
     for i, f in enumerate(FINGERS):
         c = curls[i]
@@ -184,6 +219,10 @@ def fingers(L, side, shape="relaxed", amount=1.0):
         put(f + "Proximal" + side, rot(Z, sg * fan) @ rot(Y, sg * c))
         put(f + "Intermediate" + side, rot(Y, sg * min(c * 1.15 + 4.0, 100.0)))
         put(f + "Distal" + side, rot(Y, sg * c * 0.75))
+    if len(thumb) == 3:                                  # where her thumb tip rests
+        for bone, q in thumb_reach(side, thumb).items(): put(bone, q)
+        return L
+    fold, bend = thumb
     put("ThumbProximal" + side, rot(Z, -sg * fold) @ rot(Y, sg * fold * 0.6))
     put("ThumbIntermediate" + side, rot(Z, -sg * bend))
     put("ThumbDistal" + side, rot(Z, -sg * bend * 0.6))

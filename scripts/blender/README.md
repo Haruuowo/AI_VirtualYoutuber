@@ -7,7 +7,7 @@ and out of git: the model's licence forbids passing its files on.
 | Script | What it does |
 |---|---|
 | `import_model.py <model.fbx> <out_dir>` | Loads her model, reports the skeleton, saves `yumeka.blend` and one still. Run once. |
-| `preview_clip.py <tracks.json> <out_dir> <texture_dir> [stills]` | Plays a tracks file on her and renders stills plus an mp4. `LUNA_VIDEO=0` for stills only, `LUNA_CAM_DEG` / `LUNA_CAM_DIST` move the camera. |
+| `preview_clip.py <tracks.json> <out_dir> <texture_dir> [stills]` | Plays a tracks file on her and renders stills plus an mp4. `LUNA_VIDEO=0` for stills only, `LUNA_CAM_DEG` / `LUNA_CAM_DIST` move the camera, `LUNA_CAM_X` / `LUNA_CAM_Z` aim it (for a close-up of a hand, with `LUNA_CAM_DIST=0.75`). |
 | `make_idle.py <name> <out.json> [pose_source.json at_seconds]` | Authors an idle for her own skeleton and writes it as a tracks file. `main_idle` is built from nothing; `hip_idle`, `cute_idle` and `smug_idle` take a pose from another tracks file, hold it, and add a sway (`STYLES` in the script), with her feet and any hand resting on her kept in place. |
 | `export_tracks.py <out.json> <name> [source.json]` | Writes a keyed animation in an open `.blend` as a tracks file; with a source file it reports the round-trip difference. |
 | `luna_rig.py` | Not run by itself: what every `make_*.py` shares. Her skeleton and measurements, easing, a solver (`solve`: local rotations plus where her feet and hands should be), hand shapes (`fingers`: relaxed, open, fist, point, peace, soft), her everyday stand (`stand`), a check (`check_clip`: starts and ends in her stand, feet do not slide, nothing pops) and the writer (`write_tracks`). |

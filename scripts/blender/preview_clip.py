@@ -164,7 +164,7 @@ dist = float(os.environ.get("LUNA_CAM_DIST", "3.1"))
 def aim(target, rise=0.25):
     cam.location = target + Vector((math.sin(ang) * dist, -math.cos(ang) * dist, rise))
     cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
-aim(Vector((0.0, 0.0, float(os.environ.get("LUNA_CAM_Z", "0.68")))))
+aim(Vector((float(os.environ.get("LUNA_CAM_X", "0.0")), 0.0, float(os.environ.get("LUNA_CAM_Z", "0.68")))))     # LUNA_CAM_X: her left is +
 
 name = tr["name"] + os.environ.get("LUNA_TAG", "")       # a tag keeps a second render of the same clip apart
 os.makedirs(out_dir, exist_ok=True)
