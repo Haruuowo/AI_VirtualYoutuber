@@ -169,17 +169,31 @@ class PersistentMemory:
     _VAGUE_LIKE = re.compile(
         r"\bi (really )?(love|like|hate) (this|that|it|you|these|those|here|him|her|them|when)\b", re.IGNORECASE)
 
+    # Words that say nothing about WHAT: speech cut off mid-sentence was saved as "Kai: i love".
+    _EMPTY_WORDS = frozenset("i i'm i've i'd im ive a an the to um uh er like so and but or okay ok yeah yup well just".split())
+
+    @classmethod
+    def _says_what(cls, clean: str, after: int, restart_ok: bool = True) -> bool:
+        """True when real words follow position `after` (the end of 'i love', 'remember that', ...).
+        restart_ok=False: a new start right after it ("i like i've been liking") says nothing either."""
+        words = re.findall(r"[a-z0-9']+", clean[after:].lower())
+        if words and not restart_ok and words[0] in ("i", "i'm", "i've", "i'd", "im", "ive"):
+            return False
+        return any(w not in cls._EMPTY_WORDS for w in words)
+
     @classmethod
     def worth_remembering(cls, message: str) -> bool:
         """A lasting personal fact someone stated about themselves (or an explicit 'remember that ...')."""
         clean = (message or "").strip()
         if len(clean) < 5 or len(clean) > 180 or cls._PII_PATTERNS.search(clean):
             return False
-        if re.search(r"\bremember that\b", clean, re.IGNORECASE):
-            return True
+        asked = re.search(r"\bremember that\b", clean, re.IGNORECASE)
+        if asked:
+            return cls._says_what(clean, asked.end())
         if clean.endswith("?") or cls._QUESTION_START.match(clean) or cls._VAGUE_LIKE.search(clean):
             return False
-        return bool(cls._FACT_PATTERNS.search(clean))
+        fact = cls._FACT_PATTERNS.search(clean)
+        return bool(fact) and cls._says_what(clean, fact.end(), restart_ok=False)
 
     def prune_junk(self) -> list[str]:
         """Removes saved 'facts' that today's rules would not have saved. Friends are never touched.

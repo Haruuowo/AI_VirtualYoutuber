@@ -16,6 +16,12 @@ for line in ("What's my favorite number?", "Okay, guess my favorite number.", "I
              "Do you remember what I play?", "Is this my friend?", "I hate it when that happens", "hi",
              "my number is 555 123 4567 call me", "I love you"):
     assert not ok(line), line
+# cut-off speech saved half a sentence as a fact ("Kai: i love"): the words after it have to say WHAT
+for line in ("i love", "i like", "play funny i like", "i like i've been liking", "yup remember that",
+             "I love.", "remember that, okay", "i play", "I like um"):
+    assert not ok(line), line
+for line in ("I love jazz.", "I love buffet.", "I like cats", "remember that I hate mondays", "i play tekken"):
+    assert ok(line), line
 print("what counts as a fact OK")
 
 path = Path(tempfile.mkdtemp()) / "mem.json"
