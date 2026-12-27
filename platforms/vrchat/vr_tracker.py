@@ -332,6 +332,10 @@ class VirtualVRPoseController:
         now = time.monotonic() if now is None else now
         self._touched_until = now + natural_motion.TOUCH_MAX_S if active else 0.0
 
+    def keep_still(self, seconds: float):
+        """No idle glance or fidget for this long (stare_prank.py: her eyes stay on one person)."""
+        self._touched_until = max(self._touched_until, time.monotonic() + seconds)
+
     def looking_away(self, now: float | None = None) -> bool:
         """True while an idle glance (or a fidget that turns her head) has her looking off the person on
         purpose, and for a moment after. The gaze loop skips its neck correction and its body-turn rule

@@ -19,7 +19,7 @@ from typing import Awaitable, Callable
 
 from platforms.vrchat.motion import FOLLOW_STOP_HR
 from platforms.vrchat.flags import env_flag
-from platforms.vrchat import initiative, turn_size
+from platforms.vrchat import initiative, lean_stare, stare_prank, turn_size
 
 
 @dataclass
@@ -30,6 +30,7 @@ class Skill:
     timeout: float
     interruptible: bool = True
     moves: bool = True        # False = allowed in chill mode
+    silent: bool = False      # True = never a word about it, whoever picked the goal
 
 
 def _sees_someone(luna, within_s: float = 0.8) -> bool:
@@ -113,6 +114,66 @@ async def _greet_newcomer(luna):
         await luna.osc.perform("wave")
 
 
+async def _lean(luna, run):
+    """The in-avatar animation with its face, once she stands still. Ends with the prank."""
+    osc = luna.osc
+    while osc._walking():                       # osc.perform plays nothing over moving legs
+        await asyncio.sleep(0.05)
+    if not lean_stare.available(osc.anims):
+        return
+    run.leaning(time.time(), osc.anims.map.actions[lean_stare.ACTION].seconds)
+    await osc.perform(lean_stare.ACTION)
+
+
+async def _stare_prank(luna):
+    """Walks right up to someone, leans in, stares, steps back (stare_prank.py decides, this moves her)."""
+    run = stare_prank.begin(luna)
+    if run is None:
+        return
+    walk = lean = None
+    try:
+        while not run.over:
+            before = run.phase
+            phase = run.step(time.time(), stare_prank.look(luna, run, walk is not None and not walk.done()))
+            if phase == stare_prank.APPROACH and (walk is None or walk.done()):
+                if stare_prank.may_walk(luna, run):
+                    walk = asyncio.create_task(luna.approach_until(
+                        stare_prank.STOP_HR, timeout=stare_prank.APPROACH_S,
+                        near=(stare_prank.NEAR_M, stare_prank.HEAD_M, stare_prank.FRONT)))
+            elif phase == stare_prank.STARE and before != phase:
+                luna.motion.cancel()            # this is no example of where to stop for her other walks
+                lean = asyncio.create_task(_lean(luna, run))
+            elif phase == stare_prank.BACK and before != phase:
+                await _end_lean(luna, lean)
+                stare_prank.step_back(luna, run)
+            await asyncio.sleep(0.1)
+    finally:
+        if not run.over:                        # cancelled by run_skill
+            run.abort("someone is talking to her, or she has something to say" if luna._skill_should_stop() else "it was cut short")
+        for task in (walk, lean):
+            if task is not None and not task.done():
+                task.cancel()
+        _drop_lean(luna)
+        if run.phase == stare_prank.ABORTED:
+            stare_prank.step_back(luna, run)
+        stare_prank.finish(luna, run)
+
+
+async def _end_lean(luna, lean):
+    if lean is not None and not lean.done():
+        lean.cancel()
+        await asyncio.gather(lean, return_exceptions=True)
+    _drop_lean(luna)
+
+
+def _drop_lean(luna):
+    """The animation and its face off, if they are still on."""
+    if luna.osc.anims is not None:
+        luna.osc.anims.finish(lean_stare.ACTION)
+    if getattr(luna.osc, "face", None) is not None:
+        luna.osc.face.drop(lean_stare.ACTION)
+
+
 SKILLS: dict[str, Skill] = {s.name: s for s in (
     Skill("approach_person", "walk up to the person you can see (or look for one first) and wave", _approach_person, 14.0),
     Skill("follow_for_a_while", "tag along behind whoever is near you for a bit", _follow_for_a_while, 65.0,
@@ -123,6 +184,8 @@ SKILLS: dict[str, Skill] = {s.name: s for s in (
     Skill("show_off", "do a little dance, cheer or emote that fits your mood", _show_off, 7.0, moves=False),
     Skill("offer_game", "ask whoever is here if they want to play a quick game with you", _offer_game, 3.0,
           moves=False),
+    Skill(stare_prank.GOAL, "walk right up to someone, lean in and stare at their face for a few seconds without a word, "
+          "as a joke", _stare_prank, 24.0, silent=True),
     Skill("greet_newcomer", "find the player who just joined, walk over and wave", _greet_newcomer, 16.0),
 )}
 
