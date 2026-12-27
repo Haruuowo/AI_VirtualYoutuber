@@ -34,9 +34,11 @@ VRCHAT_AVATAR_IDLE_TALK=false  the idle is dropped the moment she talks, and her
 VRCHAT_AVATAR_IDLE_SWAP_S=   how long an idle stays before the next takes over. Not set: her main idle 3 to 5
                              minutes and a change 1 to 2 minutes, picked anew each time. A number = that many
                              seconds for every one of them; 0 = never.
-VRCHAT_IDLE_FACE=false       an idle no longer brings a face with it. Default: an idle named in IDLE_FACES starts
-                             with the face of that emotion for a few seconds (smug_idle: her smug face), when it
-                             starts in a quiet moment. While she talks, the sentence's emotion decides, as always.
+VRCHAT_IDLE_FACE=false       an idle no longer brings a face with it. Default: an idle wears the face her
+                             avatar file names for it, if it names one (section "face" > "actions", e.g.
+                             "smug_idle": her quiet smug smile), for its whole turn in quiet moments: on for
+                             IDLE_FACE_S, a short rest so she blinks and her eyes follow people, on again, and
+                             off when the idle ends. While she talks, the sentence's emotion decides, as always.
 Console: `anim` lists them, `anim <name or number>` plays one (a loop stays until `anim off`).
 
 Pure: the caller hands in how to send a parameter and the clock; only changes are sent.
@@ -56,8 +58,8 @@ from platforms.vrchat.flags import env_flag
 TABLE_DIR = Path(__file__).resolve().parents[2] / "data" / "avatar_anims"
 IDLE_SWAP_S = (180.0, 300.0)   # with several idles named: her main one stays 3 to 5 minutes ...
 IDLE_VARY_S = (60.0, 120.0)    # ... and a change from it 1 to 2 minutes, then back to the main one
-IDLE_FACES = {"smug_idle": "smug"}   # the look that goes with an idle: that emotion's face, as a moment when it starts
-IDLE_FACE_S = 6.0           # how long that face stays
+IDLE_FACE_S = 20.0          # the look that goes with an idle (her avatar file names it) is on for this long ...
+IDLE_FACE_REST_S = 3.0      # ... then her normal face for a moment (blinking, eyes on people), and on again
 IDLE_KEEPS = ("stare_smug", "cutesy_idle")   # stances her head does: the idle stays under them
 IDLE_BACK_S = 1.2           # ... but an idle that was only interrupted is back this soon (less standing with her arms out)
 IDLE_AFTER_S = 4.0          # calm for this long before the idle starts
@@ -150,14 +152,10 @@ def _idle_swap_s(between: tuple[float, float] = IDLE_SWAP_S) -> float:
         return random.uniform(*between)
 
 
-def idle_face(name: str) -> str | None:
-    """The emotion whose face goes with this idle, or None (most idles; or VRCHAT_IDLE_FACE=false)."""
-    return IDLE_FACES.get(name) if env_flag("VRCHAT_IDLE_FACE", True) else None
-
-
 class AvatarAnims:
     """Which animation her avatar is playing. send(parameter, number) is her own OSC only.
-    on_idle(anim), if given, is called when an idle starts in a quiet moment (her body adds its look)."""
+    on_idle(anim, on), if given: on=True when an idle starts in a quiet moment and each time its look is
+    due again while it stays on; on=False when it ends. Her body does the face (osc._idle_look)."""
 
     def __init__(self, send, clock=time.monotonic, on_idle=None):
         self._send = send
@@ -172,6 +170,7 @@ class AvatarAnims:
         self._idle_turn = 0                 # which of the named idles is next
         self._idle_until = 0.0
         self._idle_last: Anim | None = None  # the idle whose turn it is, also while it is interrupted
+        self._look_at = 0.0                 # when the idle's look is due again
         self._sent: int | None = None
 
     @property
@@ -190,13 +189,20 @@ class AvatarAnims:
             self._sent = number
             self._send(self.map.param, number)
 
+    def _idle_over(self, then: Anim | None = None):
+        """The idle that was on ends here (not when the same one simply goes on): its look ends with it."""
+        if self.playing is not None and self._by == _IDLE and self.playing != then and self.on_idle is not None:
+            self.on_idle(self.playing, False)
+
     def _play(self, anim: Anim, by: str, until: float | None):
+        self._idle_over(anim if by == _IDLE else None)
         self.playing, self._by, self._until = anim, by, until
         self._calm_since = None
         self._set(anim.number)
 
     def stop(self):
         if self.active:
+            self._idle_over()
             self.playing, self._until, self._calm_since = None, None, None
             self._set(0)
 
@@ -249,6 +255,10 @@ class AvatarAnims:
         if self.playing is not None:        # an idle is on: with several named, the next one after its turn
             if len(idles) > 1 and now >= self._idle_until:
                 self._next_idle(idles, now, calm)
+            elif not calm:
+                self._look_at = max(self._look_at, now + IDLE_FACE_REST_S)   # her sentence's face first
+            elif now >= self._look_at:
+                self._look(now)
             return
         if self._calm_since is None:
             self._calm_since = now
@@ -265,8 +275,15 @@ class AvatarAnims:
             self._idle_until = now + (_idle_swap_s(IDLE_SWAP_S if main else IDLE_VARY_S) or float("inf"))
             self._idle_last = idle
         self._play(idle, _IDLE, None)
-        if calm and self.on_idle is not None:
-            self.on_idle(idle)
+        if calm:
+            self._look(now)
+        else:
+            self._look_at = now + IDLE_FACE_REST_S
+
+    def _look(self, now: float):
+        self._look_at = now + IDLE_FACE_S + IDLE_FACE_REST_S
+        if self.on_idle is not None and env_flag("VRCHAT_IDLE_FACE", True):
+            self.on_idle(self.playing, True)
 
     def console(self, text: str) -> str | None:
         """`anim`, `anim <name or number>`, `anim off`. None = not ours, the line goes to her as chat."""

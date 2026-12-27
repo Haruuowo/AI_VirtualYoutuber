@@ -139,6 +139,7 @@ class Face:
         self._until: float | None = None   # when the current moment ends
         self._emotion: str | None = None   # emotion of the current reply's last moment
         self._emotion_ts = -1e9
+        self._gesture: str | None = None   # the gesture (or idle) whose face is on, if that is what brought it
         self._last_pick: dict[str, Look] = {}
 
     # ── which avatar ───────────────────────────────────────────────────────
@@ -169,6 +170,7 @@ class Face:
             if not force and emo == self._emotion and now - self._emotion_ts < fmap.repeat_gap_s:
                 return False
             self._emotion, self._emotion_ts = emo, now
+            self._gesture = None
             self._wear(self._pick(emo, fmap.emotions[emo]), now, hold_s)
         return True
 
@@ -182,6 +184,7 @@ class Face:
         now = self._clock()
         with self._lock:
             self._wear(self._pick("action:" + act, fmap.actions[act]), now, hold_s)
+            self._gesture = act
         return True
 
     def release(self):
@@ -195,6 +198,17 @@ class Face:
             if self._until is not None:
                 self._until = min(self._until, self._clock() + fmap.linger_s)
 
+    def drop(self, action: str | None):
+        """The gesture that brought her face is over before its time (an idle that wears one and ended):
+        the face goes a moment from now. A face that something else brought is left alone."""
+        fmap = self.map
+        if fmap is None:
+            return
+        with self._lock:
+            if self._until is not None and self._gesture is not None and self._gesture == (action or "").lower():
+                self._gesture = None
+                self._until = min(self._until, self._clock() + fmap.linger_s)
+
     def tick(self):
         """Call a few times a second: ends the moment when its time is up."""
         fmap = self.map
@@ -203,6 +217,7 @@ class Face:
         with self._lock:
             if self._until is not None and self._clock() >= self._until:
                 self._until = None
+                self._gesture = None
                 if enabled():
                     self._put(Look(fmap.neutral))
 

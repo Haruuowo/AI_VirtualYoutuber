@@ -24,7 +24,7 @@ Her idles as built on 27 Dec:
 - `smug_idle`: the same pose and second as `hip_idle`; the arm on her hip is mirrored to the other side, so both hands are on her hips, with her chest out and chin up.
 - `cute_idle`: pose from `D:\Unity\Export\blender\src\made_cute_idle.json` at 0 s (hands behind her back; `LunaMadeClips.cs` writes that file).
 
-`preview_clip.py` also takes `LUNA_STILL_FRAMES=25,73` for stills at exact frames.
+`preview_clip.py` also takes `LUNA_STILL_FRAMES=25,73` for stills at exact frames, and `LUNA_FACE` for the face she wears in the render: one of her avatar's face clips (a Unity `.anim`), or a JSON file `{name: clip path or {face shape: 0..100}}`. With several names in the file it renders one close-up of each instead of a video, which is how a new face is tried out before it goes on the avatar (`LunaFaceSetup.cs`, `Own`, then `LunaFaceSetup.BatchOwn`).
 
 Example (the main idle):
 

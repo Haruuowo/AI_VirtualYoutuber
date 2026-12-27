@@ -87,23 +87,41 @@ for o in bpy.data.objects:                   # the big-chest and underwear-only 
     if o.type == "MESH" and o.name in os.environ.get("LUNA_HIDE", "Yumeka_Cos_Jacket").split(","):
         o.hide_render = True                 # Luna does not wear the jacket
 
-face = os.environ.get("LUNA_FACE", "")       # one of her avatar's face clips (a Unity .anim): its face shapes, on for the whole render
-if face:
+# LUNA_FACE: the face she wears in the render. One of her avatar's face clips (a Unity .anim), or a JSON
+# file {name: clip path or {face shape: 0..100}}: with several names it renders one still of each and no video.
+def face_shapes(spec) -> dict:
+    if isinstance(spec, dict):
+        return {k: float(v) / 100.0 for k, v in spec.items()}
     shapes, value = {}, 0.0
-    for line in open(face, encoding="utf-8", errors="replace"):
+    for line in open(spec, encoding="utf-8", errors="replace"):
         line = line.strip()
         if line.startswith("value:"):
             try: value = float(line.split(":", 1)[1])
             except ValueError: pass
         elif line.startswith("attribute: blendShape."):
             shapes[line.split("blendShape.", 1)[1]] = value / 100.0
-    on = 0
+    return shapes
+
+worn = []
+def wear(label, spec):
+    for kb in worn: kb.value = 0.0
+    del worn[:]
+    shapes = face_shapes(spec)
+    missing = {k for k, v in shapes.items() if v > 0}
     for o in bpy.data.objects:
-        keys = o.data.shape_keys.key_blocks if o.type == "MESH" and o.data.shape_keys else []
-        for kb in keys:
+        for kb in (o.data.shape_keys.key_blocks if o.type == "MESH" and o.data.shape_keys else []):
             if kb.name in shapes:
-                kb.value = shapes[kb.name]; on += shapes[kb.name] > 0
-    print("LUNA-BL face", os.path.basename(face), ":", sum(v > 0 for v in shapes.values()), "shapes in the clip,", on, "set on her")
+                kb.value = shapes[kb.name]; worn.append(kb); missing.discard(kb.name)
+    print("LUNA-BL face", label, ":", sum(v > 0 for v in shapes.values()), "shapes on" + (", NOT on her model: %s" % sorted(missing) if missing else ""))
+
+face = os.environ.get("LUNA_FACE", "")
+faces = {}
+if face.lower().endswith(".json"):
+    faces = json.load(open(face, encoding="utf-8"))
+elif face:
+    faces = {os.path.basename(face): face}
+if len(faces) == 1:
+    wear(*next(iter(faces.items())))
 
 scene.render.engine = "BLENDER_WORKBENCH"
 sh = scene.display.shading
@@ -117,16 +135,28 @@ cam = scene.camera
 if cam is None:
     cd = bpy.data.cameras.new("cam"); cam = bpy.data.objects.new("cam", cd); scene.collection.objects.link(cam); scene.camera = cam
 cam.data.type = "PERSP"; cam.data.lens = 70
-target = Vector((0.0, 0.0, float(os.environ.get("LUNA_CAM_Z", "0.68"))))
 ang = math.radians(float(os.environ.get("LUNA_CAM_DEG", "20")))
 dist = float(os.environ.get("LUNA_CAM_DIST", "3.1"))
-cam.location = target + Vector((math.sin(ang) * dist, -math.cos(ang) * dist, 0.25))
-cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
+def aim(target, rise=0.25):
+    cam.location = target + Vector((math.sin(ang) * dist, -math.cos(ang) * dist, rise))
+    cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
+aim(Vector((0.0, 0.0, float(os.environ.get("LUNA_CAM_Z", "0.68")))))
 
 name = tr["name"] + os.environ.get("LUNA_TAG", "")       # a tag keeps a second render of the same clip apart
 os.makedirs(out_dir, exist_ok=True)
 picks = [int(x) for x in os.environ.get("LUNA_STILL_FRAMES", "").split(",") if x.strip()]     # exact frames instead of an even spread
 picks = picks or [1 + round(k * (frames - 1) / max(1, n_stills - 1)) for k in range(n_stills)]
+if len(faces) > 1:                           # a sheet of faces: one still of each, in the order of the file
+    scene.frame_set(picks[0])
+    bpy.context.view_layer.update()
+    aim(arm.matrix_world @ arm.pose.bones["Head"].head + Vector((0.0, 0.0, 0.075)), rise=0.0)     # the camera on her face
+    scene.render.image_settings.file_format = "PNG"
+    for i, (label, spec) in enumerate(faces.items()):
+        wear(label, spec)
+        scene.render.filepath = os.path.join(out_dir, f"{name}_face_{i:02d}.png")
+        bpy.ops.render.render(write_still=True)
+    print("LUNA-BL done", len(faces), "faces")
+    sys.exit(0)
 for k, at in enumerate(picks):
     scene.frame_set(at)
     scene.render.image_settings.file_format = "PNG"

@@ -42,7 +42,8 @@ data = load_avatar_data(LUNA_AVATAR_ID)
 assert data["id"] == LUNA_AVATAR_ID
 fmap = face.FaceMap.from_data(data)
 assert fmap is not None and fmap.param == PARAM and fmap.neutral == 0
-assert sorted(fmap.faces.values()) == list(range(1, 25)), "one id per expression, 1..24"
+assert sorted(fmap.faces.values()) == list(range(1, 26)), "one id per expression: the avatar's own 1..24, then Luna's own"
+assert fmap.faces["Smug_Quiet"] == 25 and fmap.faces["Smug_Quiet"] in {look.face for look in fmap.emotions["smug"]}
 assert fmap.faces["Big_Smile"] == 4 and fmap.faces["Sad"] == 15 and fmap.faces["><_Hau"] == 24
 print("avatar file OK")
 
@@ -56,7 +57,8 @@ for emo in sorted(VALID_EMOTIONS):
         assert set(look.overlays) <= set(fmap.overlays.values()), (emo, look)
 assert all(look.face == 0 and not look.overlays for look in fmap.emotions["neutral"]), "neutral = normal face"
 assert set(fmap.emotions) == set(VALID_EMOTIONS), "no faces for emotions the brain cannot send"
-assert set(fmap.actions) <= VALID_ACTIONS | {"lean_stare"}, set(fmap.actions) - VALID_ACTIONS   # lean_stare: her body's own (lean_stare.py), not a brain tag
+# lean_stare: her body's own (lean_stare.py); smug_idle: an idle inside her avatar (avatar_anims.py). Neither is a brain tag.
+assert set(fmap.actions) <= VALID_ACTIONS | {"lean_stare", "smug_idle"}, set(fmap.actions) - VALID_ACTIONS
 assert len({look.face for look in fmap.emotions["happy"]}) >= 2, "happy has some variety"
 print(f"emotion coverage OK ({len(fmap.emotions)} emotions)")
 
@@ -129,6 +131,35 @@ clock.t += fmap.linger_s + 0.05
 f.tick()
 assert sent[-1] == (PARAM, 0) and clock.t - 100.0 < fmap.hold_s
 print("face ends with her sentence OK")
+
+# 4b2. An idle brought a face (the file's gesture faces name one for "smug_idle") and ended: that face
+#      goes shortly after. Any other face is not the idle's to take off.
+assert fmap.actions["smug_idle"] == (face.Look(fmap.faces["Smug_Quiet"]),), "her smug stand wears the quiet smug smile, and only that"
+f, sent, clock = make_face()
+sent.clear()
+assert f.gesture("smug_idle", hold_s=20.0) is True and sent == [(PARAM, fmap.faces["Smug_Quiet"])]
+clock.t += 5.0
+f.drop("flex")
+clock.t += fmap.linger_s + 0.05
+f.tick()
+assert sent[-1] != (PARAM, 0), "another gesture's name: nothing to drop"
+f.drop("smug_idle")
+f.tick()
+assert sent[-1] != (PARAM, 0), "a short linger, not a snap"
+clock.t += fmap.linger_s + 0.05
+f.tick()
+assert sent[-1] == (PARAM, 0) and len(sent) == 2
+f.drop("smug_idle")                           # nothing on: nothing happens
+f.tick()
+assert len(sent) == 2
+f.gesture("smug_idle", hold_s=20.0)
+f.show("happy")                               # she starts talking: the sentence's emotion has her face now ...
+n = len(sent)
+f.drop("smug_idle")                           # ... and the idle ending does not cut it short
+clock.t += fmap.linger_s + 0.05
+f.tick()
+assert len(sent) == n and sent[-1][1] in {look.face for look in fmap.emotions["happy"]}
+print("face dropped with its idle OK")
 
 # 4c. Several sentences with one emotion are one moment, not a mask held for the whole reply
 f, sent, clock = make_face()
@@ -213,6 +244,7 @@ assert load_avatar_data("") is None and load_avatar_data("../../.env") is None
 f, sent, clock = make_face(face_map=None)
 assert f.show("happy") is False and f.gesture("wave") is False
 f.release()
+f.drop("smug")
 f.tick()
 assert sent == []
 bad_dir = Path(tempfile.mkdtemp())

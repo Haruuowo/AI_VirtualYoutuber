@@ -272,28 +272,42 @@ os.environ.pop("VRCHAT_AVATAR_IDLE")
 os.environ.pop("VRCHAT_AVATAR_IDLE_TALK")
 print("main idle and changes OK")
 
-# ── a look that goes with an idle: her smug stand starts with her smug face, for a moment. Only in a quiet
-#    moment: while she talks, the sentence's emotion decides her face ──
-assert aa.idle_face("smug_idle") == "smug" and aa.idle_face("main_idle") is None and aa.idle_face("hip_idle") is None
+# ── a look that goes with an idle: her body is told which idle is on (it wears the face her avatar file
+#    names for that idle, if any). Only in quiet moments: while she talks, the sentence's emotion decides ──
 SMUG = {"name": "smug_idle", "number": 20, "seconds": 6.4, "loop": True, "mode": "pose"}
 smug_table = dict(TABLE, anims=TABLE["anims"] + [SMUG])
 os.environ["VRCHAT_AVATAR_IDLE"] = "happy_idle, smug_idle"
-os.environ["VRCHAT_AVATAR_IDLE_SWAP_S"] = "30"
+os.environ["VRCHAT_AVATAR_IDLE_SWAP_S"] = "60"
 a, sent, clock = make(amap=aa.AnimMap.build(NOTES, smug_table))
 started = []
-a.on_idle = lambda idle: started.append(idle.name)
+a.on_idle = lambda idle, on: started.append(idle.name if on else f"({idle.name} over)")
 del sent[:]
 calm_for(aa.IDLE_AFTER_S + 0.3)
 assert started == ["happy_idle"] and sent == [(P, 1)]
-calm_for(30.2)
-assert started == ["happy_idle", "smug_idle"] and sent[-1] == (P, 20), "the body is told which idle started"
+calm_for(60.2)
+assert started == ["happy_idle"] * 3 + ["(happy_idle over)", "smug_idle"] and sent[-1] == (P, 20), started
+# the look stays for the idle's whole turn: on, a short rest (she blinks, her eyes follow people), on again
+calm_for(aa.IDLE_FACE_S + aa.IDLE_FACE_REST_S - 1.0)
+assert started.count("smug_idle") == 1
+calm_for(1.5)
+assert started.count("smug_idle") == 2, "still on after the rest"
+n = len(started)
 a.tick(calm=False, moving=True)             # she walks a step while talking: the idle ends ...
+assert started[n:] == ["(smug_idle over)"], "its look ends with it"
 for _ in range(30):
     clock.t += 0.1
     a.tick(calm=False)                      # ... and is back while she still talks
-assert sent[-1] == (P, 20) and started == ["happy_idle", "smug_idle"], "back mid-sentence: no look of its own"
+assert sent[-1] == (P, 20) and started[n:] == ["(smug_idle over)"], "back mid-sentence: the sentence's emotion has her face"
+calm_for(aa.IDLE_FACE_REST_S - 0.5)
+assert started[n:] == ["(smug_idle over)"], "her last sentence's face gets a moment first"
+calm_for(1.0)
+assert started[n:] == ["(smug_idle over)", "smug_idle"], "quiet again: the idle's look is back"
+calm_for(35.0)                              # its turn is over: her main idle again
+assert started[-2:] == ["(smug_idle over)", "happy_idle"] and sent[-1] == (P, 1), started
 os.environ["VRCHAT_IDLE_FACE"] = "false"
-assert aa.idle_face("smug_idle") is None, "off: no idle brings a face"
+n = len(started)
+calm_for(100.2)                             # the rest of her main idle's turn, then the smug one, with the switch off
+assert sent[-1] == (P, 20) and started[n:] == ["(happy_idle over)"], "off: no idle is offered a look; an end is still told"
 os.environ.pop("VRCHAT_IDLE_FACE")
 os.environ.pop("VRCHAT_AVATAR_IDLE")
 os.environ.pop("VRCHAT_AVATAR_IDLE_SWAP_S")
@@ -434,10 +448,11 @@ try:
         assert osc.poses == ["wave"] and osc.sent == [], off
     os.environ["VRCHAT_AVATAR_ANIMS"] = "true"
 
-    # her smug stand puts her smug face on for a moment (the face module picks which of her smug faces)
+    # her smug stand wears the face her avatar file names for it ("smug_idle" among the gesture faces)
     osc = make_osc(table=smug_table)
-    faces = []
-    osc.face = types.SimpleNamespace(show=lambda emotion, hold_s=None, force=False: faces.append((emotion, hold_s)), tick=lambda: None)
+    faces, drops = [], []
+    osc.face = types.SimpleNamespace(gesture=lambda action, hold_s=None: faces.append((action, hold_s)) or action == "smug_idle",
+                                     drop=drops.append, tick=lambda: None)
     os.environ["VRCHAT_AVATAR_IDLE"] = "happy_idle, smug_idle"
     os.environ["VRCHAT_AVATAR_IDLE_SWAP_S"] = "30"
     now = [500.0]
@@ -446,12 +461,23 @@ try:
         now[0] += 0.1
         osc.tick_look(calm=True)
     assert osc.sent[-1] == (f"/avatar/parameters/{P}", 20), osc.sent[-3:]
-    assert faces == [("smug", aa.IDLE_FACE_S)], faces
-    os.environ["VRCHAT_IDLE_FACE"] = "false"
-    for _ in range(700):                        # main again, then smug again: with the switch off, no face
+    assert [f for f in faces if f[0] == "smug_idle"] == [("smug_idle", aa.IDLE_FACE_S)], faces
+    assert faces[0] == ("happy_idle", aa.IDLE_FACE_S) and drops == ["happy_idle"], "every idle is offered; the file decides"
+    del drops[:]
+    for _ in range(250):                        # the rest of its turn, then her main idle again
         now[0] += 0.1
         osc.tick_look(calm=True)
-    assert [v for _, v in osc.sent].count(20) == 2 and len(faces) == 1, (osc.sent, faces)
+    assert [f[0] for f in faces].count("smug_idle") == 2 and drops == ["smug_idle"], (faces, drops)
+    assert osc.sent[-1] == (f"/avatar/parameters/{P}", 1)
+    n_faces = len(faces)
+    os.environ["VRCHAT_IDLE_FACE"] = "false"
+    for _ in range(600):                        # main, then smug again: with the switch off, no face
+        now[0] += 0.1
+        osc.tick_look(calm=True)
+    assert [v for _, v in osc.sent].count(20) == 2 and len(faces) == n_faces, (osc.sent, faces)
+    osc.face = None                             # an avatar without a face map: nothing to do, nothing breaks
+    osc._idle_look(aa.Anim(**SMUG), True)
+    osc._idle_look(aa.Anim(**SMUG), False)
     os.environ.pop("VRCHAT_IDLE_FACE")
     os.environ.pop("VRCHAT_AVATAR_IDLE")
     os.environ.pop("VRCHAT_AVATAR_IDLE_SWAP_S")

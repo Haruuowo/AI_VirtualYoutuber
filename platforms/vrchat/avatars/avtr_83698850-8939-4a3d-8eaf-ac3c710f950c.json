@@ -4,7 +4,7 @@
   "name": "LUNA (Yumeka)",
 
   "face": {
-    "_about": "One synced Int picks the expression: 0 = normal face (eyes track people, blinking), 1..24 = one expression each (the list built in Unity; '><' stands for the angle brackets in the last two names). A look is a face name ('normal' = 0) or {face, overlays, weight}. Faces are moments: hold_s seconds at most, linger_s after her last word, and the same emotion again inside one reply only after repeat_gap_s.",
+    "_about": "One synced Int picks the expression: 0 = normal face (eyes track people, blinking), 1..24 = one expression each (the list built in Unity; '><' stands for the angle brackets in those two names), 25.. = Luna's own, mixed from the avatar's face shapes (LunaFaceSetup.cs, 'Own'). A look is a face name ('normal' = 0) or {face, overlays, weight}. Faces are moments: hold_s seconds at most, linger_s after her last word, and the same emotion again inside one reply only after repeat_gap_s.",
     "param": "Luna/Face",
     "neutral": 0,
     "hold_s": 3.5,
@@ -14,7 +14,7 @@
       "Angry": 1, "Aozame": 2, "Be-": 3, "Big_Smile": 4, "Close_Eye": 5, "Doya": 6, "Guruguru": 7,
       "Jito_Smile": 8, "Joy": 9, "Kirakira": 10, "Nagomi": 11, "Niya": 12, "O_O": 13, "Puku-": 14,
       "Sad": 15, "Sleepy": 16, "Surprise": 17, "Tear_1": 18, "Tear_2": 19, "Tehepero": 20, "Waru": 21,
-      "White_Eye": 22, "><_Happy": 23, "><_Hau": 24
+      "White_Eye": 22, "><_Happy": 23, "><_Hau": 24, "Smug_Quiet": 25
     },
     "overlays": {
       "blush": "Face/Cheek",
@@ -25,7 +25,7 @@
       "neutral":   ["normal"],
       "happy":     [{"face": "Big_Smile", "weight": 3}, {"face": "Joy", "weight": 2}, {"face": "Kirakira", "weight": 1}],
       "excited":   [{"face": "Kirakira", "weight": 3}, {"face": "><_Happy", "weight": 2}, {"face": "Big_Smile", "weight": 1}],
-      "smug":      [{"face": "Doya", "weight": 3}, {"face": "Jito_Smile", "weight": 2}],
+      "smug":      [{"face": "Smug_Quiet", "weight": 3}, {"face": "Jito_Smile", "weight": 2}, {"face": "Doya", "weight": 1}],
       "teasing":   [{"face": "Niya", "weight": 3}, {"face": "Waru", "weight": 2}, {"face": "Jito_Smile", "weight": 1}],
       "annoyed":   [{"face": "Puku-", "weight": 3}, {"face": "Angry", "weight": 1}],
       "surprised": [{"face": "Surprise", "weight": 3}, {"face": "O_O", "weight": 2}, {"face": "Aozame", "overlays": ["sweat"], "weight": 1}],
@@ -36,6 +36,7 @@
     "actions": {
       "_about": "The face for a gesture she makes while NOT talking (while she talks, the sentence's emotion decides).",
       "lean_stare": ["O_O"],
+      "smug_idle": ["Smug_Quiet"],
       "wave": ["Big_Smile"],
       "clap": ["Joy"],
       "cheer": ["><_Happy"],

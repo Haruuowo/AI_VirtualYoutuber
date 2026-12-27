@@ -431,12 +431,16 @@ class VRChatOSC:
         if self.face is not None:
             self.face.show(emotion, hold_s=hold_s, force=force)
 
-    def _idle_look(self, idle):
-        """One of her idles started in a quiet moment: the face that goes with it, for a moment
-        (avatar_anims.IDLE_FACES; VRCHAT_IDLE_FACE=false turns it off)."""
-        emotion = avatar_anims.idle_face(idle.name)
-        if emotion:
-            self.apply_emotion_face(emotion, hold_s=avatar_anims.IDLE_FACE_S)
+    def _idle_look(self, idle, on: bool = True):
+        """One of her idles is on in a quiet moment: the face her avatar file names for it, if it names one
+        (face "actions", e.g. "smug_idle"). on=False: the idle ended, and a face it brought goes with it.
+        avatar_anims decides when (VRCHAT_IDLE_FACE=false turns it off)."""
+        if self.face is None:
+            return
+        if on:
+            self.face.gesture(idle.name, hold_s=avatar_anims.IDLE_FACE_S)
+        else:
+            self.face.drop(idle.name)
 
     def settle_look(self):
         """She stopped talking: her face goes back to normal after a short linger, hands relax."""
