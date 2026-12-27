@@ -185,7 +185,7 @@ class VRChatWorldState:
         # Account name -> what Luna should call them (Kai's main account shows up as a player in logs)
         self.host_name = os.getenv("VRCHAT_HOST_NAME", "Kai").strip() or "Kai"
         # Which account Luna's VRChat window (Profile 1) is logged into, read from its log
-        self.luna_account: str = ""
+        self._luna_account: str = ""
         self.luna_log_is_profile1: bool = False
         self.main_account = os.getenv("VRCHAT_MAIN_USER", "DumAlcoholicPa3").strip()
 
@@ -196,12 +196,42 @@ class VRChatWorldState:
             self.recent_events.append(f"Entered world '{self.world_name}'")
 
     def is_self(self, name: str) -> bool:
-        """True if `name` is Luna's own account (robust to look-alike punctuation)."""
-        return bool(name) and _name_key(name) in self._self_keys
+        """True if `name` is Luna's own account (robust to look-alike punctuation): the names she
+        was started with, or the account her own log says her window is logged in as."""
+        key = _name_key(name)
+        return bool(key) and (key in self._self_keys or key == _name_key(self._own_account()))
+
+    def _own_account(self) -> str:
+        """The account her log names, unless that is Kai's: then it is his log read by mistake, or
+        her window on his account (wrong_account() silences her), and he must stay a player."""
+        mine = self._luna_account
+        return "" if _name_key(mine) == _name_key(self.main_account) else mine
+
+    @property
+    def luna_account(self) -> str:
+        """The account her VRChat window is logged in as, from her own log ("" until it says)."""
+        return self._luna_account
+
+    @luna_account.setter
+    def luna_account(self, name: str):
+        # Her log lists her among the players who joined BEFORE the line that names her, and .env
+        # may still name an older account. Then she was in her own player list: a voice in the room
+        # was pinned on her as "the only other player" and she answered herself by name. So the
+        # name her log gives is her from here on, and it comes back out of the room.
+        self._luna_account = (name or "").strip()
+        if not self.is_self(self._luna_account):
+            return
+        with self._lock:
+            for player in [p for p in self.players if self.is_self(p)]:
+                self.players.discard(player)
+                kept = [e for e in self.recent_events if e != f"{player} joined the room"]
+                self.recent_events.clear()
+                self.recent_events.extend(kept)
 
     @property
     def self_names(self) -> list[str]:
-        return [n for n in (self.self_name, os.getenv("VRCHAT_LUNA_USER", "")) if n]
+        names = (self.self_name, os.getenv("VRCHAT_LUNA_USER", ""), self._own_account())
+        return [n for n in dict.fromkeys(names) if n]
 
     def player_joined(self, name: str) -> bool:
         clean = name.strip()
@@ -389,6 +419,7 @@ async def watch_vrchat_logs(state: VRChatWorldState, on_event, log_dir: Path | N
 
             if file_obj:
                 line = file_obj.readline()
+                joined: list[str] = []
                 while line:
                     m_room = RE_ROOM.search(line)
                     if m_room:
@@ -406,7 +437,7 @@ async def watch_vrchat_logs(state: VRChatWorldState, on_event, log_dir: Path | N
                     if m_join:
                         player = m_join.group(1).strip()
                         if state.player_joined(player):
-                            _fire_event(on_event, "player_join", player)
+                            joined.append(player)
                     m_left = RE_LEFT.search(line)
                     if m_left:
                         state.player_left(m_left.group(1).strip())
@@ -417,6 +448,11 @@ async def watch_vrchat_logs(state: VRChatWorldState, on_event, log_dir: Path | N
                     if m_mic and state.luna_log_is_profile1:
                         _fire_event(on_event, "mic_device", m_mic.group(1).strip())
                     line = file_obj.readline()
+                # Her log lists her own join just before the line that says who she is, so joins
+                # are only passed on once these lines are read: she is never told she joined.
+                for player in joined:
+                    if not state.is_self(player):
+                        _fire_event(on_event, "player_join", player)
 
             await asyncio.sleep(1.0)
     finally:
