@@ -140,17 +140,19 @@ async def reactor_checks():
     luna = make_luna()
     luna.osc.apply_emotion_face = lambda e, hold_s=None, force=False: face.show(e, hold_s=hold_s, force=force)
     r = reactor(luna, face_hold_s=3.0)
+    soft = {look.face for look in fmap.emotions["soft"]}
+    assert soft and 0 not in soft, "the touch face is never her plain normal face"
     for _ in range(2):                                     # patted twice in a row
         r._on_param(HEAD, True, None)
         r._on_param(HEAD, False, None)
-        assert "Face/Cheek" in face._on, "she blushes at every pat"
+        assert face._face in soft and not face._on, "a soft face at every pat, and no blush (Kai, 28 Dec)"
         clock[0] += 1.0
     clock[0] += 1.5
     face.tick()
-    assert "Face/Cheek" in face._on, "the moment lasts face_hold_s from the LAST pat"
+    assert face._face in soft, "the moment lasts face_hold_s from the LAST pat"
     clock[0] += 1.0
     face.tick()
-    assert ("Face/Cheek", False) in sent and face._face == 0 and not face._on, "back to her normal face"
+    assert face._face == 0 and not face._on and ("Face/Cheek", True) not in sent, "back to her normal face"
     for kind in TOUCHES.values():
         assert kind.emotion in fmap.emotions, f"touch '{kind.name}' asks for a face she has"
     print("touch face is a moment OK")

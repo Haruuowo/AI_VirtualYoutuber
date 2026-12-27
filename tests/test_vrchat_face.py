@@ -42,7 +42,18 @@ data = load_avatar_data(LUNA_AVATAR_ID)
 assert data["id"] == LUNA_AVATAR_ID
 fmap = face.FaceMap.from_data(data)
 assert fmap is not None and fmap.param == PARAM and fmap.neutral == 0
-assert sorted(fmap.faces.values()) == list(range(1, 36)), "one id per expression: the avatar's own 1..24, then Luna's own"
+assert sorted(fmap.faces.values()) == list(range(1, 40)), "one id per expression: the avatar's own 1..24, then Luna's own"
+# 28 Dec: three winks for her peace sign (the eye on the side of the hand that makes it); she wears the first
+assert [fmap.faces[n] for n in ("Wink", "Wink_Grin", "Wink_Smile")] == [36, 37, 38]
+assert [look.face for look in fmap.actions["idle_peace"]] == [36], "her peace sign comes with a wink"
+# 28 Dec, Kai: "Don't give her the blush pls". Nothing she wears switches the blush overlay on any more (on the
+# avatar the faces that reddened her cheeks play copies without it: LunaFaceSetup.cs, NoBlush).
+_blush = fmap.overlays["blush"]
+assert not [(n, look) for table in (fmap.emotions, fmap.actions) for n, looks in table.items() for look in looks
+            if _blush in look.overlays], "no blush on her"
+# what took the place of the blush on a soft line or a headpat: a gentle smile of her own, or Nagomi. Never the
+# plain normal face, or a headpat would show nothing at all on her face.
+assert fmap.faces["Soft_Smile"] == 39 and {look.face for look in fmap.emotions["soft"]} == {39, fmap.faces["Nagomi"]}
 # her own mixes for the emotes (27 Dec): all ten from the sheet are on the avatar, so a later pick is a change here only
 assert [fmap.faces[n] for n in ("Giggle", "Giggle_Peek", "Hmph", "Pout_Side", "Gasp", "Ah", "Flustered", "Deadpan", "Solemn", "Pleased")] == list(range(26, 36))
 assert fmap.faces["Smug_Quiet"] == 25 and fmap.faces["Smug_Quiet"] in {look.face for look in fmap.emotions["smug"]}
@@ -236,9 +247,14 @@ f.tick()
 assert f.show("teasing") is True
 print("one moment per emotion OK")
 
-# 4d. Overlays (blush) go on with the face and off with it; nothing is sent twice
-f, sent, clock = make_face(seed=1)
-blush = fmap.overlays["blush"]
+# 4d. Overlays go on with the face and off with it; nothing is sent twice. Her own file no longer blushes, so
+#     the blush is put back on "soft" in a copy here: it is still the overlay that shows the mechanics best.
+_blushing = copy.deepcopy(data)
+_blushing["face"]["emotions"]["soft"] = [{"face": "normal", "overlays": ["blush"], "weight": 2},
+                                         {"face": "Nagomi", "overlays": ["blush"], "weight": 1}]
+bmap = face.FaceMap.from_data(_blushing)
+f, sent, clock = make_face(bmap, seed=1)
+blush = bmap.overlays["blush"]
 sent.clear()
 seen_blush = False
 for _ in range(40):
@@ -260,7 +276,10 @@ for _ in range(12):
     f.tick()
 assert all(name != PARAM for name, _ in sent), f"face parameter re-sent without a change: {sent}"
 assert (fmap.overlays["sparkle"], True) in sent, "curious sometimes sparkles"
-f.show("soft", force=True)
+f, sent, clock = make_face(bmap, seed=3)
+while (blush, True) not in sent:               # "soft" has a look with the blush and one without
+    f.show("soft", force=True)
+    clock.t += 0.01
 sent.clear()
 f.use(fmap)                                    # avatar reloaded in the middle of a blush
 assert (blush, False) in sent and sent[-1] == (PARAM, 0), f"a reload starts clean: {sent}"

@@ -16,8 +16,10 @@
       "Sad": 15, "Sleepy": 16, "Surprise": 17, "Tear_1": 18, "Tear_2": 19, "Tehepero": 20, "Waru": 21,
       "White_Eye": 22, "><_Happy": 23, "><_Hau": 24, "Smug_Quiet": 25,
       "Giggle": 26, "Giggle_Peek": 27, "Hmph": 28, "Pout_Side": 29, "Gasp": 30, "Ah": 31, "Flustered": 32,
-      "Deadpan": 33, "Solemn": 34, "Pleased": 35
+      "Deadpan": 33, "Solemn": 34, "Pleased": 35,
+      "Wink": 36, "Wink_Grin": 37, "Wink_Smile": 38, "Soft_Smile": 39
     },
+    "_no_blush": "Kai, 28 Dec: no blush on her. No look below uses the blush overlay any more (it stays listed so one left on by an older run is switched off), and on the avatar every face that reddened her cheeks plays a copy without that (LunaFaceSetup.cs, NoBlush). Her peace sign wears a wink (Wink; Wink_Grin and Wink_Smile are on the avatar too). Soft lines and a headpat get a gentle smile of her own (Soft_Smile) or Nagomi in place of the blush.",
     "overlays": {
       "blush": "Face/Cheek",
       "sweat": "Face/Sweat",
@@ -32,7 +34,7 @@
       "annoyed":   [{"face": "Puku-", "weight": 3}, {"face": "Angry", "weight": 1}],
       "surprised": [{"face": "Surprise", "weight": 3}, {"face": "O_O", "weight": 2}, {"face": "Aozame", "overlays": ["sweat"], "weight": 1}],
       "sad":       [{"face": "Sad", "weight": 3}, {"face": "Tear_1", "weight": 1}],
-      "soft":      [{"face": "normal", "overlays": ["blush"], "weight": 2}, {"face": "Nagomi", "overlays": ["blush"], "weight": 1}],
+      "soft":      [{"face": "Soft_Smile", "weight": 2}, {"face": "Nagomi", "weight": 1}],
       "curious":   [{"face": "normal", "weight": 2}, {"face": "normal", "overlays": ["sparkle"], "weight": 1}]
     },
     "actions": {
@@ -42,7 +44,7 @@
       "giggle": [{"face": "Giggle", "weight": 2}, {"face": "Joy", "weight": 1}],
       "pout": [{"face": "Hmph", "weight": 2}, {"face": "Puku-", "weight": 1}],
       "absolute_cinema": ["Deadpan"],
-      "idle_peace": [{"face": "Big_Smile", "weight": 2}, {"face": "Joy", "weight": 1}],
+      "idle_peace": ["Wink"],
       "idle_yes": ["><_Happy"],
       "wave": ["Big_Smile"],
       "clap": ["Joy"],
@@ -56,8 +58,8 @@
       "sassy_react": ["Puku-"],
       "spin": ["Guruguru"],
       "hug": ["Joy"],
-      "blush": [{"face": "><_Hau", "overlays": ["blush"]}],
-      "headpat": [{"face": "Nagomi", "overlays": ["blush"]}]
+      "blush": ["><_Hau"],
+      "headpat": ["Nagomi"]
     }
   },
 
