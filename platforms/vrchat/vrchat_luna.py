@@ -68,7 +68,7 @@ from platforms.vrchat import gemini_ears, local_ears  # noqa: E402
 from platforms.vrchat import reply_wording  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
-from platforms.vrchat import eye_contact  # noqa: E402
+from platforms.vrchat import eye_contact, eye_focus  # noqa: E402
 from platforms.vrchat.launcher import (  # noqa: E402
     LUNA_H, LUNA_W, configure_vrchat_registry_for_luna, ensure_luna_vrchat_window, kill_other_luna_brains,
     mute_luna_vrchat_process, travel_luna_to_instance,
@@ -1559,7 +1559,8 @@ class LunaInVRChat:
         gy = 0.0 if abs(oy) < 0.06 else oy
         if not self.thinking:  # the thinking glance owns the eyes for a moment
             self.osc.set_eyes(pitch=float(max(-14.0, min(16.0, -gy * 12.0))),
-                              yaw=float(max(-18.0, min(18.0, gx * 15.0))), closed=0.12)
+                              yaw=float(max(-18.0, min(18.0, gx * 15.0))), closed=0.12,
+                              **eye_focus.person(self, now))
         # An idle glance away (natural movement) is on purpose: seen through a turned head the person seems
         # to have moved, so for that moment her neck is not "corrected" and her body is not turned.
         away = self.use_vr and self.osc.vr_tracker.looking_away()
