@@ -41,7 +41,7 @@ assert w.is_self(HER) and w.is_self(OLD) and not w.is_self(KAI) and not w.is_sel
 assert w.snapshot()["players"] == [KAI], w.snapshot()["players"]
 assert w.other_players() == [], w.other_players()
 assert not any(HER in e for e in w.snapshot()["events"]), w.snapshot()["events"]
-assert HER not in w.get_prompt_context(), w.get_prompt_context()
+assert HER not in w.get_prompt_context().split("Others in the room:")[1], w.get_prompt_context()   # not a player (her own tag is named before that)
 assert "just Kai" in w.get_prompt_context(), w.get_prompt_context()
 assert HER in w.self_names and OLD in w.self_names, w.self_names   # so her own nametag is read as hers
 assert w.player_joined(HER) is False and w.snapshot()["players"] == [KAI]   # every new world logs her join
@@ -110,5 +110,20 @@ state, events = asyncio.run(tail("", lines("[Behaviour] Entering Room: 1's Optim
 assert state.luna_account == HER and state.snapshot()["players"] == [KAI], state.snapshot()
 assert ("player_join", KAI) in events and ("player_join", HER) not in events, events
 print("log reader OK")
+
+# ── she is told her own tag: asked "are you LunaBotPastry?" she knows that is her account ──
+w = VRChatWorldState(self_name=OLD)
+assert HER not in w.get_prompt_context()                      # not known yet: nothing is claimed
+w.luna_account = HER
+told = w.get_prompt_context()
+assert f'Your own VRChat account, the name tag over your head, is "{HER}"' in told, told
+assert told.count(HER) == 1 and "Others in the room: nobody else" in told, told    # her tag, not a player
+w.luna_account = KAI                                          # his log read by mistake: never claimed as hers
+assert "Your own VRChat account" not in w.get_prompt_context()
+w.luna_account = HER
+os.environ["VRCHAT_OWN_TAG"] = "false"                        # the off switch
+assert "Your own VRChat account" not in w.get_prompt_context()
+os.environ.pop("VRCHAT_OWN_TAG")
+print("her own tag OK")
 
 print("\nALL SELF NAME CHECKS PASSED")

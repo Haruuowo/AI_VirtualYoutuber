@@ -22,15 +22,18 @@ VRCHAT_AVATAR_ANIMS=true     turn it on (default OFF: not yet tried in a live se
                              module sends nothing and every action is the streamed one, as before.
 VRCHAT_AVATAR_IDLE=<name>    an idle from the table (e.g. happy_idle) she falls into after a few calm
                              seconds; dropped the moment she talks, acts or walks. Empty = no idle.
-                             Several, with commas (cute_idle,vroid_model_pose): she takes turns.
+                             Several, with commas (main_idle,hip_idle,cute_idle): the FIRST is her everyday
+                             stand and the others are changes from it. She goes main, a change, main, the
+                             next change, and so on.
 VRCHAT_AVATAR_IDLE_TALK=false  the idle is dropped the moment she talks, and her streamed talking hands (raised
                              in front of her) show instead. Default: she keeps the idle while she talks and
                              through the stances that come with nearly every reply (IDLE_KEEPS: her smug
                              stare is a head tilt, and her head is still tracked in a "pose"), so her arms
                              stay put. Walking, an action or an arm gesture of her own end it either way.
                              An idle that was interrupted comes back as the SAME one until its time is up.
-VRCHAT_AVATAR_IDLE_SWAP_S=   how long one idle stays before the next takes over. Not set: somewhere between
-                             3 and 5 minutes, picked anew each time. A number = that many seconds; 0 = never.
+VRCHAT_AVATAR_IDLE_SWAP_S=   how long an idle stays before the next takes over. Not set: her main idle 3 to 5
+                             minutes and a change 1 to 2 minutes, picked anew each time. A number = that many
+                             seconds for every one of them; 0 = never.
 Console: `anim` lists them, `anim <name or number>` plays one (a loop stays until `anim off`).
 
 Pure: the caller hands in how to send a parameter and the clock; only changes are sent.
@@ -48,7 +51,8 @@ from pathlib import Path
 from platforms.vrchat.flags import env_flag
 
 TABLE_DIR = Path(__file__).resolve().parents[2] / "data" / "avatar_anims"
-IDLE_SWAP_S = (180.0, 300.0)   # with several idles named: one stays 3 to 5 minutes, then the next
+IDLE_SWAP_S = (180.0, 300.0)   # with several idles named: her main one stays 3 to 5 minutes ...
+IDLE_VARY_S = (60.0, 120.0)    # ... and a change from it 1 to 2 minutes, then back to the main one
 IDLE_KEEPS = ("stare_smug", "cutesy_idle")   # stances her head does: the idle stays under them
 IDLE_BACK_S = 1.2           # ... but an idle that was only interrupted is back this soon (less standing with her arms out)
 IDLE_AFTER_S = 4.0          # calm for this long before the idle starts
@@ -133,12 +137,12 @@ def for_avatar(data, avatar_id: str) -> AnimMap | None:
     return AnimMap.build(data, load_table(avatar_id)) if _notes(data) else None
 
 
-def _idle_swap_s() -> float:
+def _idle_swap_s(between: tuple[float, float] = IDLE_SWAP_S) -> float:
     """Seconds this idle stays; 0 = it stays for good."""
     try:
         return max(0.0, float(os.environ["VRCHAT_AVATAR_IDLE_SWAP_S"]))
     except (KeyError, ValueError):
-        return random.uniform(*IDLE_SWAP_S)
+        return random.uniform(*between)
 
 
 class AvatarAnims:
@@ -242,9 +246,11 @@ class AvatarAnims:
     def _next_idle(self, idles: list, now: float):
         idle = self._idle_last
         if idle not in idles or now >= self._idle_until:    # else: interrupted inside its turn, the same one again
-            idle = idles[self._idle_turn % len(idles)]
+            turn, others = self._idle_turn, idles[1:]
+            main = turn % 2 == 0 or not others          # main, a change, main, the next change, ...
+            idle = idles[0] if main else others[(turn // 2) % len(others)]
             self._idle_turn += 1
-            self._idle_until = now + (_idle_swap_s() or float("inf"))
+            self._idle_until = now + (_idle_swap_s(IDLE_SWAP_S if main else IDLE_VARY_S) or float("inf"))
             self._idle_last = idle
         self._play(idle, _IDLE, None)
 

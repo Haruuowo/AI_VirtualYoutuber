@@ -9,6 +9,8 @@ by VRCX), Luna automatically knows:
     * What VRChat world she just entered ("The Black Cat", "VRChat Home", etc.)
     * Which players are currently in the room with her
     * When someone new joins or leaves, so she can greet or react on her own!
+    * Which account she herself is logged in as. She is told that name tag is hers, so "are you
+      LunaBotPastry?" gets a yes. VRCHAT_OWN_TAG=false leaves that sentence out.
 """
 import asyncio
 import logging
@@ -18,6 +20,8 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
+
+from platforms.vrchat.flags import env_flag
 
 log = logging.getLogger("luna.vrchat.world")
 
@@ -341,8 +345,10 @@ class VRChatWorldState:
             sight = "you haven't looked around recently, so you don't know details of what's in front of you"
         mode = {"roam": "roaming around", "follow": f"following {self.host_name}",
                 "chill": "staying in one spot"}.get(snap["mode"], snap["mode"])
+        mine = self._own_account() if env_flag("VRCHAT_OWN_TAG", True) else ""
+        tag = f"Your own VRChat account, the name tag over your head, is \"{mine}\": that is you, Luna. " if mine else ""
         return (
-            f"[PERCEPTION - the only things you know right now. World: \"{snap['world']}\". "
+            f"[PERCEPTION - the only things you know right now. World: \"{snap['world']}\". {tag}"
             f"Others in the room: {people} (you don't know where anyone is standing unless Sight says so). "
             f"Recent: {events}. Sight: {sight}. You are {mode}. "
             f"Never invent what you see, where people are, who said something, or past events; "

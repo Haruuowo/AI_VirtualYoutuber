@@ -244,7 +244,32 @@ del sent[:]
 calm_for(300.0)
 assert sent == [(P, 1)], "0 = she keeps the one she started with"
 os.environ.pop("VRCHAT_AVATAR_IDLE_SWAP_S")
+
+# ── a main idle and changes from it: the FIRST name is her everyday stand, she comes back to it after
+#    every other one (main, a change, main, the next change, ...), and a change stays a shorter while ──
+os.environ["VRCHAT_AVATAR_IDLE"] = "happy_idle, dance, vroid_squat"      # main, then two changes (6 s test clock steps)
+a, sent, clock = make()
+del sent[:]
+calm_for(aa.IDLE_AFTER_S + 0.3)
+order = [sent[-1][1]]
+t_start = {1: clock.t}
+stays = []
+for _ in range(int(40 * 60 * 10)):          # forty calm minutes
+    clock.t += 0.1
+    a.tick(calm=True)
+    if sent[-1][1] != order[-1]:
+        stays.append((order[-1], clock.t - t_start[order[-1]]))
+        order.append(sent[-1][1])
+        t_start[order[-1]] = clock.t
+assert order[:7] == [1, 12, 1, 11, 1, 12, 1], order[:7]
+low, high = aa.IDLE_SWAP_S
+vlow, vhigh = aa.IDLE_VARY_S
+assert (vlow, vhigh) == (60.0, 120.0) and vhigh < low
+assert all(low - 0.2 <= s <= high + 0.2 for n, s in stays if n == 1), stays
+assert all(vlow - 0.2 <= s <= vhigh + 0.2 for n, s in stays if n != 1), stays
+os.environ.pop("VRCHAT_AVATAR_IDLE")
 os.environ.pop("VRCHAT_AVATAR_IDLE_TALK")
+print("main idle and changes OK")
 
 # ── she keeps her idle while she talks: her arms stay in the pose (her head is still tracked in a
 #    "pose"), instead of dropping to the streamed talking hands, raised in front of her, at every line ──
