@@ -69,7 +69,7 @@ Kai wants her to converse naturally with other people, not only with him.
 | Full-body animations inside her avatar (16 now). The VRoid ones play right since the arms-only layer was removed. | Seen live 27 Dec |
 | Two idles she takes turns with, 3 to 5 minutes each: hand on hip (`anim 10`) and hands behind her back (`anim 17`). She keeps the idle while she talks instead of raising both hands. | Built 27 Dec; needs the publish below |
 | Lean and stare (`anim 16`): she bends toward you slowly, creeps closer, straightens up. Her body decides when. | Built 27 Dec; needs the publish below |
-| **Publish, then restart Luna's VRChat** (close her window, run `start_vrchat.bat`). Her VRChat keeps wearing the old build until it is restarted; restarting only her brain is not enough. | Kai, 28 Dec |
+| After every publish Luna's VRChat has to be restarted (close her window, run `start_vrchat.bat`): it keeps wearing the old build until then, and restarting only her brain is not enough. | Published 27 Dec 14:59; her VRChat was closed, so the next start loads it |
 | Touch sensors (headpat, boop, slap, hug) and four wall rays (ahead, left, right, down ahead). | Built 26 Dec; needs one publish |
 | Wall steering stays off until one live session has shown the readings are sane. | After the publish |
 | More idles and emotes from Mixamo (Kai downloads, same steps as before). | Whenever wanted |
@@ -105,10 +105,10 @@ Kai wants her to converse naturally with other people, not only with him.
 | Clap, giggle, pout | Asked for on 27 Dec; the VRoid pack has none. |
 | VRoid clips fitted better (thighs clipping, the squat) | Seen live on 26 Dec. |
 
-**Who animates (Kai to pick, can be mixed):**
-- Claude scripts the poses in Blender the way it does in Unity now: quick, good for poses, limited for flowing motion.
-- Kai or his friend keyframes by hand in Blender: the best result. Claude prepares the file and a one-click export.
-- Preset motions (Mixamo) cleaned up in Blender on her body: lots of choice, needs Kai's Adobe sign-in for the downloads.
+**Who animates (decided 27 Dec):** Claude does all of it; Kai and his friend do no Blender work. So:
+- Claude scripts the clips in Blender (it runs without its window, like Unity does now) and shows Kai a moving preview of each.
+- Where a scripted clip is not good enough, Claude fits a free motion-capture preset to her body instead of animating from nothing.
+- Kai's part stays: say what looks off, sign in where a download needs his account, and publish.
 
 **What to expect:**
 - Better: motion that flows (eased starts and stops, overlap between body parts), clips judged by watching them move, presets that fit her short body instead of clipping, and gestures made for her instead of borrowed.
@@ -169,7 +169,7 @@ She does not need viewers for this. What it needs is a few hundred examples of "
 |---|---|
 | Noise no longer heard as "Kai."; a noisy room no longer uses up speech-to-text; the voice gate comes back after music trips it. | Done 26 Dec; not tried live |
 | Which Groq speech limit is hit: 100 requests a day on each Whisper model, both used up 12 minutes into a session. | Found 27 Dec |
-| Her own recogniser on this PC (Whisper, free) takes over when Groq is out; then Gemini; Google last. | Built 27 Dec; loads live, not yet heard Kai's voice |
+| Her own recogniser on this PC (Whisper, free) takes over when Groq is out; then Gemini; Google last. | Works live: on 27 Dec it took over at 03:06 and heard whole sentences ("Hi, is that the mirror?") |
 | Music getting through after a quiet minute (older gate rule left alone). | Watch for it |
 
 ---
