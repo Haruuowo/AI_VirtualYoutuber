@@ -12,7 +12,7 @@ import platforms.vrchat.vrchat_luna as vl  # noqa: E402
 from platforms.vrchat.avatar_sense import AvatarSense, contact_active  # noqa: E402
 from platforms.vrchat.avatar_profile import LUNA_AVATAR_ID, load_avatar_data, touch_sensors  # noqa: E402
 from platforms.vrchat.face import Face, FaceMap  # noqa: E402
-from platforms.vrchat.touch import TOUCHES, TouchReactor  # noqa: E402
+from platforms.vrchat.touch import TOUCHES, TouchReactor, split_kind  # noqa: E402
 
 PORT = 19473
 
@@ -139,9 +139,11 @@ async def reactor_checks():
     face.use(fmap)
     luna = make_luna()
     luna.osc.apply_emotion_face = lambda e, hold_s=None, force=False: face.show(e, hold_s=hold_s, force=force)
+    luna.osc.apply_touch_face = lambda names, hold_s=None: any(face.gesture(n, hold_s=hold_s, firm=True) for n in names)
     r = reactor(luna, face_hold_s=3.0)
-    soft = {look.face for look in fmap.emotions["soft"]}
-    assert soft and 0 not in soft, "the touch face is never her plain normal face"
+    soft = {look.face for look in fmap.actions["touch_headpat"]}      # her own faces for a head pat (28 Dec)
+    assert soft and 0 not in soft and fmap.faces["Pat_Happy"] in soft, "the touch face is never her plain normal face"
+    assert 0 not in {look.face for look in fmap.emotions["soft"]}, "nor is the face of an avatar that names no touch face"
     for _ in range(2):                                     # patted twice in a row
         r._on_param(HEAD, True, None)
         r._on_param(HEAD, False, None)
@@ -157,10 +159,65 @@ async def reactor_checks():
         assert kind.emotion in fmap.emotions, f"touch '{kind.name}' asks for a face she has"
     print("touch face is a moment OK")
 
+    # 3b2. A gentle pat on a cheek (28 Dec): it has to rest there, a slap or a boop goes first, and the eye on
+    #      that side squeezes shut. Her real avatar: two cheek sensors that name their side.
+    assert split_kind("cheek_l") == ("cheek", "l") and split_kind("Cheek_R") == ("cheek", "r")
+    assert split_kind("headpat") == ("headpat", "") and split_kind("tickle_l") == ("tickle_l", "")
+    hers = touch_sensors(load_avatar_data(LUNA_AVATAR_ID))
+    CL, CR = "Touch/CheekL", "Touch/CheekR"
+    assert hers[CL] == "cheek_l" and hers[CR] == "cheek_r"
+    sent, clock = [], [80.0]
+    face = Face(lambda n, v: sent.append((n, v)), clock=lambda: clock[0])
+    face.use(fmap)
+    luna = make_luna()
+    luna.osc.apply_emotion_face = lambda e, hold_s=None, force=False: face.show(e, hold_s=hold_s, force=force)
+    luna.osc.apply_touch_face = lambda names, hold_s=None: any(face.gesture(n, hold_s=hold_s, firm=True) for n in names)
+    r = TouchReactor(luna, face_hold_s=3.0, min_gap_s=0.0)
+    r.set_sensors(hers)
+    r._on_param(CL, True, None)
+    assert luna.prompts == [] and face._face == 0, "a hand that only just arrived is not a pat yet"
+    started = r._active_since[CL]
+    r.settle(CL, started, now=started + 0.4)
+    assert face._face == fmap.faces["Cheek_L"], "her left eye squeezes shut"
+    assert len(luna.prompts) == 1 and "patting your cheek" in luna.prompts[0][0], luna.prompts
+    assert luna.osc.vr_tracker.poses == [], "no arm pose: the hand is at her face"
+    assert luna.notes == [("leafygreeens", "patted Luna's cheek")], luna.notes
+    r._on_param(CR, True, None)                            # the other hand joins: both cheeks squished
+    r.settle(CR, r._active_since[CR], now=started + 1.0)
+    assert face._face == fmap.faces["><_Hau"], "both cheeks at once"
+    r._on_param(CL, False, None); r._on_param(CR, False, None)
+    r._on_param(CR, True, None)
+    r.settle(CR, r._active_since[CR], now=started + 3.0)
+    assert face._face == fmap.faces["Cheek_R"], "and her right eye for her right cheek"
+    r._on_param(CR, False, None)
+    # a brush: the hand is gone before it settled
+    luna2 = make_luna()
+    r2 = TouchReactor(luna2, min_gap_s=0.0)
+    r2.set_sensors(hers)
+    r2._on_param(CL, True, None)
+    t0 = r2._active_since[CL]
+    r2._on_param(CL, False, None)
+    r2.settle(CL, t0, now=t0 + 0.4)
+    assert luna2.prompts == [] and luna2.osc.faces == [], "a brush past her cheek is nothing"
+    # a slap passes her cheek sensor too: the slap is the reaction, the cheek stays out of it
+    r2._on_param(CL, True, None)
+    t1 = r2._active_since[CL]
+    r2._on_param("Touch/Slap", True, None)
+    r2.settle(CL, t1, now=time.time() + 0.4)
+    assert [f[0] for f in luna2.osc.faces] == ["annoyed"] and len(luna2.prompts) == 1 and "slapped" in luna2.prompts[0][0]
+    # an avatar file that names no face for the touch: the touch's emotion, as before
+    luna3 = make_luna()
+    r3 = TouchReactor(luna3, min_gap_s=0.0)
+    r3.set_sensors({"Contact/Cheek": "cheek"})
+    r3._on_param("Contact/Cheek", True, None)
+    r3.settle("Contact/Cheek", r3._active_since["Contact/Cheek"])
+    assert luna3.osc.faces[-1][0] == "soft" and luna3.osc.vr_tracker.poses == []
+    print("cheek pat OK")
+
     # 3c. Sensors come from the avatar file: hers has four, each a kind she knows a reaction for,
     #     and a reactor that was given none does nothing
     hers = touch_sensors(load_avatar_data(LUNA_AVATAR_ID))
-    assert set(hers.values()) == {"headpat", "boop", "slap", "hug"} and set(hers.values()) <= set(TOUCHES), hers
+    assert {split_kind(v)[0] for v in hers.values()} == {"headpat", "boop", "slap", "hug", "cheek"} <= set(TOUCHES), hers
     luna = make_luna()
     bare = TouchReactor(luna)
     for name in ("Headpat", "Boop", "Slap", HEAD):

@@ -42,7 +42,7 @@ data = load_avatar_data(LUNA_AVATAR_ID)
 assert data["id"] == LUNA_AVATAR_ID
 fmap = face.FaceMap.from_data(data)
 assert fmap is not None and fmap.param == PARAM and fmap.neutral == 0
-assert sorted(fmap.faces.values()) == list(range(1, 40)), "one id per expression: the avatar's own 1..24, then Luna's own"
+assert sorted(fmap.faces.values()) == list(range(1, 43)), "one id per expression: the avatar's own 1..24, then Luna's own"
 # 28 Dec: three winks for her peace sign (the eye on the side of the hand that makes it); she wears the first
 assert [fmap.faces[n] for n in ("Wink", "Wink_Grin", "Wink_Smile")] == [36, 37, 38]
 assert [look.face for look in fmap.actions["idle_peace"]] == [36], "her peace sign comes with a wink"
@@ -74,7 +74,14 @@ assert set(fmap.emotions) == set(VALID_EMOTIONS), "no faces for emotions the bra
 # giggle, pout, absolute_cinema: her body's own emotes (emotes.py), not brain tags either.
 # idle_peace, idle_yes: fidgets of her quiet moments (avatar_anims.py), which bring a face of their own.
 assert set(fmap.actions) <= VALID_ACTIONS | {"lean_stare", "smug_idle", "giggle", "pout", "absolute_cinema",
-                                             "idle_peace", "idle_yes"}, set(fmap.actions) - VALID_ACTIONS
+                                             "idle_peace", "idle_yes",
+                                             # faces for a touch (touch.py): a head pat, a pat on one cheek or on both
+                                             "touch_headpat", "touch_cheek_l", "touch_cheek_r", "touch_cheek_both"}, \
+    set(fmap.actions) - VALID_ACTIONS
+assert [fmap.faces[n] for n in ("Pat_Happy", "Cheek_L", "Cheek_R")] == [40, 41, 42]
+assert [look.face for look in fmap.actions["touch_cheek_l"]] == [41] and [look.face for look in fmap.actions["touch_cheek_r"]] == [42]
+assert 40 in {look.face for look in fmap.actions["touch_headpat"]} and not any(
+    look.overlays for n in fmap.actions if n.startswith("touch_") for look in fmap.actions[n]), "touch faces: no blush"
 assert fmap.actions.get("idle_peace") and fmap.actions.get("idle_yes"), "a peace sign and a little 'yes!' come with a smile"
 assert "idle_tap" not in fmap.actions, "tapping her fingertips keeps her normal face (blinking, eyes on people)"
 for _emote in ("giggle", "pout", "absolute_cinema"):

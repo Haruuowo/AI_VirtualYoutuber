@@ -17,7 +17,8 @@
       "White_Eye": 22, "><_Happy": 23, "><_Hau": 24, "Smug_Quiet": 25,
       "Giggle": 26, "Giggle_Peek": 27, "Hmph": 28, "Pout_Side": 29, "Gasp": 30, "Ah": 31, "Flustered": 32,
       "Deadpan": 33, "Solemn": 34, "Pleased": 35,
-      "Wink": 36, "Wink_Grin": 37, "Wink_Smile": 38, "Soft_Smile": 39
+      "Wink": 36, "Wink_Grin": 37, "Wink_Smile": 38, "Soft_Smile": 39,
+      "Pat_Happy": 40, "Cheek_L": 41, "Cheek_R": 42
     },
     "_no_blush": "Kai, 28 Dec: no blush on her. No look below uses the blush overlay any more (it stays listed so one left on by an older run is switched off), and on the avatar every face that reddened her cheeks plays a copy without that (LunaFaceSetup.cs, NoBlush). Her peace sign wears a wink (Wink; Wink_Grin and Wink_Smile are on the avatar too). Soft lines and a headpat get a gentle smile of her own (Soft_Smile) or Nagomi in place of the blush.",
     "overlays": {
@@ -59,7 +60,11 @@
       "spin": ["Guruguru"],
       "hug": ["Joy"],
       "blush": ["><_Hau"],
-      "headpat": ["Nagomi"]
+      "headpat": ["Nagomi"],
+      "touch_headpat": [{"face": "Pat_Happy", "weight": 2}, {"face": "Nagomi", "weight": 1}],
+      "touch_cheek_l": ["Cheek_L"],
+      "touch_cheek_r": ["Cheek_R"],
+      "touch_cheek_both": ["><_Hau"]
     }
   },
 
@@ -153,7 +158,9 @@
 
   "touch": {
     "_about": "Contact receivers on the avatar that mean someone touched her: avatar parameter name -> headpat | boop | slap | hug (touch.py). Built in Unity by Assets/Editor/LunaSensorSetup.cs: other players only, local only, not synced. Headpat: top of her head, 10 cm sphere, hands and fingers. Boop: nose tip, 2.5 cm, fingers. Slap: cheeks and mouth, 7.5 cm, a hand arriving faster than 1.2 m/s. Hug: chest, 11 cm, another player's torso.",
-    "sensors": {"Touch/Headpat": "headpat", "Touch/Boop": "boop", "Touch/Slap": "slap", "Touch/Hug": "hug"}
+    "sensors": {"Touch/Headpat": "headpat", "Touch/Boop": "boop", "Touch/Slap": "slap", "Touch/Hug": "hug",
+                "Touch/CheekL": "cheek_l", "Touch/CheekR": "cheek_r"},
+    "_cheeks": "28 Dec: a gentle pat or poke on a cheek (a hand or finger that rests there; a slap or a boop goes first). The side is in the name, so the eye on that side squeezes shut (face > actions: touch_cheek_l / _r, both at once: touch_cheek_both; a head pat: touch_headpat). Remove the two Cheek lines to switch it off."
   },
 
   "walls": {

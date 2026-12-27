@@ -436,6 +436,14 @@ class VRChatOSC:
         if self.anims is not None:
             self.anims.feel(emotion)        # some talking gestures belong to a mood
 
+    def apply_touch_face(self, names, hold_s: float | None = None) -> bool:
+        """The face her avatar file names for a touch (face "actions": "touch_headpat", "touch_cheek_l", ...): the
+        first of `names` it has, for hold_s, also while she talks. False = it names none of them (touch.py then
+        shows the touch's emotion instead)."""
+        if self.face is None:
+            return False
+        return any(self.face.gesture(n, hold_s=hold_s, firm=True) for n in names)
+
     def _idle_look(self, idle, on: bool = True):
         """One of her idles (or a fidget of its quiet moments) is on: the face her avatar file names for it,
         if it names one (face "actions", e.g. "smug_idle"). on=False: it ended, and a face it brought goes with it.
