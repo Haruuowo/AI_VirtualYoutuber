@@ -286,9 +286,22 @@ async def one_in_flight():
     assert first is not None and p.start("reply", "Luna", "Hi there", [("giggle", "x")], None) is None
     assert await first is None, "too slow"
     assert p.start("reply", "Luna", "Hi there", [("giggle", "x")], None) is None, "the model is still on the first one"
+    # The abandoned question counts its 0.1 s from when its own thread got going, which on a busy PC is a little
+    # after start(). Letting the model answer at the very moment the caller gave up left it a few milliseconds,
+    # and then it went on to its second question (this check failed 3 full runs in 5 while it always passed
+    # alone). So: the model answers only once that time is certainly over, the test then waits until she is
+    # free again, and the new question gets a timeout that is about the order of things, not about speed.
+    while not asked:
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.2)
     gate.set()
-    await asyncio.sleep(0.1)
-    again = p.start("reply", "Luna", "Hi there", [("giggle", "x")], None)
+    os.environ["VRCHAT_BODY_PICK_TIMEOUT_S"] = "5"
+    again, waited = None, 0.0
+    while again is None and waited < 5.0:
+        await asyncio.sleep(0.05)
+        waited += 0.05
+        again = p.start("reply", "Luna", "Hi there", [("giggle", "x")], None)
+    assert again is not None, "she is free again once the abandoned question has ended"
     assert await again == "giggle" and len(asked) == 3, "one abandoned first question, then both of the new one"
     os.environ.pop("VRCHAT_BODY_PICK_TIMEOUT_S")
 asyncio.run(one_in_flight())
