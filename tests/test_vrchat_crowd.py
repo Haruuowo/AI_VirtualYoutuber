@@ -11,7 +11,8 @@ from luna.brain import AIHandler  # noqa: E402
 from platforms.vrchat import crowd  # noqa: E402
 from platforms.vrchat import turn_taking as tt  # noqa: E402
 
-for key in ("VRCHAT_CROWD", "VRCHAT_CROWD_CONTEXT", "VRCHAT_CROWD_MIN", "VRCHAT_CIRCLE", "VRCHAT_CIRCLE_MAX"):
+for key in ("VRCHAT_CROWD", "VRCHAT_CROWD_CONTEXT", "VRCHAT_CROWD_MIN", "VRCHAT_CIRCLE", "VRCHAT_CIRCLE_MAX",
+            "VRCHAT_REPLY_CHANCE", "VRCHAT_CONVO_WINDOW_S"):
     os.environ.pop(key, None)
 PLAYERS = ["Mika", "Zed", "Rin", "Bo"]   # four others: past the small circle, the calm rules apply
 ANON = "Someone nearby (voice A)"
@@ -22,16 +23,17 @@ def hear(c, who, text, now, named=False, size="group", busy=0.0, near=False):
     return c.hear(who, text, now, named=named, size=size, players=PLAYERS, busy=busy, near=near)
 
 
-# 1. One-on-one rules are exactly the old ones
+# 1. One-on-one: said to her, the next line of a conversation she is in, or now and then
+#    (the two numbers are settings: VRCHAT_CONVO_WINDOW_S, VRCHAT_REPLY_CHANCE; tests/test_vrchat_solo_talk.py)
 for text, named, since, roll, want in [
     ("what are you doing over there", False, 0.0, 0.9, True),    # "you" -> said to her
     ("is anyone here?", False, 0.0, 0.9, True),                   # a question
     ("hi there friend", False, 0.0, 0.9, True),                   # greeting
     ("oh no", False, 0.0, 0.0, False),                            # under 3 words
     ("luna", True, 0.0, 0.9, True),                               # her name alone is enough
-    ("that boss fight was so hard", False, 5.0, 0.0, False),      # side talk, she spoke 5 s ago
-    ("that boss fight was so hard", False, 20.0, 0.1, True),      # side talk after quiet: 1 in 4
-    ("that boss fight was so hard", False, 20.0, 0.5, False),
+    ("that boss fight was so hard", False, 5.0, 0.9, True),       # she spoke 5 s ago: they are mid-conversation
+    ("that boss fight was so hard", False, 40.0, 0.1, True),      # not in a conversation: 1 in 5
+    ("that boss fight was so hard", False, 40.0, 0.5, False),
 ]:
     pair = crowd.Crowd()
     d = pair.hear(UNKNOWN, text, 0.0, named=named, size="pair", since_spoke=since, rng=lambda r=roll: r)
@@ -42,7 +44,7 @@ assert crowd.ONE_ON_ONE.hear(UNKNOWN, "luna", 0.0, named=True, size="pair").spea
 assert not crowd.ONE_ON_ONE._lines
 _src = (Path(__file__).resolve().parents[1] / "platforms" / "vrchat" / "vrchat_luna.py").read_text(encoding="utf-8")
 assert "(self.crowd or crowd.ONE_ON_ONE).hear(" in _src and "self.crowd.hear(" not in _src
-print("one-on-one rules unchanged OK")
+print("one-on-one rules OK")
 
 # 2. Room size
 assert crowd.room_size(0) == "pair" and crowd.room_size(1) == "pair", "one friend = old behaviour"

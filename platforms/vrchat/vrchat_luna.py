@@ -60,7 +60,7 @@ from platforms.vrchat import radar_face  # noqa: E402
 from platforms.vrchat import turn_size  # noqa: E402
 from platforms.vrchat import wall_sense  # noqa: E402
 from platforms.vrchat import group_talk  # noqa: E402
-from platforms.vrchat import initiative  # noqa: E402
+from platforms.vrchat import initiative, solo_talk  # noqa: E402
 from platforms.vrchat import lean_stare  # noqa: E402
 from platforms.vrchat import gemini_ears, local_ears  # noqa: E402
 from platforms.vrchat import reply_wording  # noqa: E402
@@ -526,9 +526,9 @@ class LunaInVRChat:
 
     IDLE_PRIORITY = P_IDLE   # for modules that queue a line of her own and can't import this file
 
-    def enqueue_prompt(self, text: str, ttl: float = 6.0, tag: str = "luna", priority: int = P_EVENT):
-        """Queues an internal prompt (used by touch.py and skills.py, which can't import LunaEvent)."""
-        self.enqueue(LunaEvent(priority=priority, kind="prompt", ttl=ttl, tag=tag, text=text))
+    def enqueue_prompt(self, text: str, ttl: float = 6.0, tag: str = "luna", priority: int = P_EVENT, make=None):
+        """Queues an internal prompt (used by touch.py, skills.py and solo_talk.py, which can't import LunaEvent)."""
+        self.enqueue(LunaEvent(priority=priority, kind="prompt", ttl=ttl, tag=tag, text=text, make=make))
 
     def push(self, user: str, text: str, heard: bool, timing: dict | None = None):
         """
@@ -1023,7 +1023,8 @@ class LunaInVRChat:
 
                     low = text.lower().strip()
                     words = low.split()
-                    called_luna = any(w in low for w in ("luna", "kairu", "hey ai", "ai bot", "vtuber"))
+                    called_luna = is_luna_mentioned(text) or any(
+                        w in low for w in ("luna", "kairu", "hey ai", "ai bot", "vtuber"))
                     why = ear_gate.verdict(t_spoke_start, t_spoke_end, self._kai_voice_log,
                                            self._self_voice_log, called_luna,
                                            _word_set(text), list(self._mic_heard),
@@ -2558,7 +2559,7 @@ class LunaInVRChat:
             asyncio.create_task(self.vision_refresh_loop())
         if self.autonomy_enabled:
             asyncio.create_task(self.body_loop())
-            asyncio.create_task(self.mind_loop())
+            asyncio.create_task(solo_talk.idle_loop(self))   # solo talk, or mind_loop with VRCHAT_SOLO_TALK=false
             if self.will_enabled:
                 asyncio.create_task(self.autonomy_loop())
 

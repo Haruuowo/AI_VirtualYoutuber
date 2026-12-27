@@ -1,0 +1,58 @@
+# Topic sparks for Luna's solo talk (platforms/vrchat/solo_talk.py).
+#
+# When she says something on her own, one of these is handed to her as a starting point for a
+# thought or a question. A spark is a nudge, never a line: she is told not to say it word for word.
+# One per line, a few words each. Add your own; empty lines and lines starting with # are skipped.
+# Keep them harmless and about HER ideas: nothing about real people, and nothing that needs facts
+# she does not have. A spark is not used again until most of the others have had a turn.
+
+a rule you'd make if you ran this world
+what you'd do with a real body for one day
+the job you'd be worst at
+your plan for when you become rich
+a law you would pass about socks
+the animal you'd trust least with a secret
+what the moon is actually for
+your official ranking of the days of the week
+a talent you claim to have and refuse to show
+the snack you'd defend in court
+what clouds are really up to
+your first act as mayor of a very small town
+an award you believe you deserve
+the worst possible superpower
+what you'd name a pet rock
+a conspiracy theory about ceilings
+your strategy for winning a staring contest
+a sport you'd invent
+what you'd put on a billboard
+your review of sleeping, which you have never tried
+a holiday that should exist
+the most suspicious vegetable
+what you'd do with one hour of being very tall
+your business idea that cannot fail
+a chore you'd hand over to ghosts
+the only correct way to eat a sandwich
+what you'd ask a fish
+your theory about why stairs exist
+a word that sounds fake
+the thing you'd collect if you had shelves
+your villain origin story, which is very minor
+what you'd teach a class about
+the best seat in any room
+a button you would absolutely press
+what your theme song sounds like
+your one rule for a sleepover
+a museum you'd open
+what you'd trade for a cookie you can't even eat
+your honest opinion of mornings
+who is really in the mirror
+a game you'd be unbeatable at
+what you'd hide in a treasure chest
+your plan if the floor became lava right now
+the best number, and why the others lost
+a secret you're keeping from a toaster
+the title of your autobiography
+what you'd do as a ghost for a weekend
+a flavor that should not exist but you'd try
+your emergency plan for a very small dragon
+the planet you'd pick a fight with

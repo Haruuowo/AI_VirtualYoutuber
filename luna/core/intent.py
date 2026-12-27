@@ -2,7 +2,8 @@ import re
 from typing import Dict, Any, Tuple, Optional
 
 # Keywords that indicate a message is directed at Luna
-LUNA_MENTION_PATTERN = re.compile(r'\b(luna|@luna|loona)\b', re.IGNORECASE)
+# Her name as speech-to-text spells it: Luna, Loona, Louna, Lunah, Lunaa, Luuna, Luner, Looner
+LUNA_MENTION_PATTERN = re.compile(r'\b(@?luna+h?|lo+u?na|luuna|luner|looner)\b', re.IGNORECASE)
 
 # Minecraft command patterns (regex for fast zero-latency intent detection)
 COMMAND_PATTERNS = [

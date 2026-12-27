@@ -11,10 +11,14 @@ long it has been quiet, and her last few goals so she does not repeat herself.
   VRCHAT_WILL_LLM=true     an LLM picks each goal again (one request per goal, as before)
   VRCHAT_WILL=false        no will at all: she stays where she is when alone (unchanged)
 
-LINES OF HER OWN share one `Budget`: a word about her goal, an idle thought (mind_loop) and a
-game offer. Each is one LLM request, counted at the moment the request is made, not when it is
-queued (a queued line that goes stale costs nothing; only the game offer is counted when queued).
-  VRCHAT_INITIATIVE_PER_HOUR=6          at most this many in any hour; 0 = she never speaks unprompted
+LINES OF HER OWN share one `Budget`: a word about her goal, a game offer, and what she says in a
+silence (solo_talk.py; her old idle thought, mind_loop, with VRCHAT_SOLO_TALK=false). Each is one
+LLM request, counted at the moment the request is made, not when it is queued (a queued line that
+goes stale costs nothing; only the game offer is counted when queued). Solo talk counts its
+cloud-paid lines here too but stops at its own number (VRCHAT_SOLO_CLOUD_PER_HOUR, 12) and keeps
+its own spacing; a line its local model wrote is no request and is not counted.
+  VRCHAT_INITIATIVE_PER_HOUR=6          at most this many in any hour; 0 = no comment or offer of
+                                        her own (solo talk has its own cap)
   VRCHAT_INITIATIVE_GAP_S=240           at least this long between two of them. After each one she
                                         waits a random while (this gap up to about twice the even
                                         spacing), so they are spread over the hour, not six in a row

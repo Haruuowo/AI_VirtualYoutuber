@@ -15,7 +15,11 @@ players around, this module decides for each line she overhears:
   * One reply per lull: a "maybe" line that had to wait is dropped if she already spoke meanwhile.
   * In a group she waits for a longer quiet gap before talking, and keeps the reply to one sentence.
 
-With one other player (or with this off) the old rules run unchanged (`Crowd.hear` with size "pair").
+With one other player (or with this off) the one-on-one rules run (`Crowd.hear` with size "pair"):
+her name, a question, "you" or a greeting is answered; so is the answer to a question she just
+asked, and the next line of a conversation she is in (she spoke in the last VRCHAT_CONVO_WINDOW_S
+seconds; at most two such replies in a row, then it takes a clear line again, so talk that is not
+for her cannot keep her going). Anything else she answers VRCHAT_REPLY_CHANCE of the time.
 
 A small circle (2-3 other players, size "circle"): the rules above are for a busy room, and made her
 far too shy for two or three people standing around her and chatting WITH her. There she takes part
@@ -37,7 +41,10 @@ like anyone in the circle. A line is hers unless it is clearly for someone else:
 VRCHAT_CIRCLE=false          -> no small circle: 2-3 players get the calm group rules, as before.
 VRCHAT_CIRCLE_MAX=3          -> most other players that still count as a small circle.
 
-VRCHAT_CROWD=false           -> off, old behaviour everywhere.
+VRCHAT_CROWD=false           -> off, the one-on-one rules everywhere.
+VRCHAT_REPLY_CHANCE=0.20     -> one-on-one: how often she answers a line that was not said to her (0..1).
+VRCHAT_CONVO_WINDOW_S=30     -> she counts as mid-conversation this long after she spoke (one-on-one)
+                                or after she answered someone (a group: it was 20 s).
 VRCHAT_CROWD_CONTEXT=false   -> no [Room: ...] note (she still stays quiet for side talk).
 VRCHAT_CROWD_MIN=2           -> other players needed before group mode starts.
 Pure logic: the clock is passed in; safe to call from the listener thread and the event loop.
@@ -62,7 +69,8 @@ CONTEXT_LINE_CHARS = 90
 CONTEXT_CHARS = 420
 ALSO_LINES = 3             # lines said TO her that share one reply (one_reply.py); they count toward CONTEXT_CHARS
 ANSWER_SLOT_S = 12.0       # after she asks something, the next line is the answer
-PARTNER_S = 20.0           # she counts as mid-conversation with someone this long after replying
+CONVO_WINDOW_S = 30.0      # she counts as mid-conversation this long after she spoke (VRCHAT_CONVO_WINDOW_S)
+REPLY_CHANCE = 0.20        # one-on-one: a line that was not said to her is answered this often (VRCHAT_REPLY_CHANCE)
 PARTNER_CLOSE_S = 8.0      # a line this soon after her reply is very likely the follow-up
 PARTNER_ONLY_S = 10.0      # while this fresh, other known people must say her name to cut in
 UNSURE_ANSWER_S = 6.0      # can't tell who is answering her question: only a quick reply counts
@@ -131,6 +139,22 @@ def circle_max() -> int:
 
 def circle_per_min() -> int:
     return _env_int("VRCHAT_CIRCLE_PER_MIN", CIRCLE_PER_MIN, 1)
+
+
+def _env_float(name: str, default: float, low: float, high: float) -> float:
+    try:
+        value = float((os.getenv(name) or "").strip() or default)
+    except ValueError:
+        return default
+    return value if low <= value <= high else default
+
+
+def reply_chance() -> float:
+    return _env_float("VRCHAT_REPLY_CHANCE", REPLY_CHANCE, 0.0, 1.0)
+
+
+def convo_window_s() -> float:
+    return _env_float("VRCHAT_CONVO_WINDOW_S", CONVO_WINDOW_S, 0.0, 3600.0)
 
 
 def min_others() -> int:
@@ -255,14 +279,21 @@ def mic_for_luna(text: str, called_luna: bool, players, other_spoke_ago_s: float
     return Decision(True, "addressed", True)
 
 
-def _pair_decide(text: str, called_luna: bool, since_spoke: float, rng=random.random) -> Decision:
-    """The one-on-one rules, exactly as they were before group mode existed (Crowd.hear, size "pair")."""
+def _pair_decide(text: str, called_luna: bool, since_spoke: float, rng=random.random,
+                 answer: bool = False, soft_ok: bool = True) -> Decision:
+    """The one-on-one rules (Crowd.hear, size "pair"; the module docstring has them in words).
+    answer: she asked something a moment ago and this is the first line since.
+    soft_ok: she has not already answered two "probably for her" lines in a row."""
     words = (text or "").lower().strip().split()
     addressed = called_luna or ("?" in (text or "")) or any(w in words for w in _LEGACY_WORDS)
+    if answer and words and not called_luna:
+        return Decision(True, "answer", True)
     if not called_luna and len(words) < 3:
         return Decision(False, "too short to answer")
     if not addressed:
-        if since_spoke < 15.0 or rng() > 0.25:
+        if since_spoke < convo_window_s() and soft_ok:
+            return Decision(True, "follow-up", False)   # she is mid-conversation: its next line
+        if rng() >= reply_chance():
             return Decision(False, "overheard, not said to her")
         return Decision(True, "chime", False)
     return Decision(True, "named" if called_luna else "addressed", True)
@@ -313,7 +344,11 @@ class Crowd:
         One-on-one (size "pair", or VRCHAT_CROWD=false): the old rules, and nothing is remembered.
         `since_spoke` = seconds since she last spoke. In a group the line is always remembered."""
         if size == "pair":
-            return _pair_decide(text, named, since_spoke, rng)
+            with self._lock:
+                answer = self._asked is not None and now - self._asked[0] <= ANSWER_SLOT_S
+                self._asked = None if answer else self._asked
+                soft_ok = (self._soft_chain if now - self.last_reply_ts < convo_window_s() else 0) < MAX_SOFT_CHAIN
+            return _pair_decide(text, named, since_spoke, rng, answer, soft_ok)
         with self._lock:
             if size == "circle":
                 d = self._decide_circle(speaker, text, now, named, players, busy, near)
@@ -345,7 +380,7 @@ class Crowd:
             return Decision(False, "said to someone else")
         blocked = busy >= BUSY_BLOCK
         # A run of "probably for her" replies must not feed itself: after two she needs a clear sign
-        soft_ok = (self._soft_chain if now - self.last_reply_ts < PARTNER_S else 0) < MAX_SOFT_CHAIN
+        soft_ok = (self._soft_chain if now - self.last_reply_ts < convo_window_s() else 0) < MAX_SOFT_CHAIN
         if self._asked is not None and now - self._asked[0] <= ANSWER_SLOT_S:
             if kind != "unknown" and speaker_kind(self._asked[1]) != "unknown":
                 if speaker == self._asked[1]:
@@ -361,7 +396,7 @@ class Crowd:
                           for ts, ws, who in self._dropped):
             return Decision(True, "repeated", False)   # asked again: they do want an answer
         since_reply = now - self.partner_ts
-        if not blocked and self.partner is not None and since_reply < PARTNER_S:
+        if not blocked and self.partner is not None and since_reply < convo_window_s():
             if kind != "unknown" and speaker_kind(self.partner) != "unknown":
                 if speaker == self.partner:
                     if direct:
@@ -397,7 +432,7 @@ class Crowd:
         host = os.getenv("VRCHAT_HOST_NAME", "Kai").strip()
         if mentions_other(text, [p for p in players or () if p != speaker] + [host]):
             return Decision(False, "said to someone else")
-        in_a_row = self._soft_chain if now - self.last_reply_ts < PARTNER_S else 0
+        in_a_row = self._soft_chain if now - self.last_reply_ts < convo_window_s() else 0
         chatty = sum(1 for ts in self._reply_times if now - ts < 60.0) >= circle_per_min()
         soft_ok = in_a_row < MAX_SOFT_CHAIN and not chatty
         if self._asked is not None and now - self._asked[0] <= ANSWER_SLOT_S:

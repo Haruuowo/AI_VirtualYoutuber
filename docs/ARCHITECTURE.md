@@ -63,7 +63,7 @@ The main body. Luna runs as her own VRChat player on the same PC as the user:
 | `chatbox_watch_loop` | Reads other players' chatbox bubbles with OCR, ignoring her own. |
 | `perception_loop` / `vision_refresh_loop` | Screenshots her window: YOLO for people (fast, local), cloud VLM (Gemini / Qwen) for "what do you see?". |
 | `conductor_loop` | The only place that speaks: takes one `LunaEvent` at a time from the queue (chat first, then events, then idle lines; each with a time limit), asks the brain, plays the voice and the action. |
-| `mind_loop` | Queues a thought of her own when it has been quiet, if `initiative.py`'s hourly budget allows one. |
+| `solo_talk.idle_loop` | After 15-30 s of silence queues one line of her own (`solo_talk.py`: back-off, topic sparks, local model first). With `VRCHAT_SOLO_TALK=false` it runs the old `mind_loop` instead. |
 | `body_loop` / `life_loop` | Idle motion, gestures while talking, playing actions. |
 | `autonomy_loop` | Her "will": picks skills (roam, approach, follow, chill) when nobody is talking to her, without an LLM request (`initiative.py`). |
 | `body_sense_loop` | Notices being stuck, seated or falling from her own avatar parameters. |
