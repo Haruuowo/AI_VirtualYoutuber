@@ -47,7 +47,11 @@ PAGE_DELAY = 2.2             # VRChat rate-limits the chatbox; ~2s between pages
 
 # How long each 6-DOF pose is held (default 2.6 s)
 POSE_SECONDS = {"dance": 5.5, "hug": 3.8, "high_five": 2.4, "flex": 2.8, "air_punch": 2.2,
-                "squat_bounce": 2.4, "shrug_big": 2.2, "crouch": 3.4, "sit_floor": 6.0}
+                "squat_bounce": 2.4, "shrug_big": 2.2, "crouch": 3.4, "sit_floor": 6.0,
+                "rps_ready": 15.0, "rps_rock": 6.0, "rps_paper": 6.0, "rps_scissors": 6.0}
+# Rock-paper-scissors (rps.py; not action tags): her hand stays up after her line has ended, so that she is
+# already listening while they look at it. Until showing_hand() is over nothing else relaxes it.
+HAND_SHOWS = ("rps_ready", "rps_rock", "rps_paper", "rps_scissors")
 # Newer whole-body moves (vr_tracker poses) that perform() simply waits out
 NEW_BODY_MOVES = ("high_five", "flex", "air_punch", "squat_bounce", "shrug_big", "crouch", "sit_floor")
 
@@ -69,7 +73,7 @@ EMOTION_GESTURE = {
 # her avatar file, and perform() waits this many seconds so two gestures never overlap.
 GESTURE_SECONDS = {"wave": 2.4, "clap": 2.4, "point": 2.2, "cheer": 2.6, "dance": 5.2, "blush": 2.4,
                    "headpat": 2.2, "boop": 1.8, "sassy_react": 1.6, "stick": 2.2, "stare_smug": 0.4,
-                   "cutesy_idle": 0.3, "finger_gun": 2.6}
+                   "cutesy_idle": 0.3, "finger_gun": 2.6, **dict.fromkeys(HAND_SHOWS, 0.3)}
 # Fixed steps and turns: action -> (VRChatOSC method, its arguments)
 FIXED_STEPS = {
     "walk_forward": ("move", dict(vertical=0.85, duration=1.6)),
@@ -113,6 +117,7 @@ class VRChatOSC:
     face: Face | None = None
     hands: Hands | None = None
     anims: avatar_anims.AvatarAnims | None = None   # animations inside her avatar (avatar_anims.py)
+    _show_until = 0.0   # her hand is held up for someone to see until then (HAND_SHOWS)
     walls = None        # wall_sense.WallSense: the wall rays on her avatar (a step into a wall becomes a turn)
     # personal_space.py: (forward stick, now, walking by sight) -> the forward stick she may push
     forward_gate = None
@@ -448,8 +453,19 @@ class VRChatOSC:
         """She stopped talking: her face goes back to normal after a short linger, hands relax."""
         if self.face is not None:
             self.face.release()
-        if self.hands is not None:
+        if self.hands is not None and not self.showing_hand():
             self.hands.relax()
+
+    def showing_hand(self) -> bool:
+        return time.monotonic() < self._show_until
+
+    def lower_hand(self):
+        """Puts a hand that is held up down again now (HAND_SHOWS)."""
+        if self.showing_hand():
+            self._show_until = 0.0
+            self.vr_tracker.trigger_pose("cutesy_idle", duration=0.5)
+            if self.hands is not None:
+                self.hands.relax()
 
     def tick_look(self, calm: bool = True):
         """Call a few times a second (life_loop): ends face moments and hand shapes whose time is
@@ -458,7 +474,7 @@ class VRChatOSC:
             self.face.tick()
         if self.hands is not None:
             self.hands.tick(calm=calm)
-        if self.anims is not None:
+        if self.anims is not None and not self.showing_hand():      # her avatar idle would take the arm back
             self.anims.tick(calm=calm, moving=self._stepping())
 
     def _stepping(self) -> bool:
@@ -482,6 +498,7 @@ class VRChatOSC:
 
     async def perform(self, action: str):
         """Executes a named physical behavior: locomotion step, 6-DOF VR arm/head pose, jump."""
+        self._show_until = 0.0
         # An animation inside her avatar for this action (avatar_anims.py): her whole body plays it,
         # and the streamed pose and finger shape below are not sent on top of it
         anim_s = self.anims.start(action, moving=self._walking()) if self.anims is not None else None
@@ -508,6 +525,8 @@ class VRChatOSC:
         if action != "hug":  # the hug pose starts once she has walked up to you
             self.vr_tracker.trigger_pose(action, duration=pose_dur)
             self._look_for(action, pose_dur)
+        if action in HAND_SHOWS:
+            self._show_until = time.monotonic() + pose_dur
 
         if action == "stop":
             self.stop_all()

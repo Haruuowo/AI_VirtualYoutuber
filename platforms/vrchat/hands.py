@@ -11,6 +11,8 @@ gets which shape on which hand is data: platforms/vrchat/avatars/<avatar id>.jso
   tick()                 a few times a second: relaxes the hand when the gesture is over, and now
                          and then (every 20-45 s) opens one hand loosely for a few seconds so her
                          fingers are not frozen. Idle shapes are never a fist, rock or finger gun.
+  "throws" in the same section: shapes for the rps_... body moves (rock-paper-scissors, rps.py), which are
+                         no action tags
   relax()                she stopped talking / a held pose ended: both hands relaxed now
 
 Only changes are sent. Everything is pure: the sender, the clock and the dice are passed in
@@ -53,6 +55,7 @@ class HandMap:
     shapes: dict[str, int] = field(default_factory=dict)                 # shape name -> number
     relaxed: int = 0
     actions: dict[str, tuple[int, int]] = field(default_factory=dict)    # action -> (left, right)
+    throws: dict[str, tuple[int, int]] = field(default_factory=dict)     # the same for rps.py's body moves
     idle: tuple[int, ...] = ()                                           # shapes for idle moments
     idle_every_s: tuple[float, float] = (20.0, 45.0)
     idle_hold_s: tuple[float, float] = (2.0, 4.5)
@@ -70,14 +73,15 @@ class HandMap:
             return None
         hmap = cls(left=str(sec["left"]), right=str(sec["right"]), shapes=shapes,
                    relaxed=shapes.get("relaxed", 0))
-        for action, sides in (sec.get("actions") or {}).items():
-            if str(action).startswith("_") or not isinstance(sides, dict):
-                continue
-            pair = tuple(shapes.get(str(sides.get(side, "relaxed"))) for side in ("left", "right"))
-            if None in pair:
-                log.warning("Avatar file gives '%s' a hand shape that is not in its list; skipped", action)
-                continue
-            hmap.actions[str(action).lower()] = pair
+        for part, into in (("actions", hmap.actions), ("throws", hmap.throws)):
+            for action, sides in (sec.get(part) or {}).items():
+                if str(action).startswith("_") or not isinstance(sides, dict):
+                    continue
+                pair = tuple(shapes.get(str(sides.get(side, "relaxed"))) for side in ("left", "right"))
+                if None in pair:
+                    log.warning("Avatar file gives '%s' a hand shape that is not in its list; skipped", action)
+                    continue
+                into[str(action).lower()] = pair
         idle = sec.get("idle") or {}
         hmap.idle = tuple(shapes[s] for s in idle.get("shapes") or ()
                           if s in shapes and s not in IDLE_NEVER and shapes[s] != hmap.relaxed)
@@ -116,7 +120,8 @@ class Hands:
         if hmap is None or not enabled():
             return False
         now = self._clock()
-        pair = hmap.actions.get((action or "").lower())
+        act = (action or "").lower()
+        pair = hmap.actions.get(act) or hmap.throws.get(act)
         if pair is None:
             if self._until is not None:    # a shape from the gesture (or idle moment) before this one
                 self._rest(now)

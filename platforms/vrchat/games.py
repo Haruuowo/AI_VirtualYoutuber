@@ -1,5 +1,6 @@
 """
-Mini-games Luna can play by voice: 20 Questions, Would You Rather, quick trivia.
+Mini-games Luna can play by voice: 20 Questions, Would You Rather, quick trivia, and
+rock-paper-scissors, which speaks and shows her hand by itself (rps.py).
 
 The game state lives here (secret word, question count, score), not in the LLM, so she can't
 forget her own secret or miscount. Each turn GameManager.note_for() returns a short [Game: ...]
@@ -7,7 +8,7 @@ note that is appended to what the player said; the brain just follows it in char
 
     "let's play 20 questions" / "would you rather" / "trivia"   start a game
     "stop the game" / "I give up"                                end it
-VRCHAT_GAMES=false turns games off.
+VRCHAT_GAMES=false turns games off; VRCHAT_RPS=false only rock-paper-scissors.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import random
 import re
 import time
 from dataclasses import dataclass, field
+from platforms.vrchat import rps
 from platforms.vrchat.flags import env_flag
 
 SECRETS = [
@@ -84,10 +86,11 @@ class GameManager:
         self.session: GameSession | None = None
         self.rng = rng or random.Random()
         self.last_offer_ts = 0.0
+        self.rps = rps.Table(self.rng)       # rock-paper-scissors: asked first, by the agent (rps.turn)
 
     @property
     def active(self) -> bool:
-        return self.session is not None
+        return self.session is not None or self.rps.live()
 
     def _expire(self, now: float):
         if self.session is not None and now - self.session.last_ts > IDLE_TIMEOUT_S:
@@ -99,6 +102,10 @@ class GameManager:
         s.asked.append(s.question[0])
         return s.question
 
+    def asks_for_other(self, text: str) -> bool:
+        """They want one of the games kept here (rps.py asks, in the middle of a match)."""
+        return detect_game_request(text) in GAME_NAMES
+
     def note_for(self, text: str, now: float | None = None) -> str | None:
         """Call once per thing a player says. Returns the [Game: ...] note for this turn, or None."""
         now = time.time() if now is None else now
@@ -109,7 +116,8 @@ class GameManager:
             if req in (None, "stop"):
                 return None
             if req == "any":
-                return ("[Game: they want to play something. Offer 20 Questions, Would You Rather or trivia "
+                choices = ", trivia or rock paper scissors" if rps.enabled() else " or trivia"
+                return (f"[Game: they want to play something. Offer 20 Questions, Would You Rather{choices} "
                         "in one short line and let them pick.]")
             return self._start(req, now)
         s.last_ts = now
@@ -124,6 +132,7 @@ class GameManager:
     # ── starting / ending ──────────────────────────────────────────────────
 
     def _start(self, kind: str, now: float) -> str:
+        self.rps.close()
         s = self.session = GameSession(kind=kind, last_ts=now)
         if kind == "20q":
             s.secret = self.rng.choice(SECRETS)
