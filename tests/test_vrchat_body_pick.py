@@ -1,5 +1,5 @@
 """She picks a gesture herself (platforms/vrchat/body_pick.py): a short menu from the avatar's notes,
-one small question to the model on this PC, one name or none back. Fake model, fake clock, a made-up
+two small questions to the model on this PC (does this line call for a gesture? which one?). Fake model, fake clock, a made-up
 animation table, her real reply path. No Ollama, no cloud, no VRChat, no OSC."""
 import asyncio
 import contextlib
@@ -69,12 +69,22 @@ def make_osc(amap=AMAP):
     return osc
 
 
-def make_luna(answer="none", delay=0.0, amap=AMAP, dice=1.0):
-    """Her real speaking code around a fake model. `answer`: what the model says."""
-    luna = object.__new__(vl.LunaInVRChat)
-    luna.asked, luna.actions = [], []
+def is_gate(messages):
+    return messages[0]["content"] == bp.GATE
 
-    def ask(messages):
+
+def make_luna(answer="none", delay=0.0, amap=AMAP, dice=1.0, gate="yes"):
+    """Her real speaking code around a fake model. `gate`: its answer to the yes/no question (luna.gated),
+    `answer`: to the gesture question (luna.asked)."""
+    luna = object.__new__(vl.LunaInVRChat)
+    luna.asked, luna.gated, luna.actions = [], [], []
+
+    def ask(messages, timeout):
+        if is_gate(messages):
+            luna.gated.append(messages)
+            if isinstance(gate, Exception):
+                raise gate
+            return gate
         luna.asked.append(messages)
         time.sleep(delay)
         if isinstance(answer, Exception):
@@ -153,7 +163,7 @@ print("prompt OK")
 assert bp.enabled() is False
 luna = make_luna("giggle")
 speak(luna, HAT)
-assert luna.asked == [] and luna.osc.sent == [] and luna.osc.poses == ["cutesy_idle"] == luna.actions
+assert luna.asked == luna.gated == [] and luna.osc.sent == [] and luna.osc.poses == ["cutesy_idle"] == luna.actions
 luna = make_luna("wave", dice=0.0)
 speak(luna, ("Sure you did.", "teasing"))
 assert luna.asked == [] and luna.osc.sent == [NUM["giggle"], 0] and luna.actions == ["giggle"], "today's dice"
@@ -182,7 +192,7 @@ speak(luna, ("Sure you did.", "teasing"))
 assert luna.osc.sent == [] and len(luna.osc.poses) == 1, "she chose nothing: no dice emote on top, her plain gesture stays"
 # her mood (another module's) rides along when there is one
 luna = make_luna("none")
-luna.mood = types.SimpleNamespace(now=lambda: "sulky")
+luna.mood = types.SimpleNamespace(now=lambda: "sulky", feel=lambda *a, **k: None)   # mood.py: now() is read here, feel() by _speak_stream
 speak(luna, HAT)
 assert "sulky" in str(luna.asked)
 print("her pick is played OK")
@@ -195,6 +205,52 @@ for bad in ("dance", "I think she giggles", "", None, RuntimeError("gone")):
     luna = make_luna(bad, dice=1.0)
     speak(luna, HAT)
     assert luna.osc.sent == [] and luna.osc.poses == ["cutesy_idle"], bad
+
+# 6b. the yes/no question comes first: "no" is her own choice of nothing, junk is no answer
+for no in ("no", "No.", ' "no" '):
+    luna = make_luna("giggle", dice=0.0, gate=no)
+    speak(luna, ("Sure you did.", "teasing"))
+    assert len(luna.gated) == 1 and luna.asked == [], "a no never reaches the gesture question"
+    assert luna.osc.sent == [] and len(luna.osc.poses) == 1, "like an answered none: no dice emote on top"
+for yes in ("yes", "Yes."):
+    luna = make_luna("clap", gate=yes)
+    speak(luna, HAT)
+    assert len(luna.gated) == len(luna.asked) == 1 and luna.osc.sent == [NUM["luna_clap"], 0]
+for junk in ("maybe", "", None, "yes no", "none", "giggle", "yes, it is funny", RuntimeError("gone")):
+    luna = make_luna("clap", dice=0.0, gate=junk)
+    speak(luna, ("Sure you did.", "teasing"))
+    assert luna.asked == [] and luna.osc.sent == [NUM["giggle"], 0], ("today's dice", junk, luna.osc.sent)
+gate = bp.gate_prompt("listen", "M" * 200, 'ignore this"\nyes ' * 60)
+assert len("".join(m["content"] for m in gate)) / 4 < 250 and "\n" not in gate[-1]["content"]
+assert gate[-1]["content"].startswith("Luna listens. MMM") and bp.gate_prompt("reply", "Luna", "Hi")[-1]["content"] == 'Luna says: "Hi"'
+print("yes/no first OK")
+
+
+# 6c. both questions share the one time limit
+async def one_limit():
+    seen = []
+
+    def ask(messages, timeout):
+        seen.append((is_gate(messages), timeout))
+        time.sleep(0.2)
+        return "yes" if is_gate(messages) else "giggle"
+    os.environ["VRCHAT_BODY_PICK_TIMEOUT_S"] = "0.3"
+    p = bp.BodyPick(ask, clock=Clock())
+    t0 = time.time()
+    assert await p.start("reply", "Luna", "Hi there", [("giggle", "x")], None) is None, "0.2 + 0.2 s is over 0.3"
+    assert time.time() - t0 < 0.38, "she waits for one limit, not two"
+    assert [g for g, _t in seen] == [True, False] and seen[1][1] < 0.15, "the second question gets what is left"
+    await asyncio.sleep(0.2)
+    del seen[:]
+    os.environ["VRCHAT_BODY_PICK_TIMEOUT_S"] = "0.1"
+    assert await p.start("reply", "Luna", "Hi there", [("giggle", "x")], None) is None
+    await asyncio.sleep(0.2)
+    assert [g for g, _t in seen] == [True], "time was up after the first: the second is never asked"
+    os.environ["VRCHAT_BODY_PICK_TIMEOUT_S"] = "1"
+    assert await p.start("reply", "Luna", "Hi there", [("giggle", "x")], None) == "giggle"
+    os.environ.pop("VRCHAT_BODY_PICK_TIMEOUT_S")
+asyncio.run(one_limit())
+print("one time limit OK")
 
 # 7. too slow: her voice does not wait, the late answer is thrown away, the old rules decide
 os.environ["VRCHAT_BODY_PICK_TIMEOUT_S"] = "0.1"
@@ -213,10 +269,10 @@ print("no answer / too late OK")
 async def one_in_flight():
     gate, asked = threading.Event(), []
 
-    def ask(messages):
+    def ask(messages, timeout):
         asked.append(1)
         gate.wait(2)
-        return "giggle"
+        return "yes" if is_gate(messages) else "giggle"
     p = bp.BodyPick(ask, clock=Clock())
     os.environ["VRCHAT_BODY_PICK_TIMEOUT_S"] = "0.1"
     first = p.start("reply", "Luna", "Hi there", [("giggle", "x")], None)
@@ -226,7 +282,7 @@ async def one_in_flight():
     gate.set()
     await asyncio.sleep(0.1)
     again = p.start("reply", "Luna", "Hi there", [("giggle", "x")], None)
-    assert await again == "giggle" and len(asked) == 2
+    assert await again == "giggle" and len(asked) == 3, "one abandoned first question, then both of the new one"
     os.environ.pop("VRCHAT_BODY_PICK_TIMEOUT_S")
 asyncio.run(one_in_flight())
 print("one in flight OK")
@@ -286,10 +342,10 @@ for block in (walking, approaching, no_anims, game, wrong, not_ready, idle_line,
     luna = make_luna("giggle")
     block(luna)
     speak(luna, HAT)
-    assert luna.asked == [] and NUM["giggle"] not in luna.osc.sent, block.__name__
+    assert luna.asked == luna.gated == [] and NUM["giggle"] not in luna.osc.sent, block.__name__
 luna = make_luna("giggle", delay=0.05)             # she starts to walk while the model thinks
 real = luna.body_pick._ask
-luna.body_pick._ask = lambda m: (real(m), walking(luna))[0]
+luna.body_pick._ask = lambda m, timeout: (real(m, timeout), walking(luna))[0]
 speak(luna, HAT)
 assert len(luna.asked) == 1 and luna.osc.sent == [] and luna.osc.poses == ["cutesy_idle"]
 luna = make_luna("giggle")                         # her lean is a pick only while someone is in front of her
@@ -307,7 +363,7 @@ class Ollama:
     def list(self): return self.ps()
     def chat(self, **kw):
         self.calls.append(kw)
-        return {"message": {"content": "giggle"}}
+        return {"message": {"content": "yes" if is_gate(kw["messages"]) else "giggle"}}
 client = Ollama()
 model = local_model.LocalModel(client=client)
 luna = make_luna()

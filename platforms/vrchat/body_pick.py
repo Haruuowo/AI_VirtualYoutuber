@@ -1,6 +1,12 @@
 """
 She picks a gesture herself: her body offers a short menu ("giggle: something is funny ...") and the
-small model on this PC answers with one name or "none".
+small model on this PC picks one name from it, or nothing.
+
+One pick is two questions, one after the other in the same background task and the same time limit:
+  1. the gate      "does this line call for a little reaction gesture?" yes or no, with example lines
+  2. the gesture   only after a clear yes: which name on the menu
+The gate is there because the model (llama3.2:3b) never leaves a plain line alone when it is shown a menu:
+"The capital of Australia is Canberra" got a gesture. Asked yes or no first, it can.
 
 The menu is data, in our notes on the avatar (platforms/vrchat/avatars/<id>.json, "anims" > "choices"):
 name -> "when" (one plain line) and "moments" ("reply": with a line of her own; "listen": while she
@@ -10,22 +16,22 @@ file without "choices" has no menu and this does nothing.
 With a reply: when the brain wrote no [action:x], nobody asked for a gesture and no word cue matched
 (emotes.py), her first sentence goes to the picker while her voice is being made.
   a name in time       played the way an emote is, in place of the gesture her mood suggested
-  "none"               her own choice: the plain gesture of her mood, and no dice emote on top
-  no usable answer     emotes.swap() decides by dice, exactly as without this module
+  "no", or "none"      her own choice: the plain gesture of her mood, and no dice emote on top
+  no usable answer     (junk to either question, too slow, an error) emotes.swap() decides by dice, exactly as without this module
 Her voice never waits for it: only the gesture does, until VRCHAT_BODY_PICK_TIMEOUT_S after the question.
 
 Only the model on this PC is ever asked (luna/local_model.py): a heard line holds other people's words.
 Not in memory, busy with a line of hers, or writing her replies itself right now: no question.
-The limits are here, not in the prompt: one question at a time (a second is dropped, never queued), a gap
+The limits are here, not in the prompt: one pick at a time (a second is dropped, never queued), a gap
 between picked gestures, the emote gap shared with emotes.py, and nothing while she walks, plays a game,
 or is already making a gesture.
 
 VRCHAT_BODY_PICK=true            turn it on (default OFF). Off = every gesture is decided as before.
                                  Also needs VRCHAT_AVATAR_ANIMS=true and her local model (LUNA_LOCAL_BACKUP).
 VRCHAT_BODY_PICK_GAP_S=12        at least this long between two picked gestures
-VRCHAT_BODY_PICK_TIMEOUT_S=1.5   a slower answer is no answer (0.1 to 5)
+VRCHAT_BODY_PICK_TIMEOUT_S=1.5   both questions together; a slower answer is no answer (0.1 to 5)
 
-The question and the clock are passed in (tests/test_vrchat_body_pick.py).
+The model and the clock are passed in (tests/test_vrchat_body_pick.py).
 """
 from __future__ import annotations
 
@@ -128,10 +134,36 @@ async def play(luna, name: str):
     await asyncio.sleep(anim.seconds)
 
 
-# ── The question and the answer ───────────────────────────────────────────
+# ── The questions and the answers ─────────────────────────────────────────
+
+GATE = ("You read one line of talk and decide if it calls for a little reaction gesture.\n"
+        "yes: it is funny, a laugh, good news, a win, a compliment, teasing, sulking, a hello or a goodbye.\n"
+        "no: plain facts, questions, plans, instructions, small talk, technical talk.\n"
+        "Answer with exactly yes or no.")
+GATE_EXAMPLES = (           # (moment, line, answer)
+    ("reply", "It is about three in the afternoon.", "no"),
+    ("listen", "Hahaha that was hilarious!", "yes"),
+    ("listen", "I need to update my drivers later.", "no"),
+    ("reply", "Yay, we did it!", "yes"),
+    ("reply", "The door is on the other side of the room.", "no"),
+    ("listen", "Bye, see you tomorrow!", "yes"),
+    ("listen", "What time does the shop open?", "no"),
+)
 
 def _one_line(text: str, most: int) -> str:
     return " ".join(str(text or "").replace('"', "'").split())[:most]
+
+
+def _said(moment: str, who: str, line: str) -> str:
+    start = "Luna says" if moment == "reply" else f"Luna listens. {_one_line(who, WHO_CHARS)} says"
+    return f'{start}: "{_one_line(line, LINE_CHARS)}"'
+
+
+def gate_prompt(moment: str, who: str, line: str) -> list[dict]:
+    messages = [{"role": "system", "content": GATE}]
+    for when, example, answer in GATE_EXAMPLES:
+        messages += [{"role": "user", "content": _said(when, "Sam", example)}, {"role": "assistant", "content": answer}]
+    return messages + [{"role": "user", "content": _said(moment, who, line)}]
 
 
 def prompt(moment: str, who: str, line: str, choices: list[tuple[str, str]], mood: str | None) -> list[dict]:
@@ -139,20 +171,24 @@ def prompt(moment: str, who: str, line: str, choices: list[tuple[str, str]], moo
     system = ("You choose a small gesture for Luna, a goofy, cheerful anime girl in VRChat.\n"
               f"Gestures:\n{listing}\n{NONE}: no gesture. Right for most lines.\n"
               f"Answer with exactly one name from the list, or {NONE}. No other words.")
-    said = "Luna says" if moment == "reply" else f"Luna listens. {_one_line(who, WHO_CHARS)} says"
     feels = f"Luna's mood: {_one_line(mood, WHO_CHARS)}\n" if mood else ""
     return [{"role": "system", "content": system},
-            {"role": "user", "content": f'{feels}{said}: "{_one_line(line, LINE_CHARS)}"\nGesture:'}]
+            {"role": "user", "content": f"{feels}{_said(moment, who, line)}\nGesture:"}]
+
+
+def _word(raw) -> str:
+    """The answer with only case, quotes and a full stop forgiven."""
+    return raw.strip().strip("\"'`*.").lower() if isinstance(raw, str) else ""
 
 
 def parse(raw, names) -> str | None:
-    """A name that was offered, NONE, or None for anything else (only case, quotes and a full stop are forgiven)."""
-    word = raw.strip().strip("\"'`*.").lower() if isinstance(raw, str) else ""
+    """A name that was offered, NONE, or None for anything else."""
+    word = _word(raw)
     return word if word == NONE or word in names else None
 
 
 class BodyPick:
-    """ask(messages) -> text | None: one blocking question to the model, run in a worker thread."""
+    """ask(messages, timeout) -> text | None: one blocking question to the model, run in a worker thread."""
 
     def __init__(self, ask, clock=time.time):
         self._ask = ask
@@ -170,25 +206,36 @@ class BodyPick:
         if name == lean_stare.ACTION:
             lean_stare.note()
 
+    def _think(self, moment, who, line, choices, mood) -> str | None:
+        """Both questions, blocking (worker thread): a name, NONE or None."""
+        until = time.monotonic() + timeout_s()
+        gate = _word(self._ask(gate_prompt(moment, who, line), timeout_s()))
+        if gate == "no":
+            return NONE
+        left = until - time.monotonic()
+        if gate != "yes" or left <= 0:
+            return None
+        return parse(self._ask(prompt(moment, who, line, choices, mood), left), [name for name, _when in choices])
+
     def start(self, moment: str, who: str, line: str, choices: list[tuple[str, str]], mood: str | None):
         """Asks in the background. A task giving a name, NONE or None (no usable answer in time); or None
-        when the model is still on the last question: this one is dropped."""
+        when the model is still on the last pick: this one is dropped."""
         if self._running or not choices:
             return None
         self._running = True                    # until the model is really done, also after a timeout
-        question = asyncio.ensure_future(asyncio.to_thread(self._ask, prompt(moment, who, line, choices, mood)))
+        question = asyncio.ensure_future(asyncio.to_thread(self._think, moment, who, line, choices, mood))
 
         def over(fut):
             self._running = False
             if not fut.cancelled() and fut.exception() is not None:
                 log.debug("body pick: the model failed: %s", fut.exception())
         question.add_done_callback(over)
-        return asyncio.ensure_future(self._answer(question, [name for name, _when in choices]))
+        return asyncio.ensure_future(self._answer(question))
 
     @staticmethod
-    async def _answer(question, names) -> str | None:
+    async def _answer(question) -> str | None:
         try:
-            return parse(await asyncio.wait_for(asyncio.shield(question), timeout_s()), names)
+            return await asyncio.wait_for(asyncio.shield(question), timeout_s())
         except Exception:                       # too slow, or the model failed
             return None
 
@@ -218,8 +265,8 @@ def ready(luna):
 def of(luna) -> BodyPick:
     picker = getattr(luna, "body_pick", None)
     if picker is None:
-        def ask(messages):
-            return luna.local_model.ask(messages, ANSWER_TOKENS, TEMPERATURE, timeout=timeout_s())
+        def ask(messages, timeout):
+            return luna.local_model.ask(messages, ANSWER_TOKENS, TEMPERATURE, timeout=timeout)
         picker = luna.body_pick = BodyPick(ask)
     return picker
 
