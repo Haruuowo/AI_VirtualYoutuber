@@ -31,7 +31,7 @@ import time
 import logging
 
 from pythonosc.udp_client import SimpleUDPClient
-from platforms.vrchat import avatar_anims, emotes
+from platforms.vrchat import avatar_anims, emotes, eye_focus
 from platforms.vrchat.avatar_profile import AvatarProfile, luna_params
 from platforms.vrchat.face import Face, FaceMap
 from platforms.vrchat.hands import HandMap, Hands
@@ -411,18 +411,16 @@ class VRChatOSC:
         self.recent_self_sets[name] = time.time()
         self.client.send_message(f"/avatar/parameters/{name}", value)
 
-    def set_eyes(self, pitch: float = 0.0, yaw: float = 0.0, closed: float = 0.14):
+    def set_eyes(self, pitch: float = 0.0, yaw: float = 0.0, closed: float = 0.14, dist: float | None = None):
         """
         Drives VRChat native OSC eye tracking so her eyes lock onto you smoothly.
-        pitch/yaw in degrees (-25..25), closed in [0.0..1.0].
+        pitch/yaw in degrees (-25..25), closed in [0.0..1.0]. dist: metres to the person she looks
+        at, for eyes that focus on them (eye_focus.py; only used with VRCHAT_EYE_FOCUS on).
         """
         self._last_eye_pitch = float(pitch)
         self._last_eye_yaw = float(yaw)
         self._last_eye_closed = float(max(0.0, min(1.0, closed)))
-        self.client.send_message(
-            "/tracking/eye/LeftRightPitchYaw",
-            [self._last_eye_pitch, self._last_eye_yaw, self._last_eye_pitch, self._last_eye_yaw],
-        )
+        self.client.send_message(*eye_focus.message(self._last_eye_pitch, self._last_eye_yaw, dist))
         self.client.send_message("/tracking/eye/EyesClosedAmount", self._last_eye_closed)
 
     def apply_emotion_face(self, emotion: str | None, hold_s: float | None = None, force: bool = False):

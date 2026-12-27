@@ -40,7 +40,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from platforms.vrchat import head_radar, turn_size
+from platforms.vrchat import eye_focus, head_radar, turn_size
 from platforms.vrchat.flags import env_flag
 
 log = logging.getLogger(__name__)
@@ -335,7 +335,7 @@ def steer(luna, now: float, found: bool) -> bool:
             ox, oy, eye_pitch, eye_yaw = gaze(face.bearing_deg, face.pitch_deg)
             tracker.set_gaze_target(ox, oy)               # her head leads the turn
             if not getattr(luna, "thinking", False):
-                osc.set_eyes(pitch=eye_pitch, yaw=eye_yaw, closed=0.12)
+                osc.set_eyes(pitch=eye_pitch, yaw=eye_yaw, closed=0.12, **eye_focus.focus(nearest_m(luna)))
         if turn is not None:
             luna._last_turn_ts = now
             luna._bg(osc.turn(speed=turn.speed, duration=turn.duration))
