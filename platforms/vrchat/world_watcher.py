@@ -203,12 +203,16 @@ class VRChatWorldState:
         self._luna_account: str = ""
         self.luna_log_is_profile1: bool = False
         self.main_account = os.getenv("VRCHAT_MAIN_USER", "DumAlcoholicPa3").strip()
+        self.on_gone = None   # called with the names she is no longer with: they left, or she did (visits.py)
 
     def set_world(self, name: str):
         with self._lock:
             self.world_name = name.strip()
+            gone = list(self.players)
             self.players.clear()
             self.recent_events.append(f"Entered world '{self.world_name}'")
+        if self.on_gone is not None and gone:
+            self.on_gone(gone)
 
     def is_self(self, name: str) -> bool:
         """True if `name` is Luna's own account (robust to look-alike punctuation): the names she
@@ -265,6 +269,8 @@ class VRChatWorldState:
             if clean in self.players:
                 self.players.discard(clean)
                 self.recent_events.append(f"{clean} left the room")
+        if self.on_gone is not None:
+            self.on_gone([clean])
 
     def set_behavior(self, mode: str, action: str | None = None):
         with self._lock:
@@ -412,6 +418,7 @@ async def watch_vrchat_logs(state: VRChatWorldState, on_event, log_dir: Path | N
                 file_obj = current_path.open("r", encoding="utf-8", errors="ignore")
                 mic = ""
                 # Pre-scan existing file for current world & players without firing old events
+                on_gone, state.on_gone = state.on_gone, None   # what an existing log tells is not happening now
                 for line in file_obj:
                     m_room = RE_ROOM.search(line)
                     if m_room:
@@ -431,6 +438,7 @@ async def watch_vrchat_logs(state: VRChatWorldState, on_event, log_dir: Path | N
                     m_mic = RE_MIC.search(line)
                     if m_mic:
                         mic = m_mic.group(1).strip()
+                state.on_gone = on_gone
                 if state.luna_log_is_profile1 and mic:
                     _fire_event(on_event, "mic_device", mic)  # what her VRChat is using right now
 
