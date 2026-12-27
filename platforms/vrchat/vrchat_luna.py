@@ -66,6 +66,7 @@ from platforms.vrchat import emotes  # noqa: E402
 from platforms.vrchat import mood  # noqa: E402
 from platforms.vrchat import gemini_ears, local_ears  # noqa: E402
 from platforms.vrchat import reply_wording  # noqa: E402
+from platforms.vrchat import visits  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
 from platforms.vrchat.group_gaze import GroupGaze, group_gaze_enabled  # noqa: E402
 from platforms.vrchat import eye_contact  # noqa: E402
@@ -237,6 +238,7 @@ class LunaInVRChat:
         self.world = VRChatWorldState(self_name=os.getenv("VRCHAT_LUNA_USER", "Luna") or "Luna")
         if getattr(args, "chill", False):
             self.world.set_behavior("chill", "hanging out in place")
+        self.visits = visits.make(self.world)   # who she has met before (visits.py)
         self.ai = AIHandler(world_state=self.world)
         self.vision = None if getattr(args, "no_vision", False) else VRChatVision()
         self.events: asyncio.PriorityQueue[LunaEvent] = asyncio.PriorityQueue()
@@ -527,7 +529,7 @@ class LunaInVRChat:
 
     def enqueue(self, ev: LunaEvent):
         """Adds an event to the conductor queue. Must be called on the event loop thread."""
-        self.events.put_nowait(ev)
+        self.events.put_nowait(visits.heard(self, ev))   # "forget me" is done on the way in
 
     IDLE_PRIORITY = P_IDLE   # for modules that queue a line of her own and can't import this file
 
@@ -685,6 +687,8 @@ class LunaInVRChat:
             anim_note = self.osc.anims.console(text) if self.osc.anims is not None else None   # anim <name>, anim off
             if anim_note:
                 print(anim_note)
+                continue
+            if visits.console(self, text):           # forget <name>
                 continue
             if text:
                 now = time.time()
@@ -2159,6 +2163,7 @@ class LunaInVRChat:
 
         if kind == "player_join":
             remember_join(self.world, self.ai.long_term_memory, value)      # never herself (world_watcher)
+            visits.joined(self, value)
             if not self.world.is_self(value):
                 self._last_join = (value, time.time())
                 if self.loop is not None:
@@ -2187,7 +2192,7 @@ class LunaInVRChat:
                 text=(f"[System: {HOST_NAME} just joined the room. Greet him.]"
                       if self.world.is_host_player(value) else
                       f"[System: A player named '{reply_wording.shown(value)}' just joined the room. Greet them briefly; you know "
-                      f"nothing else about them unless your memory says so.]"),
+                      f"nothing else about them unless your memory says so.{visits.fact(self, value)}]"),
             ))
 
     # ── Conductor: the ONLY place that generates replies and speaks ────────

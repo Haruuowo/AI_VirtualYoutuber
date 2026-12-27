@@ -117,6 +117,7 @@ Supporting modules:
 | `radar_face.py` | Turns her body to the head beside or behind her by those sensors (short pulses, looks again after each, learns her own turn speed, picks one side when they are straight behind), and holds back her camera's own body turns when the sensors know better (`side_for`). One other person in the room: that head is them. Several: only in a conversation, and never away from someone at talking distance in front of her. Prints `[turn] ...` lines (`VRCHAT_RADAR_FACE`). |
 | `games.py` | Voice mini-games. The game state lives in Python, and the brain only gets a short `[Game: ...]` note. |
 | `world_watcher.py` | Reads VRChat's `output_log` (read-only) to know the world and who joins or leaves. |
+| `visits.py` | Recognises a returning friend: how often, when and where they last met (`data/luna_visits.json`: name, first, last, visits, world, nothing else) as one fact in a greeting she gives anyway. "Forget me" / console `forget <name>` erases (`VRCHAT_VISITS`). |
 | `openvr_driver/` | C++ SteamVR driver (`driver_luna.cpp` → `driver_luna.dll`) and its installer. |
 
 Most features are switched with `VRCHAT_*` env flags (see each module's docstring). New ones follow the same pattern.
