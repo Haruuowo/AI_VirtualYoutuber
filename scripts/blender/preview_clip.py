@@ -87,6 +87,24 @@ for o in bpy.data.objects:                   # the big-chest and underwear-only 
     if o.type == "MESH" and o.name in os.environ.get("LUNA_HIDE", "Yumeka_Cos_Jacket").split(","):
         o.hide_render = True                 # Luna does not wear the jacket
 
+face = os.environ.get("LUNA_FACE", "")       # one of her avatar's face clips (a Unity .anim): its face shapes, on for the whole render
+if face:
+    shapes, value = {}, 0.0
+    for line in open(face, encoding="utf-8", errors="replace"):
+        line = line.strip()
+        if line.startswith("value:"):
+            try: value = float(line.split(":", 1)[1])
+            except ValueError: pass
+        elif line.startswith("attribute: blendShape."):
+            shapes[line.split("blendShape.", 1)[1]] = value / 100.0
+    on = 0
+    for o in bpy.data.objects:
+        keys = o.data.shape_keys.key_blocks if o.type == "MESH" and o.data.shape_keys else []
+        for kb in keys:
+            if kb.name in shapes:
+                kb.value = shapes[kb.name]; on += shapes[kb.name] > 0
+    print("LUNA-BL face", os.path.basename(face), ":", sum(v > 0 for v in shapes.values()), "shapes in the clip,", on, "set on her")
+
 scene.render.engine = "BLENDER_WORKBENCH"
 sh = scene.display.shading
 sh.light = "FLAT"; sh.color_type = "TEXTURE"; sh.show_object_outline = False
@@ -99,13 +117,13 @@ cam = scene.camera
 if cam is None:
     cd = bpy.data.cameras.new("cam"); cam = bpy.data.objects.new("cam", cd); scene.collection.objects.link(cam); scene.camera = cam
 cam.data.type = "PERSP"; cam.data.lens = 70
-target = Vector((0.0, 0.0, 0.68))
+target = Vector((0.0, 0.0, float(os.environ.get("LUNA_CAM_Z", "0.68"))))
 ang = math.radians(float(os.environ.get("LUNA_CAM_DEG", "20")))
 dist = float(os.environ.get("LUNA_CAM_DIST", "3.1"))
 cam.location = target + Vector((math.sin(ang) * dist, -math.cos(ang) * dist, 0.25))
 cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
 
-name = tr["name"]
+name = tr["name"] + os.environ.get("LUNA_TAG", "")       # a tag keeps a second render of the same clip apart
 os.makedirs(out_dir, exist_ok=True)
 picks = [int(x) for x in os.environ.get("LUNA_STILL_FRAMES", "").split(",") if x.strip()]     # exact frames instead of an even spread
 picks = picks or [1 + round(k * (frames - 1) / max(1, n_stills - 1)) for k in range(n_stills)]

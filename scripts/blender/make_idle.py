@@ -4,6 +4,7 @@
 #   blender -b yumeka.blend --python make_idle.py -- main_idle out.json
 #   blender -b yumeka.blend --python make_idle.py -- hip_idle out.json pose_source.json 1.95
 #   blender -b yumeka.blend --python make_idle.py -- cute_idle out.json pose_source.json 0
+#   blender -b yumeka.blend --python make_idle.py -- smug_idle out.json pose_source.json 1.95
 #       (a pose taken from another tracks file at that second and HELD, with a sway on top: STYLES)
 import sys, json, math
 import bpy
@@ -120,7 +121,14 @@ STYLES = {
     "hip_idle": dict(seconds=6.4, sways=2, reach=0.032, roll=4.2, counter=(2.2, 3.4), hips_yaw=1.4, chest_yaw=-1.5, head_roll=1.6, planted="high", curl=None),
     # hands behind her back: a smaller sway, her shoulders rocking a little and her head tilting with it
     "cute_idle": dict(seconds=6.0, sways=2, reach=0.017, roll=2.4, counter=(1.2, 1.9), hips_yaw=2.2, chest_yaw=-4.0, head_roll=3.2, planted="both", curl=22.0),
+    # smug: BOTH hands on her hips (the arm that is on her hip, mirrored to the other side), chest out,
+    # a slow weight shift that rests on each side
+    "smug_idle": dict(seconds=6.4, sways=1, shape="settle", reach=0.022, roll=3.2, counter=(1.6, 2.4), hips_yaw=1.5, chest_yaw=-1.5, head_roll=1.5,
+                      planted="both", curl=None, mirror_arm=True, chest_out=3.5, chin_up=6.0),
 }
+ARM = ["Shoulder", "UpperArm", "LowerArm", "Hand"] + [f + j for f in ("Thumb",) + FINGERS for j in ("Proximal", "Intermediate", "Distal")]
+def mirror_q(q): return Quaternion((q.w, q.x, -q.y, -q.z))      # the same turn seen in a mirror (her left <-> her right)
+def mirror_v(v): return Vector((-v.x, v.y, v.z))
 
 def held_pose(name, src_path, at_s):
     st = STYLES[name]
@@ -140,30 +148,41 @@ def held_pose(name, src_path, at_s):
             D0[b.name] = D0[b.parent.name] if b.parent else ID
     hips0 = head["Hips"] + Vector((0.0, 0.0, src["data"][o + 1] * scale))
     pos0 = positions(hips0, D0)
+    wrists = {s: pos0["Hand" + s] - hips0 for s in ("_L", "_R")}
+    high = max(wrists, key=lambda s: wrists[s].z)                   # the higher hand is the one on her hip
+    other = "_R" if high == "_L" else "_L"
+    H = D0["Hips"]
+    if st.get("mirror_arm"):                                        # her other arm does the same, mirrored across her own hips
+        for part in ARM:
+            if part + high in D0 and part + other in D0:
+                D0[part + other] = H @ mirror_q(H.inverted() @ D0[part + high])
+        pos0 = positions(hips0, D0)
     L0 = {b.name: (D0[b.parent.name].inverted() @ D0[b.name]) if b.parent else D0[b.name] for b in order}
     if st["curl"] is not None:                                      # relaxed fingers instead of flat ones
         for side, sg in (("_L", 1.0), ("_R", -1.0)):
             for i, fg in enumerate(FINGERS):
                 c = st["curl"] + 4.0 * i
                 L0[fg + "Proximal" + side], L0[fg + "Intermediate" + side], L0[fg + "Distal" + side] = rot(Y, sg * c), rot(Y, sg * (c + 6.0)), rot(Y, sg * c * 0.7)
-    wrists = {s: pos0["Hand" + s] - hips0 for s in ("_L", "_R")}
-    high = max(wrists, key=lambda s: wrists[s].z)                   # the higher hand is the one on her hip
     planted = ("_L", "_R") if st["planted"] == "both" else (high,)
+    targets = {s: pos0["Hand" + s] - hips0 for s in ("_L", "_R")}   # where a planted wrist sits, from her hips
+    if st.get("mirror_arm"):
+        targets[other] = H @ mirror_v(H.inverted() @ targets[high])
     print("LUNA-BL held pose from %.2f s: planted hands %s; wrists from her hips: left %s, right %s" % (
         at_s, planted, tuple(round(v, 3) for v in wrists["_L"]), tuple(round(v, 3) for v in wrists["_R"])))
     report = {"foot": 0.0, "hand": 0.0, "drop": 0.0}
 
     def frame(t):
         w = 2 * math.pi / seconds
-        s = math.sin(sways * w * t)                       # +1 = hips toward her left
-        lag = lambda dt: math.sin(sways * w * (t - dt))
+        wave = (lambda ph: settle(ph, 1.4)) if st.get("shape") == "settle" else math.sin
+        s = wave(sways * w * t)                           # +1 = hips toward her left
+        lag = lambda dt: wave(sways * w * (t - dt))
         breath = math.sin(3 * w * t - 0.4)
         look = math.sin(w * t + 0.8)
         E = {
             "Spine": rot(Y, st["counter"][0] * lag(0.12)),
-            "Chest": rot(Y, st["counter"][1] * lag(0.22)) @ rot(Z, st["chest_yaw"] * lag(0.25)) @ rot(X, -0.8 * breath),
+            "Chest": rot(Y, st["counter"][1] * lag(0.22)) @ rot(Z, st["chest_yaw"] * lag(0.25)) @ rot(X, -0.8 * breath - st.get("chest_out", 0.0)),
             "Neck": rot(Y, 0.6 * lag(0.35)),
-            "Head": rot(Y, st["head_roll"] * lag(0.45)) @ rot(Z, 3.0 * look) @ rot(X, 1.0 * math.sin(2 * w * t + 0.5)),
+            "Head": rot(Y, st["head_roll"] * lag(0.45)) @ rot(Z, 3.0 * look) @ rot(X, 1.0 * math.sin(2 * w * t + 0.5) - st.get("chin_up", 0.0)),
         }
         for side in ("_L", "_R"):
             if side not in planted:
@@ -202,7 +221,7 @@ def held_pose(name, src_path, at_s):
                 side = b.name[-2:]
                 up, lo, hd = "UpperArm" + side, "LowerArm" + side, "Hand" + side
                 sh = positions(hips_pos, {**{x.name: ID for x in order}, **D})[up]
-                target = hips_pos + with_hips @ (pos0[hd] - hips0)
+                target = hips_pos + with_hips @ targets[side]
                 elbow, end = two_bone(sh, target, (head[lo] - head[up]).length, (head[hd] - head[lo]).length, pos0[lo] - sh)
                 D[up] = from_to(pos0[lo] - pos0[up], elbow - sh) @ D0[up]
                 D[lo] = from_to(pos0[hd] - pos0[lo], end - elbow) @ D0[lo]

@@ -142,7 +142,7 @@ class VRChatOSC:
         # Her face and fingers (face.py, hands.py): moments that end by themselves in tick_look()
         self.face = Face(self.set_param)
         self.hands = Hands(self.set_param)
-        self.anims = avatar_anims.AvatarAnims(self.set_param)
+        self.anims = avatar_anims.AvatarAnims(self.set_param, on_idle=self._idle_look)
         # What her avatar actually has (avatar_profile.py); None = unknown, send everything as before
         self.set_avatar(None)
         # 60 Hz 6-DOF Virtual VR Head + Left/Right Hands + Joystick stream (UDP 127.0.0.1:27015 -> driver_luna.dll).
@@ -430,6 +430,13 @@ class VRChatOSC:
         face.py). force = show it even if the same emotion was just shown (touch reactions)."""
         if self.face is not None:
             self.face.show(emotion, hold_s=hold_s, force=force)
+
+    def _idle_look(self, idle):
+        """One of her idles started in a quiet moment: the face that goes with it, for a moment
+        (avatar_anims.IDLE_FACES; VRCHAT_IDLE_FACE=false turns it off)."""
+        emotion = avatar_anims.idle_face(idle.name)
+        if emotion:
+            self.apply_emotion_face(emotion, hold_s=avatar_anims.IDLE_FACE_S)
 
     def settle_look(self):
         """She stopped talking: her face goes back to normal after a short linger, hands relax."""

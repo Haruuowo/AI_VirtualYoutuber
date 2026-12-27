@@ -34,6 +34,9 @@ VRCHAT_AVATAR_IDLE_TALK=false  the idle is dropped the moment she talks, and her
 VRCHAT_AVATAR_IDLE_SWAP_S=   how long an idle stays before the next takes over. Not set: her main idle 3 to 5
                              minutes and a change 1 to 2 minutes, picked anew each time. A number = that many
                              seconds for every one of them; 0 = never.
+VRCHAT_IDLE_FACE=false       an idle no longer brings a face with it. Default: an idle named in IDLE_FACES starts
+                             with the face of that emotion for a few seconds (smug_idle: her smug face), when it
+                             starts in a quiet moment. While she talks, the sentence's emotion decides, as always.
 Console: `anim` lists them, `anim <name or number>` plays one (a loop stays until `anim off`).
 
 Pure: the caller hands in how to send a parameter and the clock; only changes are sent.
@@ -53,6 +56,8 @@ from platforms.vrchat.flags import env_flag
 TABLE_DIR = Path(__file__).resolve().parents[2] / "data" / "avatar_anims"
 IDLE_SWAP_S = (180.0, 300.0)   # with several idles named: her main one stays 3 to 5 minutes ...
 IDLE_VARY_S = (60.0, 120.0)    # ... and a change from it 1 to 2 minutes, then back to the main one
+IDLE_FACES = {"smug_idle": "smug"}   # the look that goes with an idle: that emotion's face, as a moment when it starts
+IDLE_FACE_S = 6.0           # how long that face stays
 IDLE_KEEPS = ("stare_smug", "cutesy_idle")   # stances her head does: the idle stays under them
 IDLE_BACK_S = 1.2           # ... but an idle that was only interrupted is back this soon (less standing with her arms out)
 IDLE_AFTER_S = 4.0          # calm for this long before the idle starts
@@ -145,12 +150,19 @@ def _idle_swap_s(between: tuple[float, float] = IDLE_SWAP_S) -> float:
         return random.uniform(*between)
 
 
-class AvatarAnims:
-    """Which animation her avatar is playing. send(parameter, number) is her own OSC only."""
+def idle_face(name: str) -> str | None:
+    """The emotion whose face goes with this idle, or None (most idles; or VRCHAT_IDLE_FACE=false)."""
+    return IDLE_FACES.get(name) if env_flag("VRCHAT_IDLE_FACE", True) else None
 
-    def __init__(self, send, clock=time.monotonic):
+
+class AvatarAnims:
+    """Which animation her avatar is playing. send(parameter, number) is her own OSC only.
+    on_idle(anim), if given, is called when an idle starts in a quiet moment (her body adds its look)."""
+
+    def __init__(self, send, clock=time.monotonic, on_idle=None):
         self._send = send
         self._clock = clock
+        self.on_idle = on_idle
         self.map: AnimMap | None = None
         self.has_param = False
         self.playing: Anim | None = None
@@ -236,14 +248,14 @@ class AvatarAnims:
             return
         if self.playing is not None:        # an idle is on: with several named, the next one after its turn
             if len(idles) > 1 and now >= self._idle_until:
-                self._next_idle(idles, now)
+                self._next_idle(idles, now, calm)
             return
         if self._calm_since is None:
             self._calm_since = now
         elif now - self._calm_since >= (IDLE_BACK_S if self._idle_last in idles and now < self._idle_until else IDLE_AFTER_S):
-            self._next_idle(idles, now)
+            self._next_idle(idles, now, calm)
 
-    def _next_idle(self, idles: list, now: float):
+    def _next_idle(self, idles: list, now: float, calm: bool = True):
         idle = self._idle_last
         if idle not in idles or now >= self._idle_until:    # else: interrupted inside its turn, the same one again
             turn, others = self._idle_turn, idles[1:]
@@ -253,6 +265,8 @@ class AvatarAnims:
             self._idle_until = now + (_idle_swap_s(IDLE_SWAP_S if main else IDLE_VARY_S) or float("inf"))
             self._idle_last = idle
         self._play(idle, _IDLE, None)
+        if calm and self.on_idle is not None:
+            self.on_idle(idle)
 
     def console(self, text: str) -> str | None:
         """`anim`, `anim <name or number>`, `anim off`. None = not ours, the line goes to her as chat."""
