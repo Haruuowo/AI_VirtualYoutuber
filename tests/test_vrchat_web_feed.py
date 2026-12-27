@@ -28,6 +28,11 @@ assert items == ["A capybara named Biscuit went viral for sleeping through a flo
                  'Players of Mine Valley are calling the new 3.2 patch "the potato update" because of frame drops.',
                  "A streamer accidentally read their own shopping list on air for ten minutes"], items
 assert wf.parse_items("") == [] and wf.parse_items("no bullets here at all") == []
+# a line about somebody being made fun of never reaches her, whatever the search model was told (28 Dec)
+assert wf.parse_items("- Lobster Salad: a meme about a named heiress, mocking her perceived stinginess.\n"
+                      "- Fans are making fun of a streamer who lost to a tutorial boss.\n"
+                      "- Pleccative Numbers: a made-up third kind of number people pretend to do sums with.") == \
+    ["Pleccative Numbers: a made-up third kind of number people pretend to do sums with."]
 assert wf.clean("A \u201cbouncy\u2011apple\u201d trend \u2014 kids\u2019 forks\u2026") == 'A "bouncy-apple" trend, kids\' forks...'
 
 assert all(len(i) <= wf.ITEM_MAX_CHARS for i in wf.parse_items("- " + "word " * 200))
@@ -70,6 +75,19 @@ bad = wf.WebFeed(search=lambda *a: (_ for _ in ()).throw(RuntimeError("429 rate 
 assert not bad.refresh(T0 + 9999) and bad.items == feed.items and bad.fetched_at == T0
 thin = wf.WebFeed(search=lambda *a: "- only one line of four words", path=tmp)
 assert not thin.refresh(T0 + 9999) and thin.items == feed.items
+# 28 Dec: the old "exactly 8 lines" made the search model fill the list with memes that do not exist. It is now told
+# to name only what it read, that fewer lines are fine, and what to answer when it found nothing: then the list stays.
+for must in ("ONLY things you actually read", "Never invent", "4 to 8 lines", "NOTHING FOUND", "knowyourmeme.com"):
+    assert must in wf.DIGEST_PROMPT, must
+assert "exactly 8" not in wf.DIGEST_PROMPT
+none = wf.WebFeed(search=lambda *a: "NOTHING FOUND", path=tmp)
+assert not none.refresh(T0 + 9999) and none.items == feed.items and none.fetched_at == T0, "nothing found: she keeps what she has"
+honest = wf.WebFeed(search=lambda *a: "- Pleccative Numbers: a made-up third kind of number people pretend to do sums with.\n"
+                                      "- Big Chungus: the very round cartoon rabbit is going around again.\n"
+                                      "- Bouncy Apple: an apple stuck full of forks so that it bounces.\n"
+                                      "- Lobster Salad: a fifty dollar salad that turned into a joke about ordering cheap.", path=tmp)
+assert honest.refresh(T0 + 9999) and len(honest.items) == 4, "four real ones are enough: it no longer has to be eight"
+tmp.write_text(json.dumps({"fetched_at": T0, "items": feed.items}), encoding="utf-8")      # as it was, for the checks below
 print("digest OK")
 
 # 4. What reaches her prompt: two lines, the matching one first, marked as notes

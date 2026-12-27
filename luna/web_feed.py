@@ -5,7 +5,9 @@ Her model only knows the world up to its training date, so she never got a curre
 fix that, both through Groq's built-in web search (`browser_search` on the gpt-oss models she already
 uses: no new account or key):
 
-  1. A digest. Every few hours ONE search asks what people online are joking about this week. The
+  1. A digest. Every few hours ONE search asks which memes and running jokes are going around this
+     week. It is told to read Know Your Meme and gaming, anime and VTuber news and to name only what it
+     read there, never to make one up; lines about somebody being mocked are dropped. The
      short list is kept in data/luna_trends.json (so a `restart` doesn't search again) and two lines
      of it ride along in her prompt. It runs in the background: replies never wait for it.
   2. A lookup. When someone asks about something current ("did you hear about...", "who won...",
@@ -40,12 +42,20 @@ LOOKUP_TIMEOUT_S = 8.0
 DIGEST_TIMEOUT_S = 45.0
 RETRY_AFTER_FAIL_S = 900.0   # a failed digest search is not tried again for 15 minutes
 
+# Until 28 Dec this asked for "exactly 8 lines" about what people joke about, and the small search model filled
+# the list with things that do not exist (a Naruto sushi-chef spin-off, a pizza glitch in Elden Ring). Now it is
+# told where to read, to name only what it read, that fewer lines are fine, and what to answer when it found
+# nothing; then the old list is kept (refresh() needs 3 items). Tried four times on 28 Dec: named, findable
+# memes each time ("pleccative numbers", "Big Chungus"); what it says the joke is can still be a guess.
+# Naming Reddit or X as places to read got "NOTHING FOUND" twice: the search cannot open them.
 DIGEST_PROMPT = (
-    "Search the web for what people online are joking and talking about THIS WEEK: new memes and "
-    "running jokes, gaming, anime, VTubers and streamers, internet culture, silly tech news. "
-    "Reply with exactly 8 lines, each starting with '- ', each one plain sentence of at most 22 words "
-    "that says what it is AND what the joke or the fuss is. Nothing about politics, wars, crimes, "
-    "disasters, deaths, celebrity gossip, or private people, and nothing that insults a named person. No links, no sources, no intro, no outro."
+    "Search the web for memes and running jokes that are popular THIS WEEK. Good places to read: knowyourmeme.com "
+    "(trending and newly confirmed entries), and gaming, anime and VTuber news sites. Report ONLY things you actually "
+    "read on a page during this search, by their real names. Never invent an example. "
+    "Reply with 4 to 8 lines, each starting with '- ', each one plain sentence of at most 24 words that says what it is "
+    "AND what the joke or the fuss is. Skip anything that makes fun of a real person, and politics, wars, crimes, "
+    "disasters, deaths, celebrity gossip and anything crude. If you read fewer than 3 real ones, reply exactly: "
+    "NOTHING FOUND. No links, no sources, no intro, no outro."
 )
 LOOKUP_PROMPT = (
     "Search the web and answer this in at most 2 short plain sentences, with the date if it matters. "
@@ -56,6 +66,10 @@ _CITE_RE = re.compile(r"【[^】]*】|\[\d+(?:[†:][^\]]*)?\]|\(\s*https?://[^)
 _PLAIN = str.maketrans({"\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": ", ", "\u2014": ", ",
                         "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2026": "...", "\u00a0": " "})
 _BULLET_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.*\S)\s*$")
+# The search model is told to skip jokes at a real person's expense and does not always (28 Dec: "... mocking her
+# perceived stinginess"). A line that says somebody is being mocked is left out here, whatever the prompt got.
+_UNKIND_RE = re.compile(r"\b(mock\w*|roast\w*|ridicul\w*|insult\w*|humiliat\w*|sham(?:e|es|ed|ing)|bully\w*|"
+                        r"mak(?:e|es|ing) fun of|laugh(?:s|ing)? at)\b", re.IGNORECASE)
 _WORD_RE = re.compile(r"[a-z0-9']+")
 _STOP = frozenset("a an the and or but so to of in on at for with is are was were be been i you it that this "
                   "what who how why do does did not no yes me my we they he she about there here now just".split())
@@ -98,7 +112,7 @@ def parse_items(text: str) -> list[str]:
         if not m:
             continue
         item = clean(m.group(1))[:ITEM_MAX_CHARS].strip()
-        if len(item.split()) >= 4 and item.lower() not in (o.lower() for o in out):
+        if len(item.split()) >= 4 and not _UNKIND_RE.search(item) and item.lower() not in (o.lower() for o in out):
             out.append(item)
     return out[:MAX_ITEMS]
 
