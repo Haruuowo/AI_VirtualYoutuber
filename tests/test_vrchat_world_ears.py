@@ -101,13 +101,14 @@ for line in ("Oh please, stop.", "Hi friend!", "Nice one, friend!", "That is so 
 assert "oh please" not in old.prompt_block(), "old lines are forgotten"
 print("variety OK")
 
-# 6. Persona: statements not questions, sass for Kai only, no running gags
+# 6. Persona: statements not questions, fond teasing for Kai only, no running gags
 from luna import prompter  # noqa: E402
 os.environ.pop("LUNA_PROMPT_FILES", None)
 full_prompt = prompter.system_prompt()
 sp = full_prompt.lower()
 assert "end on a statement" in sp and "not a chatbot" in sp and "no running gags" in sp
-assert "roast kai" in sp and "never roast or belittle them" in sp, "friends still get the friendly version"
+assert "i tease kai like a cheeky kid" in sp and "roast kai" not in sp, "the teasing is fond (PLANS.md 1)"
+assert "never roast or belittle them" in sp, "friends still get the friendly version"
 assert "ask things" not in sp and "mix questions" not in sp, "the lines that made her end on a question"
 assert "tease kai as your tired programmer" not in sp
 assert len(full_prompt) < 2900, "every character is paid for on every turn"

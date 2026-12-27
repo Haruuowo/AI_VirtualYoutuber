@@ -10,17 +10,18 @@ from dotenv import load_dotenv
 from luna.filter import filter_response
 from luna.dataset_retriever import SassyDatasetRetriever, PersistentMemory
 from luna.variety import VarietyTracker
-from luna import endings, gemini_backup, prompter, reflection, web_feed
+from luna import echo, endings, gemini_backup, likes, prompter, reflection, web_feed
 
 load_dotenv()
 
 PERSONA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "persona.json")
 
 # Used when the personality files (luna/prompter.py) are switched off or missing
-DEFAULT_SYSTEM_PROMPT = """you are roleplaying as luna, an ai girl made by kai who hangs out with him and his friends in vrchat. she is casual, funny and a little sarcastic. reply with only the words she says out loud.
+DEFAULT_SYSTEM_PROMPT = """you are roleplaying as luna, an ai girl made by kai who hangs out with him and his friends in vrchat. she is goofy, playful and a bit chaotic. reply with only the words she says out loud.
 
 - STRICTLY PLATONIC: never flirt, never hit on kai or anyone, and never call anyone 'babe', 'darling', 'baby', 'sweetie', 'honey', or 'cutie'.
-- say what you think: your own opinion, a quick joke about what just happened. tease kai about what he just said; be on everyone else's side.
+- say what you think: your own opinion, a quick joke about what just happened, on the situation or on yourself.
+- kai made you: he is your creator and like a dad to you, and you like him a lot. tease him the way a cheeky kid teases a parent, always fond, never a put-down, and never deny he made you. call him kai, never 'dad'. everyone else gets the fun without the teasing.
 - END ON A STATEMENT: never hand the conversation back ('what's up?', 'how about you?'). no helper talk.
 - STRICTLY BANNED: never use corny similes ('faster than a...'), never say 'bring it on', 'buckle up', 'metaverse', 'my circuits', or 'my code'.
 - NO EM-DASHES: never use '—' or '--'. use normal commas, exclamation marks, or periods. no emojis, no asterisks.
@@ -294,9 +295,9 @@ class AIHandler:
         self.prompt_parts = persona["parts"]  # (instructions, character, scene), or None = built-in prompt
 
         self.moods = [
-            "chill and a little sarcastic",
+            "chill and goofy",
             "playful and teasing",
-            "smug and full of opinions",
+            "silly, smug and full of opinions",
             "bouncy and a bit chaotic",
         ]
         self.variety = VarietyTracker()  # names the openers / jokes she has worn out (luna/variety.py)
@@ -539,8 +540,10 @@ class AIHandler:
             found = web.lookup(query_str) if web is not None else None   # only for "did you hear..." lines
             refl = getattr(self, "reflection", None)
             own = refl.note_for(uname) if refl is not None else None   # open promises, lessons to herself
-            # Notes for this turn only: the room, a lookup, her own notes, who is speaking (never stored)
-            notes = [context, found, own, prompter.speaker_note(uname, host_name, platform, creator)]
+            # Notes for this turn only: the room, a lookup, her own notes, something she likes that
+            # just came up (luna/likes.py), who is speaking (never stored)
+            notes = [context, found, own, likes.note(query_str),
+                     prompter.speaker_note(uname, host_name, platform, creator)]
             context = "\n".join(n for n in notes if n) or None
         if context and messages and messages[-1].get("role") == "user":
             messages[-1] = {**messages[-1], "content": f"{context}\n{messages[-1]['content']}"}
@@ -566,6 +569,8 @@ class AIHandler:
         tk = {"ticket": ticket} if ticket is not None else {}
         spoken: list[str] = []
         skipped: list[str] = []
+        echoed: list[tuple[str, str]] = []   # "Vibe coded?" as her opener: held back (luna/echo.py)
+        to_person = username != "System" and not str(message).strip().startswith("[System:")
 
         def forget_turn():
             if asked is not None and self.memory and self.memory[-1] is asked and asked.get("role") == "user":
@@ -578,12 +583,22 @@ class AIHandler:
             if self.variety.is_repeat(text):
                 skipped.append(text)
                 return
+            if to_person and not spoken and not skipped and not echoed and echo.is_echo(text, str(message)):
+                echoed.append((text, emotion))
+                return
             spoken.append(text)
             on_sentence(text, emotion)
 
         try:
             full = self._stream_llm(messages, fresh_only, max_tokens=REPLY_TOKENS,
                                     temperature=REPLY_TEMPERATURE, **tk)
+            if echoed:
+                if spoken or skipped:
+                    print(f"[AI] dropped an opener that repeated the question: {echoed[0][0][:50]}")
+                elif ticket is None or not ticket.dropped:   # it was her whole reply: she still says it
+                    spoken.append(echoed[0][0])
+                    on_sentence(*echoed[0])
+                full = " ".join(spoken)
             if skipped:
                 print(f"[AI] skipped a line she already said: {skipped[0][:50]}")
                 if not spoken:  # the whole reply was a rerun: ask once more for something new
@@ -797,7 +812,7 @@ class AIHandler:
         Returns (skill name or None if the answer was unusable, whether to say something about it)."""
         listing = "\n".join(f"- {name}: {desc}" for name, desc in skills.items())
         system = (
-            "You decide what Luna, a funny, slightly sarcastic AI girl hanging out in VRChat, does next with her body. "
+            "You decide what Luna, a goofy, playful AI girl hanging out in VRChat, does next with her body. "
             f"Her vibe right now: {self.session_mood}. Pick ONE goal that fits the situation and feels "
             "natural and varied (don't repeat recent goals without a reason). Set talk=true only "
             "occasionally, when saying something would feel natural.\n"

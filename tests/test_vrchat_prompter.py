@@ -25,7 +25,7 @@ print("layout OK")
 
 # 2. What the files must still say: the user's standing rules survive the new tone
 low = prompter.system_prompt().lower()
-assert "roleplaying as luna" in low and "casual, funny and a little sarcastic" in low
+assert "roleplaying as luna" in low and "goofy, playful, slightly chaotic" in low
 assert "end on a statement" in low and "pet names" in low and "never invent" in low
 assert "up to 4" in low, "longer replies are allowed, not required"
 for word in ("on stream", "streamer", "twitch", "viewers", "neuro"):

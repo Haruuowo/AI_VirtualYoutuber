@@ -1,9 +1,12 @@
 """
 Zero-VRAM Hugging Face Dataset Retriever & Persistent Long-Term Memory for Luna.
 
-- Loads `luna/datasets/sassy_neuro_dataset.jsonl` (749 rows from Hugging Face
-  `neifuisan/Neuro-sama-QnA` + `Braite/neuro.alpha` + curated Sassy/Smug VRChat banter).
-- Retrieves the top matching sassy/smug style examples in ~1 ms on CPU (0.0 GB GPU VRAM).
+- Loads `luna/datasets/sassy_neuro_dataset.jsonl` (rows from Hugging Face
+  `neifuisan/Neuro-sama-QnA` + `Braite/neuro.alpha` + Luna's own curated VRChat banter).
+- Retrieves the top matching style examples in ~1 ms on CPU (0.0 GB GPU VRAM): 2 best matches
+  plus 1 random curated line, on every turn.
+- Leaves out downloaded rows that put people down or name her creator (luna/kindness.py;
+  off: LUNA_KIND_STYLE=false), so the examples never pull her away from her personality.
 - Maintains a lightweight persistent episodic memory (`luna/datasets/long_term_memory.json`)
   so Luna remembers facts about Kai and VRChat friends across sessions.
 """
@@ -15,6 +18,8 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
+
+from luna import kindness
 
 DATASET_PATH = Path(__file__).resolve().parent / "datasets" / "sassy_neuro_dataset.jsonl"
 MEMORY_PATH = Path(__file__).resolve().parent / "datasets" / "long_term_memory.json"
@@ -66,6 +71,10 @@ class SassyDatasetRetriever:
                     rec = json.loads(line)
                     if _LORE_RE.search(rec["instruction"] + " " + rec["output"]):
                         continue
+                    # Neuro's lines about Vedal, renamed, read as insults about Kai (luna/kindness.py)
+                    if (rec.get("source") != "curated_sassy_smug"
+                            and kindness.unkind_example(rec["instruction"], rec["output"])):
+                        continue
                     tokens = set(_tokenize(rec["instruction"] + " " + rec["output"]))
                     q_tokens = set(_tokenize(rec["instruction"]))
                     rec["_tokens"] = tokens
@@ -82,7 +91,7 @@ class SassyDatasetRetriever:
         self.idf = {t: math.log(1.0 + (n - freq + 0.5) / (freq + 0.5)) for t, freq in df.items()}
 
     def retrieve_examples(self, query: str, top_k: int = 4, random_anchors: int = 2) -> list[dict]:
-        """Returns top_k matching rows plus `random_anchors` sassy anchor rows."""
+        """Returns top_k matching rows plus `random_anchors` of her own curated rows."""
         if not self.rows:
             return []
         q_tokens = set(_tokenize(query))
@@ -114,7 +123,7 @@ class SassyDatasetRetriever:
         examples = self.retrieve_examples(query, top_k=2, random_anchors=1)
         if not examples:
             return ""
-        lines = ["[STYLE EXAMPLES - copy the energy only (keep yours kinder), never their jokes, facts or events:]"]
+        lines = ["[STYLE EXAMPLES - copy the energy only, never their wording, jokes, facts or events:]"]
         for ex in examples:
             act = ex.get("action", "stare_smug")
             lines.append(f"- User: \"{ex['instruction']}\" -> Luna: \"[action:{act}] {ex['output']}\"")

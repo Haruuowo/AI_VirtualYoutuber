@@ -93,7 +93,7 @@ class StreamDirector:
                     asyncio.create_task(self.mc_controller.send_action(action, params))
                     
                     # Luna dynamic AI reaction acknowledging the player by name
-                    ack_prompt = f"in-game player {user} told you: \"{text}\". give a short, casual, funny gamer reply (1 sentence max). roast them if they are bossy or rude, or just say you're on it."
+                    ack_prompt = f"in-game player {user} told you: \"{text}\". give a short, casual, funny gamer reply (1 sentence max) that says you're on it. stay on their side even if they are bossy: joke about the job, not about them."
                     response = await self.ai.async_generate_response(ack_prompt, platform, user)
                 else:
                     # Full AI dynamic conversation addressing the player

@@ -12,6 +12,8 @@ JSON. From a valid answer she keeps:
     local file for later model training.
 Open promises and lessons reach her prompt as one short note on the turn itself (note_for(), at
 most NOTE_CAP characters; promises only on Kai's turns), never through the system prompt files.
+A lesson that tells her to be meaner ("keep the sarcasm sharp") is not saved, and one saved earlier
+is left out of the note (luna/kindness.py; LUNA_KIND_STYLE=false lets them through again).
 
 Privacy: only Kai's lines and her answers to him are looked at. A line from another player, her
 answer to one, and any line of Kai's or hers that names one are left out before the request is
@@ -48,7 +50,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from luna import prompter
+from luna import kindness, prompter
 from luna.dataset_retriever import PersistentMemory, swap_entry
 
 try:
@@ -242,8 +244,8 @@ INSTRUCTIONS = """You keep the memory of Luna, an AI girl who hangs out with her
 {"facts":[{"op":"add","line":3,"fact":"plays Tekken"},{"op":"correct","id":"K2","line":5,"fact":"mains Jin now"},{"op":"retire","id":"K1","line":6}],"promises":[{"text":"show {creator} the mirror world","line":7,"state":"open"},{"id":"P1","state":"done"}],"lessons":["keep answers short when a group is talking"],"best":[4,9]}
 - facts: lasting things {creator} STATED about {creator}'s own life or tastes; "line" is the number of the line that says it. Short, in the words used there, without the name. Nothing from a question, no guesses, nothing about other people, no secrets, addresses, phone numbers, full names, accounts or logins. "correct" or "retire" a known fact (K ids) only when a line says it changed or is no longer true. At most 5.
 - promises: things Luna said she will do later; "line" is where. For an open promise (P ids) that was kept in this talk: its "id" with "state":"done". At most 3 new.
-- lessons: at most 2 notes under 80 characters that Luna gives herself on how to talk or act next time, only when this talk clearly shows it.
-- best: at most 3 line numbers where Luna's answer was her funniest or most in character.
+- lessons: at most 2 notes under 80 characters that Luna gives herself on how to talk or act next time, only when this talk clearly shows it. Luna is goofy and fond of {creator}: never a note to be meaner, sharper or more sarcastic.
+- best: at most 3 line numbers where Luna's answer was her funniest or most in character: playful and warm, never a put-down.
 Empty lists are normal. Do not repeat what is already known."""
 
 
@@ -398,6 +400,8 @@ def parse(raw, picked, known, promises, guests=(), host: str = "Kai") -> Plan:
     for item in data["lessons"]:
         new = _one_line(item)
         why = "over the cap" if len(plan.lessons) >= MAX_LESSONS_RUN else _unfit(new, LESSON_CHARS, guests)
+        if why is None and kindness.harsh_lesson(new):
+            why = "asks her to be harsher"   # luna/kindness.py
         if why is None and new.lower() in (x.lower() for x in plan.lessons):
             why = "twice"
         if why:
@@ -503,7 +507,8 @@ def note(promises, lessons, creator: str = "Kai", for_creator: bool = True, cap:
     """The note in her prompt: open promises and lessons, the newest first, whole ones only, at most
     `cap` characters. '' when there is nothing."""
     owed = [p["text"].rstrip(".") for p in reversed(promises) if p.get("state") == "open"] if for_creator else []
-    learned = [x["text"].rstrip(".") for x in reversed(lessons)]
+    # A stored lesson that tells her to be meaner stays on disk but never reaches her (luna/kindness.py)
+    learned = [x["text"].rstrip(".") for x in reversed(lessons) if not kindness.harsh_lesson(x["text"])]
     said_p, said_l = [], []
 
     def render() -> str:
