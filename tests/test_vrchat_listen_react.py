@@ -34,8 +34,9 @@ class Clock:
     def __call__(self): return self.t
 
 
-def make_luna(answer="none", delay=0.0, players=("Mika", "Zed"), amap=AMAP):
+def make_luna(answer="none", delay=0.0, gate="yes", players=("Mika", "Zed"), amap=AMAP):
     luna = object.__new__(vl.LunaInVRChat)
+    luna.gated = 0
     luna.played, luna.asked, luna.actions, luna.clock = [], [], [], Clock()
     luna.loop, luna.events, luna._bg_tasks = asyncio.get_running_loop(), asyncio.PriorityQueue(), set()
     anims = aa.AvatarAnims(lambda p, v: luna.played.append(amap.by_number[v].name) if v else None)
@@ -55,7 +56,10 @@ def make_luna(answer="none", delay=0.0, players=("Mika", "Zed"), amap=AMAP):
     luna.speaking = luna.busy = luna.thinking = luna.face_speaker_enabled = False
     luna._world_heard, luna._last_question_ts, luna._last_speak_end_ts, luna._others_spoke_ts = [], 0.0, 0.0, 0.0
 
-    def ask(messages):
+    def ask(messages, timeout):
+        if messages[0]["content"] == bp.GATE:
+            luna.gated += 1
+            return gate
         luna.asked.append(messages)
         time.sleep(delay)
         return answer
@@ -183,10 +187,14 @@ async def main():
         luna = make_luna(bad)
         await hear(luna, "we finally beat that level")
         assert len(luna.asked) == 1 and luna.played == [] and luna.body_pick.gap_ok(), bad
+    for no in ("no", "maybe"):
+        luna = make_luna("idle_yes", gate=no)
+        await hear(luna, "I need to update my drivers later")
+        assert luna.gated == 1 and luna.asked == [] and luna.played == [] and luna.body_pick.gap_ok(), no
     luna = make_luna("idle_yes")
     luna.busy = True
     await hear(luna, "we finally beat that level")
-    assert luna.asked == [], "she is working on a line of her own"
+    assert luna.asked == [] and luna.gated == 0, "she is working on a line of her own"
 
     # 5. an answer that comes too late, or after she started to talk, is dropped
     luna = make_luna("idle_yes", delay=0.3)
