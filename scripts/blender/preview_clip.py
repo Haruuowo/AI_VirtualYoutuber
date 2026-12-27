@@ -123,6 +123,30 @@ elif face:
 if len(faces) == 1:
     wear(*next(iter(faces.items())))
 
+# LUNA_SIGN="WORDS|from_s|to_s[|width m|height m|metres in front of her]": words on a flat sign in front of her for
+# that stretch of the clip. Her avatar has such a sign for "absolute cinema" (Unity: LunaPropSetup.cs); this shows it here.
+sign = os.environ.get("LUNA_SIGN", "")
+if sign:
+    part = sign.split("|")
+    words, t0, t1 = part[0], float(part[1]), float(part[2])
+    width, up, front = [float(part[i]) if len(part) > i else d for i, d in ((3, 0.95), (4, 0.86), (5, 0.30))]
+    font_path = "C:/Windows/Fonts/arialbd.ttf"
+    font = bpy.data.fonts.load(font_path) if os.path.exists(font_path) else None
+    for label, color, grow, behind in (("sign", (1, 1, 1, 1), 0.0, 0.0), ("sign_edge", (0, 0, 0, 1), 0.035, 0.004)):
+        cu = bpy.data.curves.new(label, "FONT")
+        cu.body, cu.align_x, cu.align_y, cu.offset = words, "CENTER", "CENTER", grow
+        if font: cu.font = font
+        mat = bpy.data.materials.new(label); mat.diffuse_color = color; cu.materials.append(mat)
+        ob = bpy.data.objects.new(label, cu); scene.collection.objects.link(ob)
+        ob.rotation_euler = (math.radians(90), 0, 0)                   # upright, facing where she faces
+        ob.location = (0.0, -front + behind, up)
+        bpy.context.view_layer.update()
+        size = width / max(ob.dimensions.x, 1e-6) if label == "sign" else size
+        f0, f1 = 1 + round(t0 * fps), 1 + round(t1 * fps)
+        for at, k in ((f0 - 1, 0.0), (f0 + 3, 1.12), (f0 + 6, 1.0), (f1, 1.0), (f1 + 2, 0.0)):     # it pops in, and is gone when she lets go
+            ob.scale = (size * k,) * 3
+            ob.keyframe_insert("scale", frame=max(1, at))
+
 scene.render.engine = "BLENDER_WORKBENCH"
 sh = scene.display.shading
 sh.light = "FLAT"; sh.color_type = "TEXTURE"; sh.show_object_outline = False

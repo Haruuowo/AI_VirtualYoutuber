@@ -1,0 +1,302 @@
+# Shared by the make_*.py scripts. Runs inside Blender with her model open (yumeka.blend):
+# her skeleton, the axes, small maths, a solver that turns "local rotations + where her feet and hands
+# are" into what a tracks file holds, hand shapes, and the writer.
+#
+# Axes (Blender, her rest pose is a T-pose facing -Y): X = her LEFT, Y = her BACK, Z = up. Metres.
+# Her rest: hips 0.756 m up, wrists about 1.06 m up and 0.42 m out, palms down, fingers along +-X.
+# A tracks frame = hips offset from rest + for every bone the WORLD rotation away from its rest pose
+# ("delta": bone.rotation = delta @ rest). Identity for every bone = the T-pose.
+import json, math
+import bpy
+from mathutils import Matrix, Quaternion, Vector
+
+arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
+B = arm.data.bones
+head = {b.name: b.head_local.copy() for b in B}          # where every joint is at rest
+X, Y, Z = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))      # her left, her back, up
+ID = Quaternion()
+FPS = 30
+FINGERS = ("Index", "Middle", "Ring", "Little")
+SIDES = (("_L", 1.0), ("_R", -1.0))                      # bone suffix, sign (her left is +X)
+
+def rot(axis, deg): return Quaternion(axis, math.radians(deg))
+def from_to(a, b): return a.normalized().rotation_difference(b.normalized())
+
+def frame_rot(a1, b1, a2, b2):
+    """The rotation that takes direction a1 to a2, and b1 (not parallel to a1) as near to b2 as that allows."""
+    def basis(a, b):
+        e1 = a.normalized(); e3 = e1.cross(b).normalized(); e2 = e3.cross(e1)
+        return Matrix((e1, e2, e3)).transposed()
+    return (basis(a2, b2) @ basis(a1, b1).transposed()).to_quaternion()
+
+order = []
+def _walk(b):
+    order.append(b)
+    for c in b.children: _walk(c)
+for _b in B:
+    if _b.parent is None: _walk(_b)
+BODY = ["Hips", "Spine", "Chest", "Neck", "Head"]
+for _sfx, _ in SIDES:
+    BODY += [p + _sfx for p in ("Shoulder", "UpperArm", "LowerArm", "Hand", "UpperLeg", "LowerLeg", "Foot", "Toe")]
+    BODY += [f + j + _sfx for f in ("Thumb",) + FINGERS for j in ("Proximal", "Intermediate", "Distal")]
+BODY = [b for b in BODY if b in B]                       # the bones a tracks file holds, in this order
+
+def vrm_name(bone):
+    side = {"_L": "left", "_R": "right"}.get(bone[-2:])
+    if not side: return bone[0].lower() + bone[1:]
+    part = {"ThumbProximal": "ThumbMetacarpal", "ThumbIntermediate": "ThumbProximal", "Toe": "Toes"}.get(bone[:-2], bone[:-2])
+    return side + part
+
+def her_bone(vrm):
+    for side, tag in (("left", "_L"), ("right", "_R")):
+        if vrm.startswith(side):
+            part = vrm[len(side):]
+            return {"ThumbMetacarpal": "ThumbProximal", "ThumbProximal": "ThumbIntermediate", "Toes": "Toe"}.get(part, part) + tag
+    return vrm[0].upper() + vrm[1:]
+
+# ── timing ──
+def settle(phase, k=1.7):   # a weight shift: quick through the middle, resting on each side
+    return math.tanh(k * math.sin(phase)) / math.tanh(k)
+
+def ease(x):                # 0..1, slow out and slow in
+    x = min(1.0, max(0.0, x))
+    return x * x * (3.0 - 2.0 * x)
+
+def smoother(x):            # 0..1, softer still: no jolt where the move starts or stops
+    x = min(1.0, max(0.0, x))
+    return x * x * x * (x * (6.0 * x - 15.0) + 10.0)
+
+def swell(t, t0, t1, t2, t3):   # like bump(), with the softer ease: up between t0 and t1, held to t2, down by t3
+    return smoother((t - t0) / (t1 - t0)) * (1.0 - smoother((t - t2) / (t3 - t2)))
+
+def span(t, t0, t1):        # 0 before t0, 1 after t1, eased in between
+    return ease((t - t0) / (t1 - t0)) if t1 > t0 else float(t >= t1)
+
+def bump(t, t0, t1, t2=None, t3=None):   # 0, up between t0 and t1, held to t2, down by t3 (no t2/t3: straight back down by 2*t1 - t0)
+    if t2 is None: t2 = t1
+    if t3 is None: t3 = t2 + (t1 - t0)
+    return span(t, t0, t1) * (1.0 - span(t, t2, t3))
+
+def mix(a, b, w):           # between two rotations, positions or numbers
+    return a.slerp(b, w) if isinstance(a, Quaternion) else a + (b - a) * w
+
+def mix_pose(La, Lb, w):    # between two sets of local rotations
+    return {b: mix(La.get(b, ID), Lb.get(b, ID), w) for b in set(La) | set(Lb)}
+
+# ── joints ──
+def two_bone(root, target, l1, l2, hint):
+    """The middle joint of a two-bone chain from root to target, bending toward `hint`. Returns (joint, end)."""
+    v = target - root
+    d = min(v.length, (l1 + l2) * 0.9995)
+    n = v.normalized()
+    a = (l1 * l1 - l2 * l2 + d * d) / (2 * d)
+    h = math.sqrt(max(0.0, l1 * l1 - a * a))
+    side = hint - n * hint.dot(n)
+    side = side.normalized() if side.length > 1e-5 else (-Y - n * (-Y).dot(n)).normalized()
+    return root + n * a + side * h, root + n * d
+
+def positions(hips_pos, D):
+    """Where every joint is, with those world rotations (hips_pos = head["Hips"] + hips offset)."""
+    pos = {}
+    for b in order:
+        pos[b.name] = hips_pos if b.name == "Hips" else (pos[b.parent.name] + D[b.parent.name] @ (head[b.name] - head[b.parent.name]) if b.parent else head[b.name].copy())
+    return pos
+
+def palm(pos, side):
+    """About the middle of her palm (between her wrist and the root of her middle finger)."""
+    return (pos["Hand" + side] + pos["MiddleProximal" + side]) * 0.5
+
+def hand_facing(side, fingers_dir, palm_dir):
+    """World rotation for a hand whose fingers point along fingers_dir and whose palm faces palm_dir
+    (at rest her fingers point along +X on her left hand, -X on her right, palms down)."""
+    sg = 1.0 if side == "_L" else -1.0
+    return frame_rot(X * sg, -Z, Vector(fingers_dir), Vector(palm_dir))
+
+ELBOW_HINT = {"_L": Vector((0.45, 0.35, -1.0)), "_R": Vector((-0.45, 0.35, -1.0))}   # elbows down, a little out and back
+
+def solve(hips_off, hips_rot, L, feet=None, hands=None, W=None):
+    """The world rotation of every bone (what a tracks frame holds), from:
+      hips_off, hips_rot  her hips: offset from rest (metres) and world rotation
+      L      {bone: rotation ON TOP OF ITS PARENT, in her rest axes}; a bone not named follows its parent
+      feet   {"_L": ankle position, "_R": ...}: her legs are bent to reach them (default: where her ankles
+             rest, so her feet stay planted). A foot stays flat unless W names it.
+      hands  {"_L": wrist position or (wrist position, elbow direction), ...}: that arm is bent to reach it,
+             its elbow toward the hint (default: down, a little out and back). Hands not named: arm from L.
+      W      {bone: WORLD rotation}: overrides L for that bone (a hand from hand_facing(), a lifted foot).
+    """
+    feet, hands, W = feet or {}, hands or {}, W or {}
+    hips_pos = head["Hips"] + hips_off
+    D, pos = {}, {}
+    for side, sg in SIDES:
+        up, lo, ft = "UpperLeg" + side, "LowerLeg" + side, "Foot" + side
+        hip = hips_pos + hips_rot @ (head[up] - head["Hips"])
+        knee, end = two_bone(hip, feet.get(side, head[ft]), (head[lo] - head[up]).length, (head[ft] - head[lo]).length, -Y)
+        D[up], D[lo] = from_to(head[lo] - head[up], knee - hip), from_to(head[ft] - head[lo], end - knee)
+        D[ft] = W.get(ft, ID)
+        D["Toe" + side] = W.get("Toe" + side, D[ft])
+    for b in order:
+        n, p = b.name, b.parent
+        pos[n] = hips_pos if n == "Hips" else (pos[p.name] + D[p.name] @ (head[n] - head[p.name]) if p else head[n].copy())
+        if n == "Hips":
+            D[n] = hips_rot
+        elif n in D:
+            pass
+        elif n in W:
+            D[n] = W[n]
+        elif n[:-2] == "UpperArm" and n[-2:] in hands:
+            side = n[-2:]; sg = 1.0 if side == "_L" else -1.0
+            lo, hd = "LowerArm" + side, "Hand" + side
+            want = hands[side]
+            target, hint = want if isinstance(want, (tuple, list)) else (want, ELBOW_HINT[side])
+            u0, f0 = (head[lo] - head[n]).normalized(), (head[hd] - head[lo]).normalized()
+            elbow, end = two_bone(pos[n], Vector(target), (head[lo] - head[n]).length, (head[hd] - head[lo]).length, Vector(hint))
+            reach = (end - pos[n]).normalized()
+            out = (elbow - pos[n]) - reach * (elbow - pos[n]).dot(reach)          # which way the elbow sticks out
+            hinge = out.cross(reach)                                               # the axis her elbow bends around
+            if hinge.length < 1e-6: hinge = -sg * Z
+            D[n] = frame_rot(u0, -sg * Z, elbow - pos[n], hinge)
+            D[lo] = frame_rot(f0, -sg * Z, end - elbow, hinge)
+        else:
+            parent = D[p.name] if p else ID
+            D[n] = parent @ L[n] if n in L else parent
+    return D
+
+# ── her hands ──
+# Finger curl in degrees at the knuckle: index, middle, ring, little. Then: thumb (fold toward her palm, bend), spread.
+HAND_SHAPES = {
+    "relaxed": ((14, 19, 24, 29), (10, 8), 0),
+    "open":    ((2, 3, 4, 6), (0, 0), 6),
+    "fist":    ((82, 86, 88, 90), (38, 40), 0),
+    "point":   ((3, 84, 87, 90), (40, 42), 0),
+    "peace":   ((2, 3, 86, 90), (44, 46), 9),
+    "soft":    ((40, 46, 52, 58), (22, 20), 0),        # loosely curled, a hand held near her mouth
+}
+
+def fingers(L, side, shape="relaxed", amount=1.0):
+    """Puts a hand shape into L (local rotations) for that side. amount 0..1: 0 leaves the hand as L has it
+    (the stand's relaxed hand), 1 is the full shape, so a hand can open or close over time without a pop."""
+    sg = 1.0 if side == "_L" else -1.0
+    curls, (fold, bend), spread = HAND_SHAPES[shape] if isinstance(shape, str) else shape
+    def put(bone, q): L[bone] = mix(L.get(bone, ID), q, min(1.0, max(0.0, amount)))
+    for i, f in enumerate(FINGERS):
+        c = curls[i]
+        fan = spread * (i - 1.2)                         # index away from the little finger
+        put(f + "Proximal" + side, rot(Z, sg * fan) @ rot(Y, sg * c))
+        put(f + "Intermediate" + side, rot(Y, sg * min(c * 1.15 + 4.0, 100.0)))
+        put(f + "Distal" + side, rot(Y, sg * c * 0.75))
+    put("ThumbProximal" + side, rot(Z, -sg * fold) @ rot(Y, sg * fold * 0.6))
+    put("ThumbIntermediate" + side, rot(Z, -sg * bend))
+    put("ThumbDistal" + side, rot(Z, -sg * bend * 0.6))
+    return L
+
+# ── her body's surface (rest pose), to keep hands out of her chest, face and skirt ──
+_VERTS = None
+def front_at(z, x=0.0, half=0.03, back=False):
+    """The Y of her front-most surface (most negative Y; back=True: her back-most) near height z and
+    side offset x, within `half` metres, in her REST pose. None when nothing is there."""
+    global _VERTS
+    if _VERTS is None:
+        _VERTS = [o.matrix_world @ v.co for o in bpy.data.objects if o.type == "MESH" for v in o.data.vertices]
+    ys = [v.y for v in _VERTS if abs(v.z - z) <= half and abs(v.x - x) <= half]
+    return (max(ys) if back else min(ys)) if ys else None
+
+# ── her everyday stand (the main idle): emotes start and end here, so they blend with it ──
+STAND_S = 8.0
+def stand(t=0.0, breath_t=None):
+    """Her main idle at second t of its 8 s loop: (hips_off, hips_rot, L). Weight settling from leg to leg,
+    her chest and head following late, three breaths a loop, arms hanging. breath_t: her breathing at this
+    second instead (stand(0.0, breath_t=t) = standing still on the spot, but breathing on)."""
+    w = 2 * math.pi / STAND_S
+    s = settle(w * t)                       # +1 = weight on her left leg
+    s_chest, s_head, s_arm = settle(w * (t - 0.30)), settle(w * (t - 0.65)), settle(w * (t - 0.45))
+    breath = math.sin(3 * w * (t if breath_t is None else breath_t) - 0.4)
+    look = math.sin(w * t + 1.1)
+    hips_off = Vector((0.017 * s, -0.004 * math.sin(w * t + 0.6), -0.004 - 0.003 * s * s + 0.001 * breath))
+    hips_rot = rot(Y, -2.6 * s) @ rot(Z, 1.6 * settle(w * (t - 0.15))) @ rot(X, 1.0)
+    L = {
+        "Spine": rot(Y, 1.4 * s_chest) @ rot(X, -0.6 + 0.3 * breath),
+        "Chest": rot(Y, 2.6 * s_chest) @ rot(Z, -2.2 * s_chest) @ rot(X, -1.0 - 0.9 * breath),
+        "Neck": rot(Y, 0.8 * s_head) @ rot(X, 0.4 * breath),
+        "Head": rot(Y, 2.4 * s_head) @ rot(Z, 3.5 * look) @ rot(X, 1.5 + 1.2 * math.sin(2 * w * t + 0.5)),
+    }
+    for side, sg in SIDES:
+        swing = 2.2 * s_arm * sg                                   # the arm on the weight side drifts back
+        L["Shoulder" + side] = rot(Y, sg * (3.0 - 1.1 * breath))
+        L["UpperArm" + side] = rot(X, -5.0 + swing + 0.6 * breath) @ rot(Y, sg * (73.0 - 0.8 * breath + 1.2 * s_arm * sg))
+        L["LowerArm" + side] = rot(Z, -sg * (13.0 + 2.0 * settle(w * (t - 0.7)) * sg))
+        L["Hand" + side] = rot(Z, -sg * 4.0) @ rot(Y, sg * 6.0)
+        for i, f in enumerate(FINGERS):
+            curl = 14.0 + 5.0 * i + 1.5 * breath
+            L[f + "Proximal" + side] = rot(Y, sg * curl)
+            L[f + "Intermediate" + side] = rot(Y, sg * (curl + 6.0))
+            L[f + "Distal" + side] = rot(Y, sg * (curl * 0.7))
+        L["ThumbProximal" + side] = rot(Z, -sg * 10.0)
+        L["ThumbIntermediate" + side] = rot(Z, -sg * 8.0)
+    return hips_off, hips_rot, L
+
+def stand_frame(t=0.0):
+    """Her everyday stand, solved: (hips_off, D, pos). pos = where every joint is (pos["Hand_L"] = her left wrist)."""
+    hips_off, hips_rot, L = stand(t)
+    D = solve(hips_off, hips_rot, L)
+    return hips_off, D, positions(head["Hips"] + hips_off, D)
+
+def blend(a, b, w, bones=None):
+    """Between two solved frames (hips_off, D): w = 0 gives a, 1 gives b. bones: only these come from b."""
+    (oa, Da), (ob, Db) = a, b
+    w = min(1.0, max(0.0, w))
+    D = {n: (Da[n].slerp(Db[n], w) if bones is None or n in bones else Da[n]) for n in Da}
+    return (mix(oa, ob, w) if bones is None or "Hips" in bones else oa), D
+
+# ── checking a clip before anyone looks at it ──
+def _turn(a, b):            # degrees between two rotations (q and -q are the same rotation)
+    d = abs(a.dot(b))
+    return 0.0 if d > 0.999998 else math.degrees(2.0 * math.acos(d))       # under a fifth of a degree: rounding
+
+def check_clip(frame, seconds, loop=False, planted=("_L", "_R")):
+    """Prints and returns the numbers that catch the usual faults: how far the first and last frame are
+    from her everyday stand, how far a planted ankle slides, the fastest turn of any bone in one frame
+    (a pop), and the smallest gap between her palms."""
+    n = int(round(seconds * FPS)) + 1
+    s_off, s_D, s_pos = stand_frame(0.0)
+    def away(off, D):
+        deg = max(_turn(D[b], s_D[b]) for b in BODY)
+        return deg, (off - s_off).length * 1000.0
+    out = {"slip_mm": 0.0, "pop_deg": 0.0, "pop_at": "", "palms_mm": 1e9, "palms_at": 0.0}
+    prev = None
+    for f in range(n):
+        t = f / FPS
+        off, D = frame(t % seconds if loop else t)
+        pos = positions(head["Hips"] + off, D)
+        for side in planted:
+            out["slip_mm"] = max(out["slip_mm"], (pos["Foot" + side] - head["Foot" + side]).length * 1000.0)
+        gap = (palm(pos, "_L") - palm(pos, "_R")).length * 1000.0
+        if gap < out["palms_mm"]: out["palms_mm"], out["palms_at"] = gap, t
+        if prev is not None:
+            for b in BODY:
+                turn = _turn(D[b], prev[b])
+                if turn > out["pop_deg"]: out["pop_deg"], out["pop_at"] = turn, "%s at %.2f s" % (b, t)
+        prev = D
+        if f == 0: out["start_deg"], out["start_mm"] = away(off, D)
+        if f == n - 1: out["end_deg"], out["end_mm"] = away(off, D)
+    print("LUNA-BL check: first frame %.1f deg / %.1f mm from her stand, last frame %.1f deg / %.1f mm; planted ankles slide %.1f mm at most; "
+          "fastest turn %.1f deg in one frame (%s); palms nearest %.0f mm apart at %.2f s" % (
+              out["start_deg"], out["start_mm"], out["end_deg"], out["end_mm"], out["slip_mm"], out["pop_deg"], out["pop_at"], out["palms_mm"], out["palms_at"]))
+    return out
+
+# ── writing a tracks file ──
+def write_tracks(out_path, name, seconds, frame, loop=True, source="Blender, authored for her skeleton"):
+    """frame(t) -> (hips_off, D) with D from solve(). loop: the last frame is the first again (an idle);
+    not loop: a one-shot that runs from 0 to `seconds`."""
+    n = int(round(seconds * FPS)) + 1
+    data = []
+    for f in range(n):
+        hips_off, D = frame((f % (n - 1)) / FPS if loop else f / FPS)
+        data += [-hips_off.x, hips_off.z, -hips_off.y]
+        for b in BODY:
+            q = D[b]
+            data += [q.x, -q.z, q.y, q.w]
+    tr = {"name": name, "source": source, "fps": float(FPS), "seconds": seconds, "hips_height": 0.0,
+          "bones": [vrm_name(b) for b in BODY], "stride": 3 + 4 * len(BODY), "frames": n, "data": [round(v, 5) for v in data]}
+    json.dump(tr, open(out_path, "w", encoding="utf-8"))
+    print("LUNA-BL wrote", out_path, n, "frames,", len(BODY), "bones")
+    return tr

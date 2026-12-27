@@ -6,113 +6,17 @@
 #   blender -b yumeka.blend --python make_idle.py -- cute_idle out.json pose_source.json 0
 #   blender -b yumeka.blend --python make_idle.py -- smug_idle out.json pose_source.json 1.95
 #       (a pose taken from another tracks file at that second and HELD, with a sway on top: STYLES)
-import sys, json, math
-import bpy
-from mathutils import Quaternion, Vector
+import sys, os, json, math
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from luna_rig import *        # her skeleton, the axes, the solver, the writer
 
 args = sys.argv[sys.argv.index("--") + 1:]
 which, out_path = args[:2]
-arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
-B = arm.data.bones
-head = {b.name: b.head_local.copy() for b in B}
-X, Y, Z = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))      # her left, her back, up
-ID = Quaternion()
-def rot(axis, deg): return Quaternion(axis, math.radians(deg))
-def from_to(a, b): return a.normalized().rotation_difference(b.normalized())
-
-FPS = 30
-FINGERS = ("Index", "Middle", "Ring", "Little")
-order = []
-def walk(b):
-    order.append(b)
-    for c in b.children: walk(c)
-for b in B:
-    if b.parent is None: walk(b)
-BODY = ["Hips", "Spine", "Chest", "Neck", "Head"]
-for sfx in ("_L", "_R"):
-    BODY += [p + sfx for p in ("Shoulder", "UpperArm", "LowerArm", "Hand", "UpperLeg", "LowerLeg", "Foot", "Toe")]
-    BODY += [f + j + sfx for f in ("Thumb",) + FINGERS for j in ("Proximal", "Intermediate", "Distal")]
-BODY = [b for b in BODY if b in B]
-
-def vrm_name(bone):
-    side = {"_L": "left", "_R": "right"}.get(bone[-2:])
-    if not side: return bone[0].lower() + bone[1:]
-    part = {"ThumbProximal": "ThumbMetacarpal", "ThumbIntermediate": "ThumbProximal", "Toe": "Toes"}.get(bone[:-2], bone[:-2])
-    return side + part
-
-def her_bone(vrm):
-    for side, tag in (("left", "_L"), ("right", "_R")):
-        if vrm.startswith(side):
-            part = vrm[len(side):]
-            return {"ThumbMetacarpal": "ThumbProximal", "ThumbProximal": "ThumbIntermediate", "Toes": "Toe"}.get(part, part) + tag
-    return vrm[0].upper() + vrm[1:]
-
-def settle(phase, k=1.7):   # a weight shift: quick through the middle, resting on each side
-    return math.tanh(k * math.sin(phase)) / math.tanh(k)
-
-def two_bone(root, target, l1, l2, hint):
-    """The middle joint of a two-bone chain from root to target, bending toward `hint`. Returns (joint, end)."""
-    v = target - root
-    d = min(v.length, (l1 + l2) * 0.9995)
-    n = v.normalized()
-    a = (l1 * l1 - l2 * l2 + d * d) / (2 * d)
-    h = math.sqrt(max(0.0, l1 * l1 - a * a))
-    side = hint - n * hint.dot(n)
-    side = side.normalized() if side.length > 1e-5 else (-Y - n * (-Y).dot(n)).normalized()
-    return root + n * a + side * h, root + n * d
-
-def positions(hips_pos, D):
-    """Where every bone's head is, with those world rotations."""
-    pos = {}
-    for b in order:
-        pos[b.name] = hips_pos if b.name == "Hips" else (pos[b.parent.name] + D[b.parent.name] @ (head[b.name] - head[b.parent.name]) if b.parent else head[b.name].copy())
-    return pos
 
 
-# ── her everyday stand: hands down, weight settling from one leg to the other ──
+# ── her everyday stand: hands down, weight settling from one leg to the other (luna_rig.stand) ──
 def main_idle():
-    seconds = 8.0
-    def frame(t):
-        w = 2 * math.pi / seconds
-        s = settle(w * t)                       # +1 = weight on her left leg
-        s_chest, s_head, s_arm = settle(w * (t - 0.30)), settle(w * (t - 0.65)), settle(w * (t - 0.45))
-        breath = math.sin(3 * w * t - 0.4)      # three breaths a loop
-        look = math.sin(w * t + 1.1)
-        hips_off = Vector((0.017 * s, -0.004 * math.sin(w * t + 0.6), -0.004 - 0.003 * s * s + 0.001 * breath))
-        hips_rot = rot(Y, -2.6 * s) @ rot(Z, 1.6 * settle(w * (t - 0.15))) @ rot(X, 1.0)
-        L = {
-            "Spine": rot(Y, 1.4 * s_chest) @ rot(X, -0.6 + 0.3 * breath),
-            "Chest": rot(Y, 2.6 * s_chest) @ rot(Z, -2.2 * s_chest) @ rot(X, -1.0 - 0.9 * breath),
-            "Neck": rot(Y, 0.8 * s_head) @ rot(X, 0.4 * breath),
-            "Head": rot(Y, 2.4 * s_head) @ rot(Z, 3.5 * look) @ rot(X, 1.5 + 1.2 * math.sin(2 * w * t + 0.5)),
-        }
-        for side, sg in (("_L", 1.0), ("_R", -1.0)):
-            swing = 2.2 * s_arm * sg                                   # the arm on the weight side drifts back
-            L["Shoulder" + side] = rot(Y, sg * (3.0 - 1.1 * breath))
-            L["UpperArm" + side] = rot(X, -5.0 + swing + 0.6 * breath) @ rot(Y, sg * (73.0 - 0.8 * breath + 1.2 * s_arm * sg))
-            L["LowerArm" + side] = rot(Z, -sg * (13.0 + 2.0 * settle(w * (t - 0.7)) * sg))
-            L["Hand" + side] = rot(Z, -sg * 4.0) @ rot(Y, sg * 6.0)
-            for i, f in enumerate(FINGERS):
-                curl = 14.0 + 5.0 * i + 1.5 * breath
-                L[f + "Proximal" + side] = rot(Y, sg * curl)
-                L[f + "Intermediate" + side] = rot(Y, sg * (curl + 6.0))
-                L[f + "Distal" + side] = rot(Y, sg * (curl * 0.7))
-            L["ThumbProximal" + side] = rot(Z, -sg * 10.0)
-            L["ThumbIntermediate" + side] = rot(Z, -sg * 8.0)
-        hips_pos = head["Hips"] + hips_off
-        D = {}
-        for side in ("_L", "_R"):
-            up, lo, ft = "UpperLeg" + side, "LowerLeg" + side, "Foot" + side
-            hip = hips_pos + hips_rot @ (head[up] - head["Hips"])
-            knee, end = two_bone(hip, head[ft], (head[lo] - head[up]).length, (head[ft] - head[lo]).length, -Y)
-            D[up], D[lo], D[ft], D["Toe" + side] = from_to(head[lo] - head[up], knee - hip), from_to(head[ft] - head[lo], end - knee), ID, ID
-        for b in order:
-            if b.name == "Hips": D[b.name] = hips_rot
-            elif b.name not in D:
-                parent = D[b.parent.name] if b.parent else ID
-                D[b.name] = parent @ L[b.name] if b.name in L else parent
-        return hips_off, D
-    return seconds, frame
+    return STAND_S, lambda t: (stand(t)[0], solve(*stand(t)))
 
 
 # ── a pose from another clip, HELD: her hips sway left and right, a hand that rests on her stays there ──
@@ -234,18 +138,6 @@ if which == "main_idle":
     seconds, frame = main_idle(); report = None
 else:
     seconds, frame, report = held_pose(which, args[2], float(args[3]))
-N = int(round(seconds * FPS)) + 1
-data = []
-for f in range(N):
-    hips_off, D = frame((f % (N - 1)) / FPS)        # the last frame is the first again
-    data += [-hips_off.x, hips_off.z, -hips_off.y]
-    for b in BODY:
-        q = D[b]
-        data += [q.x, -q.z, q.y, q.w]
-stride = 3 + 4 * len(BODY)
-tr = {"name": which, "source": "Blender, authored for her skeleton (make_idle.py)", "fps": float(FPS), "seconds": seconds, "hips_height": 0.0,
-      "bones": [vrm_name(b) for b in BODY], "stride": stride, "frames": N, "data": [round(v, 5) for v in data]}
-json.dump(tr, open(out_path, "w", encoding="utf-8"))
-print("LUNA-BL wrote", out_path, N, "frames,", len(BODY), "bones")
+write_tracks(out_path, which, seconds, frame, loop=True, source="Blender, authored for her skeleton (make_idle.py)")
 if report:
     print("LUNA-BL her feet move at most %.1f mm, the hand on her hip %.1f mm, her hips dip at most %.1f mm" % (report["foot"] * 1000, report["hand"] * 1000, report["drop"] * 1000))
