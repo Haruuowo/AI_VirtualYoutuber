@@ -62,6 +62,7 @@ from platforms.vrchat import wall_sense  # noqa: E402
 from platforms.vrchat import group_talk  # noqa: E402
 from platforms.vrchat import initiative, solo_talk  # noqa: E402
 from platforms.vrchat import lean_stare  # noqa: E402
+from platforms.vrchat import emotes  # noqa: E402
 from platforms.vrchat import gemini_ears, local_ears  # noqa: E402
 from platforms.vrchat import reply_wording  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
@@ -1227,6 +1228,11 @@ class LunaInVRChat:
             # (e.g. an autonomous wander attached to a line)
             if not allow_roam_action and chosen_action in self._ROAM_ONLY_ACTIONS:
                 chosen_action = VRChatOSC.gesture_for_emotion(first[1]) or "stare_smug"
+            # a giggle, a pout or the "absolute cinema" pose in its place, when her words or her mood call for one
+            # (a body with no avatar animations has no emotes: the gesture stays as it is)
+            avatar_anims = getattr(self.osc, "anims", None)
+            chosen_action = emotes.swap(chosen_action, first[1], first[0], avatar_anims,
+                                        asked=bool(action or self.ai.last_action))
             self.world.record_action(chosen_action)
 
             self.speaking = True
@@ -1270,6 +1276,10 @@ class LunaInVRChat:
                         timing["voice"] = time.time()
                 if move_task is None:
                     move_task = asyncio.create_task(self.osc.perform(chosen_action))
+                elif move_task.done() and emotes.cue(text) == emotes.CINEMA:      # the meme, said later in her reply
+                    late = emotes.swap("", emo, text, getattr(self.osc, "anims", None))
+                    if late:
+                        move_task = asyncio.create_task(self.osc.perform(late))
                 idx += 1
                 item = await anext(sentences, None)
 

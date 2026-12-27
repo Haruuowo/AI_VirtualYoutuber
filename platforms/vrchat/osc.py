@@ -430,6 +430,8 @@ class VRChatOSC:
         face.py). force = show it even if the same emotion was just shown (touch reactions)."""
         if self.face is not None:
             self.face.show(emotion, hold_s=hold_s, force=force)
+        if self.anims is not None:
+            self.anims.feel(emotion)        # some talking gestures belong to a mood
 
     def _idle_look(self, idle, on: bool = True):
         """One of her idles is on in a quiet moment: the face her avatar file names for it, if it names one

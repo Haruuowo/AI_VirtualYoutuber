@@ -42,7 +42,9 @@ data = load_avatar_data(LUNA_AVATAR_ID)
 assert data["id"] == LUNA_AVATAR_ID
 fmap = face.FaceMap.from_data(data)
 assert fmap is not None and fmap.param == PARAM and fmap.neutral == 0
-assert sorted(fmap.faces.values()) == list(range(1, 26)), "one id per expression: the avatar's own 1..24, then Luna's own"
+assert sorted(fmap.faces.values()) == list(range(1, 36)), "one id per expression: the avatar's own 1..24, then Luna's own"
+# her own mixes for the emotes (27 Dec): all ten from the sheet are on the avatar, so a later pick is a change here only
+assert [fmap.faces[n] for n in ("Giggle", "Giggle_Peek", "Hmph", "Pout_Side", "Gasp", "Ah", "Flustered", "Deadpan", "Solemn", "Pleased")] == list(range(26, 36))
 assert fmap.faces["Smug_Quiet"] == 25 and fmap.faces["Smug_Quiet"] in {look.face for look in fmap.emotions["smug"]}
 assert fmap.faces["Big_Smile"] == 4 and fmap.faces["Sad"] == 15 and fmap.faces["><_Hau"] == 24
 print("avatar file OK")
@@ -58,7 +60,13 @@ for emo in sorted(VALID_EMOTIONS):
 assert all(look.face == 0 and not look.overlays for look in fmap.emotions["neutral"]), "neutral = normal face"
 assert set(fmap.emotions) == set(VALID_EMOTIONS), "no faces for emotions the brain cannot send"
 # lean_stare: her body's own (lean_stare.py); smug_idle: an idle inside her avatar (avatar_anims.py). Neither is a brain tag.
-assert set(fmap.actions) <= VALID_ACTIONS | {"lean_stare", "smug_idle"}, set(fmap.actions) - VALID_ACTIONS
+# giggle, pout, absolute_cinema: her body's own emotes (emotes.py), not brain tags either.
+assert set(fmap.actions) <= VALID_ACTIONS | {"lean_stare", "smug_idle", "giggle", "pout", "absolute_cinema"}, set(fmap.actions) - VALID_ACTIONS
+for _emote in ("giggle", "pout", "absolute_cinema"):
+    assert fmap.actions.get(_emote), f"her {_emote} has a face of its own for when she is not talking"
+assert {look.face for look in fmap.actions["giggle"]} == {fmap.faces["Giggle"], fmap.faces["Joy"]}
+assert {look.face for look in fmap.actions["pout"]} == {fmap.faces["Hmph"], fmap.faces["Puku-"]}
+assert [look.face for look in fmap.actions["absolute_cinema"]] == [fmap.faces["Deadpan"]]
 assert len({look.face for look in fmap.emotions["happy"]}) >= 2, "happy has some variety"
 print(f"emotion coverage OK ({len(fmap.emotions)} emotions)")
 
@@ -70,7 +78,7 @@ assert not any("heart" in p.lower() for p in fmap.params()), fmap.params()
 # ... and a file that asks for heart eyes does not get them
 naughty = copy.deepcopy(data)
 naughty["face"]["overlays"]["love"] = "Face/HeartEye"
-naughty["face"]["faces"]["Heart_Eyes"] = 30
+naughty["face"]["faces"]["Heart_Eyes"] = 99
 naughty["face"]["emotions"]["soft"] = [{"face": "normal", "overlays": ["love"]}, "Heart_Eyes", "Nagomi"]
 nmap = face.FaceMap.from_data(naughty)
 assert not any("heart" in p.lower() for p in nmap.params())

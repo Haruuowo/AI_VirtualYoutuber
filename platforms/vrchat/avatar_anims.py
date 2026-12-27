@@ -39,6 +39,13 @@ VRCHAT_IDLE_FACE=false       an idle no longer brings a face with it. Default: a
                              "smug_idle": her quiet smug smile), for its whole turn in quiet moments: on for
                              IDLE_FACE_S, a short rest so she blinks and her eyes follow people, on again, and
                              off when the idle ends. While she talks, the sentence's emotion decides, as always.
+VRCHAT_TALK_GESTURES=false   no talking gestures. Default: while she talks in an idle our notes give gestures
+                             to (section "anims" > "talk": idle -> short one-shot animations that start and end
+                             in that idle's stand), she plays one a moment into her sentence and another every
+                             few seconds, then goes straight back to the idle: small arm and hand movement, so
+                             she is not frozen while she speaks. "talk_moods" keeps a gesture to the emotions
+                             named for it (a raised finger for smug lines). Off, or an idle with no gestures
+                             named: she holds the idle while she talks, as before.
 Console: `anim` lists them, `anim <name or number>` plays one (a loop stays until `anim off`).
 
 Pure: the caller hands in how to send a parameter and the clock; only changes are sent.
@@ -63,8 +70,11 @@ IDLE_FACE_REST_S = 3.0      # ... then her normal face for a moment (blinking, e
 IDLE_KEEPS = ("stare_smug", "cutesy_idle")   # stances her head does: the idle stays under them
 IDLE_BACK_S = 1.2           # ... but an idle that was only interrupted is back this soon (less standing with her arms out)
 IDLE_AFTER_S = 4.0          # calm for this long before the idle starts
+TALK_FIRST_S = (0.3, 1.0)   # a talking gesture this long into her sentence ...
+TALK_GAP_S = (1.6, 4.5)     # ... and the next one this long after the last has ended, while she still talks
 MODES = ("emote", "pose", "arms")
-_IDLE = "(idle)"            # who started what is playing: an action's name, the idle or the console
+_IDLE = "(idle)"            # who started what is playing: an action's name, the idle, a talking gesture or the console
+_TALK = "(talk)"
 _CONSOLE = "(console)"
 
 
@@ -109,6 +119,8 @@ class AnimMap:
     by_name: dict[str, Anim] = field(default_factory=dict)
     by_number: dict[int, Anim] = field(default_factory=dict)
     actions: dict[str, Anim] = field(default_factory=dict)      # action tag -> its animation
+    talk: dict[str, list[Anim]] = field(default_factory=dict)   # idle -> the gestures she makes while she talks in it
+    talk_moods: dict[str, set[str]] = field(default_factory=dict)   # gesture -> only for these emotions
 
     @classmethod
     def build(cls, data, table) -> "AnimMap | None":
@@ -133,6 +145,16 @@ class AnimMap:
             anim = amap.by_name.get(str(name).lower())
             if anim is not None and not str(action).startswith("_"):
                 amap.actions[str(action)] = anim
+        talk = sec.get("talk")
+        for idle, names in (talk.items() if isinstance(talk, dict) else ()):
+            found = [amap.by_name.get(str(n).lower()) for n in (names if isinstance(names, list) else ())]
+            gestures = [g for g in found if g is not None and not g.loop]
+            if gestures and not str(idle).startswith("_"):
+                amap.talk[str(idle).lower()] = gestures
+        moods = sec.get("talk_moods")
+        for name, emotions in (moods.items() if isinstance(moods, dict) else ()):
+            if isinstance(emotions, list) and not str(name).startswith("_"):
+                amap.talk_moods[str(name).lower()] = {str(e).lower() for e in emotions}
         return amap
 
     def find(self, name_or_number) -> Anim | None:
@@ -171,6 +193,9 @@ class AvatarAnims:
         self._idle_until = 0.0
         self._idle_last: Anim | None = None  # the idle whose turn it is, also while it is interrupted
         self._look_at = 0.0                 # when the idle's look is due again
+        self._talk_at: float | None = None  # when her next talking gesture is due (None: she is not talking)
+        self._talk_last: Anim | None = None
+        self._mood = ""                     # her sentence's emotion (feel)
         self._sent: int | None = None
 
     @property
@@ -212,7 +237,7 @@ class AvatarAnims:
         if not self.active or self._by == _CONSOLE and self.playing is not None:
             return None
         anim = self.map.actions.get(action)
-        if (anim is None and not moving and self._by == _IDLE and action in IDLE_KEEPS
+        if (anim is None and not moving and self._by in (_IDLE, _TALK) and action in IDLE_KEEPS
                 and env_flag("VRCHAT_AVATAR_IDLE_TALK", True)):
             return None                     # a stance of her head: streamed as always, her idle stays on
         if anim is None or moving:          # her own gesture or her legs: nothing of ours in the way
@@ -239,17 +264,25 @@ class AvatarAnims:
         if not self.active:
             return
         now = self._clock()
+        names = (os.getenv("VRCHAT_AVATAR_IDLE") or "").split(",")
+        idles = [i for i in (self.map.find(n.strip()) for n in names if n.strip()) if i is not None]
+        if calm:
+            self._talk_at = None            # her next sentence starts with its own short wait
+        if self.playing is not None and self._by == _TALK and not moving and now >= self._until and idles:
+            self._talk_at = None if calm else now + random.uniform(*TALK_GAP_S)
+            self._next_idle(idles, now, calm)       # the gesture is over: straight back to her idle, not through 0
+            return
         if self.playing is not None and self._until is not None and now >= self._until:
             self.stop()
-        if self.playing is not None and self._by != _IDLE:
+        if self.playing is not None and self._by not in (_IDLE, _TALK):
             return
         if moving or (not calm and not env_flag("VRCHAT_AVATAR_IDLE_TALK", True)):
             if self.playing is not None:
                 self.stop()
             self._calm_since = None
             return
-        names = (os.getenv("VRCHAT_AVATAR_IDLE") or "").split(",")
-        idles = [i for i in (self.map.find(n.strip()) for n in names if n.strip()) if i is not None]
+        if self.playing is not None and self._by == _TALK:
+            return                          # a gesture that has started plays out, also when her sentence is over
         if not idles:
             return
         if self.playing is not None:        # an idle is on: with several named, the next one after its turn
@@ -257,6 +290,7 @@ class AvatarAnims:
                 self._next_idle(idles, now, calm)
             elif not calm:
                 self._look_at = max(self._look_at, now + IDLE_FACE_REST_S)   # her sentence's face first
+                self._talk(now)
             elif now >= self._look_at:
                 self._look(now)
             return
@@ -279,6 +313,28 @@ class AvatarAnims:
             self._look(now)
         else:
             self._look_at = now + IDLE_FACE_REST_S
+
+    def feel(self, emotion: str | None):
+        """Her sentence's emotion: some talking gestures belong to a mood (our notes, "talk_moods")."""
+        self._mood = (emotion or "").lower()
+
+    def _talk(self, now: float):
+        """She is talking in an idle: a gesture when one is due, if our notes give this idle any."""
+        gestures = self.map.talk.get(self.playing.name) if env_flag("VRCHAT_TALK_GESTURES", True) else None
+        if not gestures:
+            return
+        if self._talk_at is None:
+            self._talk_at = now + random.uniform(*TALK_FIRST_S)
+        if now < self._talk_at:
+            return
+        moods = self.map.talk_moods
+        fits = [g for g in gestures if g.name not in moods or self._mood in moods[g.name]]
+        fresh = [g for g in fits if g != self._talk_last] or fits
+        if not fresh:
+            return
+        pick = random.choice(fresh + [g for g in fresh if g.name in moods])     # one made for this mood: twice as likely
+        self._talk_last = pick
+        self._play(pick, _TALK, now + pick.seconds)
 
     def _look(self, now: float):
         self._look_at = now + IDLE_FACE_S + IDLE_FACE_REST_S

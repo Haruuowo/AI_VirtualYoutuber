@@ -14,7 +14,9 @@
       "Angry": 1, "Aozame": 2, "Be-": 3, "Big_Smile": 4, "Close_Eye": 5, "Doya": 6, "Guruguru": 7,
       "Jito_Smile": 8, "Joy": 9, "Kirakira": 10, "Nagomi": 11, "Niya": 12, "O_O": 13, "Puku-": 14,
       "Sad": 15, "Sleepy": 16, "Surprise": 17, "Tear_1": 18, "Tear_2": 19, "Tehepero": 20, "Waru": 21,
-      "White_Eye": 22, "><_Happy": 23, "><_Hau": 24, "Smug_Quiet": 25
+      "White_Eye": 22, "><_Happy": 23, "><_Hau": 24, "Smug_Quiet": 25,
+      "Giggle": 26, "Giggle_Peek": 27, "Hmph": 28, "Pout_Side": 29, "Gasp": 30, "Ah": 31, "Flustered": 32,
+      "Deadpan": 33, "Solemn": 34, "Pleased": 35
     },
     "overlays": {
       "blush": "Face/Cheek",
@@ -37,6 +39,9 @@
       "_about": "The face for a gesture she makes while NOT talking (while she talks, the sentence's emotion decides).",
       "lean_stare": ["O_O"],
       "smug_idle": ["Smug_Quiet"],
+      "giggle": [{"face": "Giggle", "weight": 2}, {"face": "Joy", "weight": 1}],
+      "pout": [{"face": "Hmph", "weight": 2}, {"face": "Puku-", "weight": 1}],
+      "absolute_cinema": ["Deadpan"],
       "wave": ["Big_Smile"],
       "clap": ["Joy"],
       "cheer": ["><_Happy"],
@@ -92,7 +97,23 @@
       "finger_gun": "vroid_shoot",
       "spin": "vroid_spin",
       "dance": "dance",
-      "cheer": "cheer"
+      "cheer": "cheer",
+      "clap": "luna_clap",
+      "_emotes": "The next three are not brain tags: her body picks them itself from her words and mood (emotes.py, VRCHAT_EMOTES).",
+      "giggle": "giggle",
+      "pout": "pout",
+      "absolute_cinema": "absolute_cinema"
+    },
+    "talk": {
+      "_about": "Small hand gestures while she TALKS (avatar_anims.py, VRCHAT_TALK_GESTURES): idle name -> the one-shot animations that may cut in on it. Each starts and ends in that idle's own stand, so only an idle they were made for is listed; in the other idles she keeps still while talking.",
+      "main_idle": ["talk_open", "talk_both", "talk_point", "talk_chest", "talk_peace", "talk_fist"]
+    },
+    "talk_moods": {
+      "_about": "A gesture listed here is only made when the sentence has one of these emotions (and is then a little likelier than the plain ones). Not listed = fits any mood.",
+      "talk_point": ["smug", "teasing", "curious"],
+      "talk_chest": ["soft", "sad", "surprised"],
+      "talk_peace": ["happy", "excited"],
+      "talk_fist": ["excited", "happy"]
     }
   },
 

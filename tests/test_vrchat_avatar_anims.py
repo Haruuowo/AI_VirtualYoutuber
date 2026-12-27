@@ -12,14 +12,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["VRCHAT_UNITY_CLIPS"] = "false"
-for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE", "VRCHAT_AVATAR_IDLE_SWAP_S", "VRCHAT_AVATAR_IDLE_TALK"):
+for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE", "VRCHAT_AVATAR_IDLE_SWAP_S", "VRCHAT_AVATAR_IDLE_TALK", "VRCHAT_TALK_GESTURES"):
     os.environ.pop(key, None)
 
 from luna.brain import VALID_ACTIONS  # noqa: E402
 from platforms.vrchat import avatar_anims as aa  # noqa: E402
 
 # importing luna loads the owner's .env, which may switch these on: this suite checks the defaults
-for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE", "VRCHAT_AVATAR_IDLE_SWAP_S", "VRCHAT_AVATAR_IDLE_TALK"):
+for key in ("VRCHAT_AVATAR_ANIMS", "VRCHAT_AVATAR_IDLE", "VRCHAT_AVATAR_IDLE_SWAP_S", "VRCHAT_AVATAR_IDLE_TALK", "VRCHAT_TALK_GESTURES"):
     os.environ.pop(key, None)
 import platforms.vrchat.osc as osc_mod  # noqa: E402
 from platforms.vrchat.avatar_profile import LUNA_AVATAR_ID, AvatarProfile, load_avatar_data, luna_params  # noqa: E402
@@ -66,7 +66,8 @@ data = load_avatar_data(LUNA_AVATAR_ID)
 sec = data["anims"]
 assert sec["param"] == P
 acts = {k: v for k, v in sec["actions"].items() if not k.startswith("_")}
-assert acts and set(acts) <= VALID_ACTIONS | {"lean_stare"}, set(acts) - VALID_ACTIONS   # lean_stare: her body's own (lean_stare.py), not a brain tag
+# lean_stare (lean_stare.py) and giggle, pout, absolute_cinema (emotes.py) are her body's own, not brain tags
+assert acts and set(acts) <= VALID_ACTIONS | {"lean_stare", "giggle", "pout", "absolute_cinema"}, set(acts) - VALID_ACTIONS
 assert P in luna_params(data)[0], "with the switch on VRChat's list is checked for the parameter"
 os.environ["VRCHAT_AVATAR_ANIMS"] = "false"
 assert P not in luna_params(data)[0], "off: nobody is told a parameter is missing"
@@ -352,6 +353,112 @@ os.environ.pop("VRCHAT_AVATAR_IDLE_TALK")
 os.environ.pop("VRCHAT_AVATAR_IDLE")
 print("idle while talking OK")
 
+# ── talking gestures: while she talks in an idle that has them (our notes: "talk"), a short gesture now and
+#    then, and straight back to that idle. Small arm and hand movement, so she is not frozen as she speaks ──
+TABLE_T = {"param": P, "anims": TABLE["anims"] + [
+    {"name": "talk_a", "number": 21, "seconds": 2.0, "loop": False, "mode": "pose"},
+    {"name": "talk_b", "number": 22, "seconds": 2.0, "loop": False, "mode": "pose"},
+    {"name": "talk_smug", "number": 23, "seconds": 2.0, "loop": False, "mode": "pose"}]}
+NOTES_T = {"anims": {"param": P, "actions": NOTES["anims"]["actions"],
+                     "talk": {"happy_idle": ["talk_a", "talk_b", "talk_smug", "dance", "not_in_the_table"], "_about": "x"},
+                     "talk_moods": {"talk_smug": ["smug", "teasing"], "_about": "x"}}}
+tmap = aa.AnimMap.build(NOTES_T, TABLE_T)
+assert [g.name for g in tmap.talk["happy_idle"]] == ["talk_a", "talk_b", "talk_smug"], "a loop or a name the avatar lacks is no gesture"
+assert set(tmap.talk) == {"happy_idle"} and tmap.talk_moods == {"talk_smug": {"smug", "teasing"}}
+assert amap.talk == {} and amap.talk_moods == {}, "notes without the section: no gestures"
+aa.TALK_FIRST_S, aa.TALK_GAP_S = (0.5, 0.5), (2.0, 2.0)
+os.environ["VRCHAT_AVATAR_IDLE"] = "happy_idle"
+
+
+def talk_for(a, clock, seconds: float, calm: bool = False):
+    for _ in range(round(seconds * 10)):
+        clock.t += 0.1
+        a.tick(calm=calm)
+
+
+def talking(tmap=tmap):
+    looks = []
+    a, sent, clock = make(amap=tmap)
+    a.on_idle = lambda idle, on=True: looks.append((idle.name, on))
+    calm_for_a(a, clock, aa.IDLE_AFTER_S + 0.3)
+    assert sent[-1] == (P, 1)
+    del sent[:]
+    return a, sent, clock, looks
+
+
+def calm_for_a(a, clock, seconds: float):
+    talk_for(a, clock, seconds, calm=True)
+
+
+a, sent, clock, looks = talking()
+talk_for(a, clock, 0.3)
+assert sent == [], "not at her very first word"
+talk_for(a, clock, 0.4)
+assert len(sent) == 1 and sent[0][1] in (21, 22), ("a gesture a moment into her sentence, and none that belongs to another mood", sent)
+first = sent[0][1]
+assert a.playing.number == first and looks[-1] == ("happy_idle", False), "the idle's look ends where the gesture cuts in"
+talk_for(a, clock, 1.8)
+assert len(sent) == 1, "it plays to its end"
+talk_for(a, clock, 0.4)
+assert sent[1:] == [(P, 1)], ("then straight back to her idle, never through her tracked body (0)", sent)
+assert a.playing.name == "happy_idle" and looks[-1] == ("happy_idle", False), "no idle look while she still talks"
+talk_for(a, clock, 1.7)
+assert len(sent) == 2, "a pause before the next one"
+talk_for(a, clock, 0.5)
+assert len(sent) == 3 and sent[2][1] in (21, 22) and sent[2][1] != first, ("the next gesture is another one", sent)
+talk_for(a, clock, 0.5, calm=True)          # she finished her sentence mid-gesture
+assert len(sent) == 3, "a gesture that has started plays out"
+talk_for(a, clock, 1.8, calm=True)
+assert sent[3:] == [(P, 1)] and looks[-1] == ("happy_idle", True), "back in her idle, quiet: its look is on again"
+talk_for(a, clock, 20.0, calm=True)
+assert len(sent) == 4, "no talking gestures while she is quiet"
+talk_for(a, clock, 0.7)
+assert len(sent) == 5 and sent[4][1] in (21, 22), "her next sentence starts with its own short wait"
+assert (P, 0) not in sent
+
+# the gestures of a mood only in that mood (her sentence's emotion: feel())
+a, sent, clock, looks = talking()
+a.feel("happy")
+talk_for(a, clock, 120.0)
+assert {n for _p, n in sent} == {1, 21, 22}, "talk_smug is for smug and teasing lines"
+a, sent, clock, looks = talking()
+a.feel("smug")
+talk_for(a, clock, 120.0)
+assert {n for _p, n in sent} == {1, 21, 22, 23}, "a smug line may bring it, next to the everyday ones"
+played = [n for _p, n in sent if n != 1]
+assert all(x != y for x, y in zip(played, played[1:])), "never the same gesture twice in a row"
+
+# what else she does: a stance of her head keeps the gesture, her own gesture or her legs end it, an action's animation takes over
+a, sent, clock, looks = talking()
+talk_for(a, clock, 0.7)
+n = len(sent)
+for stance in aa.IDLE_KEEPS:
+    assert a.start(stance) is None and len(sent) == n and a.playing.number in (21, 22), stance
+assert a.start("wave") == 3.4 and sent[-1] == (P, 6), "an action with an animation of its own takes over"
+a, sent, clock, looks = talking()
+talk_for(a, clock, 0.7)
+assert a.start("point") is None and sent[-1] == (P, 0), "her streamed gesture needs her arms"
+a, sent, clock, looks = talking()
+talk_for(a, clock, 0.7)
+clock.t += 0.1
+a.tick(calm=False, moving=True)
+assert sent[-1] == (P, 0), "walking ends a talking gesture like it ends an idle"
+
+# off switch, and an idle with no gestures named: she keeps still, as before
+os.environ["VRCHAT_TALK_GESTURES"] = "false"
+a, sent, clock, looks = talking()
+talk_for(a, clock, 10.0)
+assert sent == [], "VRCHAT_TALK_GESTURES=false: the idle simply stays on while she talks"
+os.environ.pop("VRCHAT_TALK_GESTURES")
+os.environ["VRCHAT_AVATAR_IDLE"] = "dance"
+a, sent, clock = make(amap=tmap)
+talk_for(a, clock, aa.IDLE_AFTER_S + 0.3, calm=True)
+del sent[:]
+talk_for(a, clock, 10.0)
+assert sent == [], "only the idles our notes give gestures to"
+os.environ.pop("VRCHAT_AVATAR_IDLE")
+print("talking gestures OK")
+
 # ── console: anim <name or number>, anim off ───────────────────────────────
 a, sent, clock = make()
 del sent[:]
@@ -438,6 +545,12 @@ try:
     assert osc._walking() is True, "for an action's own animation a turn still counts as moving, as before"
     osc.drive_state = (0.0, 0.0)
 
+    # her sentence's emotion reaches the animation picker too (some talking gestures belong to a mood)
+    felt = []
+    osc.anims.feel = felt.append
+    osc.apply_emotion_face("smug")
+    assert felt == ["smug"]
+
     for off in ("no parameter", "no table", "switch off"):
         if off == "switch off":
             os.environ["VRCHAT_AVATAR_ANIMS"] = "false"
@@ -494,7 +607,24 @@ _real = _json.loads((Path(__file__).resolve().parents[1] / "platforms" / "vrchat
 assert _real["anims"]["actions"].get("wave") == "vroid_greeting", "her wave is the avatar's VRoid greeting"
 assert _real["anims"]["actions"].get("squat_bounce") == "vroid_squat", "the other actions keep their animations"
 # her clap too: the avatar's stock clap (VRChat swaps in its own clip) was seen broken live on 26 Dec
-assert "clap" not in _real["anims"]["actions"], "her clap must be the streamed one, not the stock emote"
-print("her wave and clap in the avatar file OK")
+assert _real["anims"]["actions"].get("clap") == "luna_clap", "her clap is the one made for her own body (the stock emote's hands missed each other)"
+for _emote in ("giggle", "pout", "absolute_cinema"):
+    assert _real["anims"]["actions"].get(_emote) == _emote, "her body's own emotes (emotes.py) play the animation of the same name"
+_talk = _real["anims"]["talk"]
+assert [k for k in _talk if not k.startswith("_")] == ["main_idle"], "talking gestures start and end in her main stand: only that idle has them"
+assert sorted(_talk["main_idle"]) == ["talk_both", "talk_chest", "talk_fist", "talk_open", "talk_peace", "talk_point"]
+_moods = {k: v for k, v in _real["anims"]["talk_moods"].items() if not k.startswith("_")}
+from luna.brain import VALID_EMOTIONS as _EMOTIONS  # noqa: E402
+assert set(_moods) < set(_talk["main_idle"]) and all(v and set(v) <= _EMOTIONS for v in _moods.values()), _moods
+assert not {"talk_open", "talk_both"} & set(_moods), "the two plain gestures fit any mood"
+# ... and with an avatar build that holds them, her real notes give her all of it
+_names = ["main_idle"] + _talk["main_idle"] + ["luna_clap", "giggle", "pout", "absolute_cinema"]
+_m = aa.AnimMap.build(_real, {"param": "Luna/Anim", "anims": [{"name": n, "number": i + 1, "seconds": 3.0, "loop": n == "main_idle",
+                                                              "mode": "pose" if n.startswith(("main", "talk")) else "emote"}
+                                                             for i, n in enumerate(_names)]})
+assert [g.name for g in _m.talk["main_idle"]] == _talk["main_idle"] and _m.talk_moods["talk_point"] == set(_moods["talk_point"])
+assert {a: _m.actions[a].name for a in ("clap", "giggle", "pout", "absolute_cinema")} == {
+    "clap": "luna_clap", "giggle": "giggle", "pout": "pout", "absolute_cinema": "absolute_cinema"}
+print("her wave, clap, emotes and talking gestures in the avatar file OK")
 
 print("\nALL AVATAR ANIMATION CHECKS PASSED")
