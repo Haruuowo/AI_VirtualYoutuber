@@ -11,7 +11,9 @@ gesture already chosen for it, and answers with that gesture or an emote in its 
   her words     "haha", "hehe", "lol", "pfft"           -> giggle
                 "hmph", "no fair", "meanie", "pouting"   -> pout
                 "absolute cinema"                         -> absolute_cinema (wins over any gesture)
-  her mood      now and then, with no cue at all: a happy or teasing line a giggle, an annoyed line a pout
+  her mood      now and then, with no cue at all: a happy or teasing line a giggle, an annoyed line a pout.
+                A neutral line goes by the mood that lingers from the last minute or two (mood.py): happy
+                or smug a giggle, grumpy a pout, with the same dice and gap (VRCHAT_MOOD=false: it does not)
 
 A gesture that was asked for (the brain's own [action:x], a player's request) is kept; only the meme
 pose replaces it. Which animation and which face an emote is: our notes on the avatar
@@ -46,6 +48,7 @@ CUES = (
     (POUT, re.compile(r"\b(?:h+m+p[hf]+|humph|pout(?:s|ing|y)?|no fair|meanie)\b", re.I)),
 )
 MOODS = {GIGGLE: ("happy", "teasing"), POUT: ("annoyed",)}
+LINGERING = {GIGGLE: ("happy", "smug"), POUT: ("grumpy",)}      # the same for a neutral line in a mood of mood.py
 EMOTES = (GIGGLE, POUT, CINEMA)
 
 
@@ -110,8 +113,11 @@ class Emotes:
             return action
         if said is not None:
             return self._take(said, anims, gap_s()) or action
-        mood = (emotion or "").lower()
-        for emote, moods in MOODS.items():
+        mood, table = (emotion or "").lower(), MOODS
+        lingering = getattr(anims, "lingering", None)
+        if mood == "neutral" and lingering is not None:
+            mood, table = lingering(), LINGERING
+        for emote, moods in table.items():
             if mood in moods and available(anims, emote) and self._rng.random() < chance():
                 return self._take(emote, anims, gap_s()) or action
         return action

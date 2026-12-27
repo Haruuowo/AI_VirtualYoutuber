@@ -151,6 +151,10 @@ class TouchReactor:
             self._say(kind, kind.line, spoken, again=False, now=now)
         if kind.name == "headpat":
             self._later(self.hold_escalate_s, self._check_hold, param, now)
+            mood = getattr(luna, "mood", None)
+            if mood is not None:            # it lingers a little (mood.py)
+                mood.nudge("shy", 0.6)
+                mood.nudge("happy", 0.4)
         self._remember(account, kind)
 
     def _check_hold(self, param: str, started: float):

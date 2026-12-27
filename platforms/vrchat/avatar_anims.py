@@ -52,6 +52,10 @@ VRCHAT_IDLE_FIDGETS=false    no fidgets. Default: in quiet moments of an idle ou
                              face, her fingertips tapping together) and she goes straight back to the idle.
                              Never while she talks. A fidget may bring a face (section "face" > "actions").
 VRCHAT_IDLE_FIDGET_S=        about how many seconds between two fidgets (never under 8). Not set: 25 to 55.
+VRCHAT_MOOD=false            her lingering mood (mood.py) has no say. Default: it tilts two picks made here, by our
+                             notes (section "anims" > "moods": mood -> the idles and fidgets that go with it): which
+                             change from her main idle comes next, once one is due, and which fidget she does. Never
+                             when or how often. No mood, or no notes on it: picked as before.
 Console: `anim` lists them, `anim <name or number>` plays one (a loop stays until `anim off`).
 
 Pure: the caller hands in how to send a parameter and the clock; only changes are sent.
@@ -79,6 +83,7 @@ IDLE_AFTER_S = 4.0          # calm for this long before the idle starts
 TALK_FIRST_S = (0.3, 1.0)   # a talking gesture this long into her sentence ...
 TALK_GAP_S = (1.6, 4.5)     # ... and the next one this long after the last has ended, while she still talks
 FIDGET_GAP_S = (25.0, 55.0)  # quiet in her idle for this long, then her hands do something small
+MOOD_WEIGHT = 3             # an idle or fidget that goes with her lingering mood is this many times as likely
 MODES = ("emote", "pose", "arms")
 _IDLE = "(idle)"            # who started what is playing: an action's name, the idle, a talking gesture or the console
 _TALK = "(talk)"
@@ -131,6 +136,7 @@ class AnimMap:
     talk: dict[str, list[Anim]] = field(default_factory=dict)   # idle -> the gestures she makes while she talks in it
     talk_moods: dict[str, set[str]] = field(default_factory=dict)   # gesture -> only for these emotions
     fidgets: dict[str, list[Anim]] = field(default_factory=dict)    # idle -> what her hands do in its quiet moments
+    moods: dict[str, dict[str, list[Anim]]] = field(default_factory=dict)   # lingering mood -> "idles" / "fidgets" it likes
 
     @classmethod
     def build(cls, data, table) -> "AnimMap | None":
@@ -166,6 +172,13 @@ class AnimMap:
         for name, emotions in (moods.items() if isinstance(moods, dict) else ()):
             if isinstance(emotions, list) and not str(name).startswith("_"):
                 amap.talk_moods[str(name).lower()] = {str(e).lower() for e in emotions}
+        lingering = sec.get("moods")
+        for mood, likes in (lingering.items() if isinstance(lingering, dict) else ()):
+            for kind in ("idles", "fidgets"):
+                names = likes.get(kind) if isinstance(likes, dict) and not str(mood).startswith("_") else None
+                found = [amap.by_name.get(str(n).lower()) for n in (names if isinstance(names, list) else ())]
+                if any(found):
+                    amap.moods.setdefault(str(mood).lower(), {})[kind] = [f for f in found if f is not None]
         return amap
 
     def find(self, name_or_number) -> Anim | None:
@@ -219,6 +232,7 @@ class AvatarAnims:
         self._fidget_at: float | None = None  # when her next fidget is due (None: not waiting for one yet)
         self._fidget_last: Anim | None = None
         self._mood = ""                     # her sentence's emotion (feel)
+        self.lingering = None               # asks for the mood that outlasts it (mood.Mood.now), if she has one
         self._sent: int | None = None
 
     @property
@@ -330,7 +344,8 @@ class AvatarAnims:
         if idle not in idles or now >= self._idle_until:    # else: interrupted inside its turn, the same one again
             turn, others = self._idle_turn, idles[1:]
             main = turn % 2 == 0 or not others          # main, a change, main, the next change, ...
-            idle = idles[0] if main else others[(turn // 2) % len(others)]
+            leaning = None if main else self._leaning("idles", others)
+            idle = idles[0] if main else random.choice(leaning) if leaning else others[(turn // 2) % len(others)]
             self._idle_turn += 1
             self._idle_until = now + (_idle_swap_s(IDLE_SWAP_S if main else IDLE_VARY_S) or float("inf"))
             self._idle_last = idle
@@ -339,6 +354,15 @@ class AvatarAnims:
             self._look(now)
         else:
             self._look_at = now + IDLE_FACE_REST_S
+
+    def _leaning(self, kind: str, options: list) -> list | None:
+        """The options with the ones that go with her lingering mood in it several times, to pick from.
+        None: no mood, or it has no favourite among them."""
+        mood = self.lingering() if self.lingering is not None else None
+        likes = self.map.moods.get(mood, {}).get(kind, ())
+        if not any(o in likes for o in options):
+            return None
+        return [o for o in options for _ in range(MOOD_WEIGHT if o in likes else 1)]
 
     def feel(self, emotion: str | None):
         """Her sentence's emotion: some talking gestures belong to a mood (our notes, "talk_moods")."""
@@ -372,7 +396,8 @@ class AvatarAnims:
             self._fidget_at = now + _fidget_gap_s()
         if now < self._fidget_at:
             return False
-        pick = random.choice([f for f in fidgets if f != self._fidget_last] or fidgets)
+        fresh = [f for f in fidgets if f != self._fidget_last] or fidgets
+        pick = random.choice(self._leaning("fidgets", fresh) or fresh)
         self._fidget_last, self._fidget_at = pick, None
         self._play(pick, _FIDGET, now + pick.seconds)
         if self.on_idle is not None and env_flag("VRCHAT_IDLE_FACE", True):

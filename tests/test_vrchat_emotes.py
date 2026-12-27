@@ -83,6 +83,57 @@ assert e.swap("cutesy_idle", "happy", "Hehe.", ALL) == "giggle", "... her words 
 os.environ.pop("VRCHAT_EMOTES_CHANCE")
 print("moods OK")
 
+# 3b. a neutral line in a lingering mood (mood.py): a happy or smug one may bring the giggle, a grumpy one the
+#     pout, by the same dice and gap. A line with a feeling of its own goes by that feeling
+def lingering(mood, *names):
+    anims = anims_with(*(names or ("giggle", "pout", "absolute_cinema")))
+    anims.lingering = lambda: mood
+    return anims
+
+
+HAT = "That is a nice hat."
+for mood, emote in (("happy", "giggle"), ("smug", "giggle"), ("grumpy", "pout"), ("shy", "point"), (None, "point")):
+    e, clock = fresh(dice=0.0)
+    assert e.swap("point", "neutral", HAT, lingering(mood)) == emote, mood
+    e, clock = fresh(dice=0.99)
+    assert e.swap("point", "neutral", HAT, lingering(mood)) == "point", "the same dice"
+    for own in ("sad", "soft", "curious", "surprised", "smug", "excited", None, ""):
+        e, clock = fresh(dice=0.0)
+        assert e.swap("point", own, HAT, lingering(mood)) == "point", (mood, own)
+e, clock = fresh(dice=0.0)
+assert e.swap("point", "annoyed", HAT, lingering("happy")) == "pout", "the sentence's own feeling first"
+assert e.swap("wave", "neutral", HAT, lingering("happy"), asked=True) == "wave"
+assert e.swap("point", "neutral", HAT, lingering("happy")) == "giggle"
+assert e.swap("point", "neutral", HAT, lingering("smug")) == "point", "the same gap"
+assert e.swap("point", "neutral", HAT, lingering("grumpy", "giggle")) == "point", "her avatar has no pout"
+
+
+class Count(Dice):
+    n = 0
+    def random(self):
+        self.n += 1
+        return self.v
+
+
+dice = Count(0.99)
+emotes.Emotes(clock=Clock(), rng=dice).swap("point", "neutral", HAT, lingering("happy"))
+assert dice.n == 1, "one throw, as for a line with that feeling"
+# VRCHAT_MOOD=false: a neutral line brings nothing, whatever she felt before
+from platforms.vrchat.mood import Mood  # noqa: E402
+for key in ("VRCHAT_MOOD", "VRCHAT_MOOD_FADE_S"):
+    os.environ.pop(key, None)
+felt, anims = Mood(), anims_with("giggle")
+felt.feel("happy")
+felt.feel("happy")
+anims.lingering = felt.now
+e, clock = fresh(dice=0.0)
+assert e.swap("point", "neutral", HAT, anims) == "giggle"
+os.environ["VRCHAT_MOOD"] = "false"
+e, clock = fresh(dice=0.0)
+assert e.swap("point", "neutral", HAT, anims) == "point"
+os.environ.pop("VRCHAT_MOOD")
+print("lingering moods OK")
+
 # 4. not the same one again right away
 e, clock = fresh(dice=0.0)
 assert e.swap("cutesy_idle", "happy", "Hehe.", ALL) == "giggle"

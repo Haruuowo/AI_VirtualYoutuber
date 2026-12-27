@@ -63,6 +63,7 @@ from platforms.vrchat import group_talk  # noqa: E402
 from platforms.vrchat import initiative, solo_talk  # noqa: E402
 from platforms.vrchat import lean_stare  # noqa: E402
 from platforms.vrchat import emotes  # noqa: E402
+from platforms.vrchat import mood  # noqa: E402
 from platforms.vrchat import gemini_ears, local_ears  # noqa: E402
 from platforms.vrchat import reply_wording  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
@@ -230,6 +231,9 @@ class LunaInVRChat:
             port=getattr(args, "port", None),
             use_vr=self.use_vr,
         )
+        # How her last minute or two went: tilts which idle, fidget and emote she picks (mood.py)
+        self.mood = mood.Mood(say=print)
+        self.osc.anims.lingering = self.mood.now
         self.world = VRChatWorldState(self_name=os.getenv("VRCHAT_LUNA_USER", "Luna") or "Luna")
         if getattr(args, "chill", False):
             self.world.set_behavior("chill", "hanging out in place")
@@ -1207,6 +1211,8 @@ class LunaInVRChat:
             # One emotion drives voice (already synthesized), face and body language together
             self.osc.apply_emotion_face(emo)
             self.osc.vr_tracker.set_emotion(emo)
+            if getattr(self, "mood", None) is not None:
+                self.mood.feel(emo)
             if text:
                 shown.append(text)
                 line = " ".join(shown)
@@ -1271,6 +1277,8 @@ class LunaInVRChat:
                         break
                     self.osc.apply_emotion_face(emo)
                     self.osc.vr_tracker.set_emotion(emo)
+                    if getattr(self, "mood", None) is not None:
+                        self.mood.feel(emo)
                     await self.osc.say(text)
                     if timing is not None and idx == 0:
                         timing["voice"] = time.time()

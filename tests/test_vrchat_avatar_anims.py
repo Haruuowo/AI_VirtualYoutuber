@@ -546,6 +546,103 @@ assert sent == [], "only the idles our notes give fidgets to"
 os.environ.pop("VRCHAT_AVATAR_IDLE")
 print("idle fidgets OK")
 
+# ── her lingering mood (mood.py) tilts which idle and which fidget, by our notes ("moods"): never when,
+#    never how often, and with no mood, no notes or the switch off everything is as before ──
+import random  # noqa: E402
+from collections import Counter  # noqa: E402
+from platforms.vrchat.mood import Mood  # noqa: E402
+
+for key in ("VRCHAT_MOOD", "VRCHAT_MOOD_FADE_S"):
+    os.environ.pop(key, None)
+TABLE_M = {"param": P, "anims": TABLE_F["anims"] + [
+    {"name": n, "number": 40 + i, "seconds": 2.0, "loop": True, "mode": "pose"} for i, n in enumerate(("hip", "cute", "smug"))] + [
+    {"name": "fid_c", "number": 33, "seconds": 2.0, "loop": False, "mode": "pose"}]}
+NOTES_M = {"anims": {"param": P, "fidgets": {"happy_idle": ["fid_a", "fid_b", "fid_c"]},
+                     "moods": {"_about": "x", "smug": {"idles": ["smug", "hip", "not_in_the_table"], "fidgets": ["fid_a"]},
+                               "shy": {"idles": ["cute"]}, "happy": {"idles": ["happy_idle"], "fidgets": ["fid_b", "fid_c"]},
+                               "grumpy": {"idles": ["not_in_the_table"], "fidgets": []}, "odd": "x"}}}
+moodmap = aa.AnimMap.build(NOTES_M, TABLE_M)
+assert [i.name for i in moodmap.moods["smug"]["idles"]] == ["smug", "hip"], "a name the avatar lacks is skipped"
+assert amap.moods == {} and fidmap.moods == {}, "notes without the section: no preferences"
+for odd in ("x", [], None, {"smug": {"idles": "smug"}}):
+    assert aa.AnimMap.build({"anims": dict(NOTES_M["anims"], moods=odd)}, TABLE_M) is not None, odd
+
+
+def day(lingering=None, minutes=60, notes=moodmap, seed=7):
+    """What she plays through calm minutes: [(second, number)], the same dice every time."""
+    random.seed(seed)
+    a, sent, clock = make(amap=notes)
+    if lingering is not None:
+        a.lingering = lingering
+    del sent[:]
+    log = []
+    for _ in range(int(minutes * 60 * 5)):
+        clock.t += 0.2
+        a.tick(calm=True)
+        log += [(round(clock.t, 1), n) for _p, n in sent]
+        del sent[:]
+    return log
+
+
+os.environ["VRCHAT_AVATAR_IDLE"] = "happy_idle, hip, cute, smug"
+MAIN, HIP, CUTE, SMUG_N = 1, 40, 41, 42
+FID3 = (31, 32, 33)
+
+# no mood, or one she has no say in: exactly the run without it, to the tick
+plain = day()
+assert day(lambda: None) == plain and day(lambda: "odd") == plain
+bare = aa.AnimMap.build({"anims": {k: v for k, v in NOTES_M["anims"].items() if k != "moods"}}, TABLE_M)
+assert day(notes=bare) == plain and day(lambda: "smug", notes=bare) == plain, "an avatar file without moods: as today"
+assert day(lambda: "grumpy") == plain, "a mood whose animations this avatar lacks: as today"
+# the switch: a full-blown smug mood with VRCHAT_MOOD=false changes nothing at all
+os.environ["VRCHAT_MOOD"] = "false"
+off = Mood()
+for _ in range(9):
+    off.feel("smug")
+assert day(off.now) == plain, "VRCHAT_MOOD=false: exactly as before"
+os.environ.pop("VRCHAT_MOOD")
+
+# which idle: a fixed turn length, no fidgets, so the moments can be compared one by one
+os.environ["VRCHAT_AVATAR_IDLE_SWAP_S"], os.environ["VRCHAT_IDLE_FIDGETS"] = "30", "false"
+plain = day(minutes=600)
+assert [n for _t, n in plain[:7]] == [MAIN, HIP, MAIN, CUTE, MAIN, SMUG_N, MAIN], plain[:7]
+for mood, liked, other in (("smug", (HIP, SMUG_N), CUTE), ("shy", (CUTE,), HIP)):
+    asked = []
+    run = day(lambda: asked.append(1) or mood, minutes=600)
+    assert [t for t, _n in run] == [t for t, _n in plain], "she changes at the very same moments, never earlier or more often"
+    assert all((n == MAIN) == (p == MAIN) for (_t, n), (_u, p) in zip(run, plain)), "and still comes back to her main stand"
+    got = Counter(n for _t, n in run if n != MAIN)
+    assert all(got[n] > 2 * got[other] > 0 for n in liked), (mood, got, "more often, never only")
+    assert len(asked) <= len(run), "only asked when a change is due"
+assert day(lambda: "happy", minutes=600) == plain, "her main stand is no change: a mood that likes only that has no say here"
+os.environ.pop("VRCHAT_AVATAR_IDLE_SWAP_S")
+
+# a mood that arrives in the middle of an idle's turn waits for the end of it
+now_mood = [None]
+a, sent, clock = make(amap=moodmap)
+a.lingering = lambda: now_mood[0]
+del sent[:]
+calm_for_a(a, clock, 60.0)
+now_mood[0] = "smug"
+calm_for_a(a, clock, aa.IDLE_SWAP_S[0] - 60.0)
+assert sent == [(P, MAIN)], "no change because of a mood"
+os.environ.pop("VRCHAT_IDLE_FIDGETS")
+
+# which fidget: the pause between two is the same, only the pick leans
+aa.FIDGET_GAP_S = (5.0, 5.0)
+os.environ["VRCHAT_AVATAR_IDLE"] = "happy_idle"
+plain = day(minutes=240)
+for mood, liked in (("smug", (31,)), ("happy", (32, 33))):
+    run = day(lambda: mood, minutes=240)
+    assert [t for t, _n in run] == [t for t, _n in plain], "never more often"
+    played = [n for _t, n in run if n in FID3]
+    assert all(x != y for x, y in zip(played, played[1:])), "still never the same one twice in a row"
+    got, was = Counter(played), Counter(n for _t, n in plain if n in FID3)
+    assert all(got[n] > was[n] * 1.05 for n in liked) and all(got[n] > 0 for n in FID3), (mood, got, was)
+assert day(lambda: "shy", minutes=240) == plain, "a mood with no fidgets of its own: any of them, as before"
+os.environ.pop("VRCHAT_AVATAR_IDLE")
+print("lingering mood tilts idles and fidgets OK")
+
 # ── console: anim <name or number>, anim off ───────────────────────────────
 a, sent, clock = make()
 del sent[:]
@@ -708,6 +805,12 @@ assert not {"talk_open", "talk_both"} & set(_moods), "the two plain gestures fit
 _fid = _real["anims"]["fidgets"]
 assert [k for k in _fid if not k.startswith("_")] == ["main_idle"], "they start and end in her main stand too"
 assert sorted(_fid["main_idle"]) == ["idle_peace", "idle_tap", "idle_yes"]
+# what goes with which lingering mood (mood.py): names her other notes and Unity use, four moods
+from platforms.vrchat.mood import MOODS as _LINGER  # noqa: E402
+_lean = {k: v for k, v in _real["anims"]["moods"].items() if not k.startswith("_")}
+assert set(_lean) == set(_LINGER) and all(set(v) == {"idles", "fidgets"} for v in _lean.values())
+assert {n for v in _lean.values() for n in v["idles"]} == {"main_idle", "hip_idle", "cute_idle", "smug_idle"}
+assert {n for v in _lean.values() for n in v["fidgets"]} == set(_fid["main_idle"])
 # ... and with an avatar build that holds them, her real notes give her all of it
 _names = ["main_idle"] + _talk["main_idle"] + ["luna_clap", "giggle", "pout", "absolute_cinema"] + _fid["main_idle"]
 _m = aa.AnimMap.build(_real, {"param": "Luna/Anim", "anims": [{"name": n, "number": i + 1, "seconds": 3.0, "loop": n == "main_idle",
@@ -715,6 +818,7 @@ _m = aa.AnimMap.build(_real, {"param": "Luna/Anim", "anims": [{"name": n, "numbe
                                                              for i, n in enumerate(_names)]})
 assert [g.name for g in _m.talk["main_idle"]] == _talk["main_idle"] and _m.talk_moods["talk_point"] == set(_moods["talk_point"])
 assert [g.name for g in _m.fidgets["main_idle"]] == _fid["main_idle"]
+assert [g.name for g in _m.moods["smug"]["fidgets"]] == ["idle_peace"] and "idles" not in _m.moods["smug"], "this build holds no smug idle"
 assert {a: _m.actions[a].name for a in ("clap", "giggle", "pout", "absolute_cinema")} == {
     "clap": "luna_clap", "giggle": "giggle", "pout": "pout", "absolute_cinema": "absolute_cinema"}
 print("her wave, clap, emotes, talking gestures and fidgets in the avatar file OK")

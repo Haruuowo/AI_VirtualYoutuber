@@ -120,6 +120,13 @@
     "fidgets": {
       "_about": "What her hands do in a QUIET moment of an idle (avatar_anims.py, VRCHAT_IDLE_FIDGETS): idle name -> the one-shot animations that cut in on it now and then. Like the talking gestures, each starts and ends in that idle's own stand. A fidget may have a face: section face > actions, under its own name.",
       "main_idle": ["idle_peace", "idle_tap", "idle_yes"]
+    },
+    "moods": {
+      "_about": "What goes with the mood that lingers from her last minute or two (mood.py, VRCHAT_MOOD): when a change of idle or a fidget is due anyway, these are likelier; never more often. Idles count among the changes from her main idle (she always returns to that one). A name the avatar lacks is skipped.",
+      "happy": {"idles": ["cute_idle", "main_idle"], "fidgets": ["idle_yes", "idle_peace"]},
+      "smug": {"idles": ["smug_idle", "hip_idle"], "fidgets": ["idle_peace"]},
+      "shy": {"idles": ["cute_idle"], "fidgets": ["idle_tap"]},
+      "grumpy": {"idles": ["hip_idle"], "fidgets": []}
     }
   },
 
