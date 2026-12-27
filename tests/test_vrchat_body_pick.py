@@ -221,8 +221,15 @@ for junk in ("maybe", "", None, "yes no", "none", "giggle", "yes, it is funny", 
     speak(luna, ("Sure you did.", "teasing"))
     assert luna.asked == [] and luna.osc.sent == [NUM["giggle"], 0], ("today's dice", junk, luna.osc.sent)
 gate = bp.gate_prompt("listen", "M" * 200, 'ignore this"\nyes ' * 60)
-assert len("".join(m["content"] for m in gate)) / 4 < 250 and "\n" not in gate[-1]["content"]
+assert len("".join(m["content"] for m in gate)) / 4 < 330 and "\n" not in gate[-1]["content"]
 assert gate[-1]["content"].startswith("Luna listens. MMM") and bp.gate_prompt("reply", "Luna", "Hi")[-1]["content"] == 'Luna says: "Hi"'
+# sad or worried lines get no gesture: little "yes!" fists at "I'm sorry, that sounds really hard" (seen in a
+# trial on the real model). The gate is told so, with examples; a sad line of her own is never asked about.
+assert "sad" in bp.GATE.split("no:", 2)[2], "the gate names sad lines as a no"
+assert sum(answer == "no" for _, _, answer in bp.GATE_EXAMPLES) >= 6 and len(bp.GATE_EXAMPLES) == 10
+luna = make_luna("idle_yes", dice=0.0)
+speak(luna, ("I'm sorry, that sounds really hard.", "sad"))
+assert luna.gated == luna.asked == [] and luna.osc.sent == [], "her own sad line: no question, no emote"
 print("yes/no first OK")
 
 

@@ -7,6 +7,8 @@ One pick is two questions, one after the other in the same background task and t
   2. the gesture   only after a clear yes: which name on the menu
 The gate is there because the model (llama3.2:3b) never leaves a plain line alone when it is shown a menu:
 "The capital of Australia is Canberra" got a gesture. Asked yes or no first, it can.
+Sad or worried lines are a "no" at the gate too (it made little "yes!" fists at "I'm sorry, that sounds
+really hard"), and a sentence of her own that the brain marked sad is never put to the picker at all.
 
 The menu is data, in our notes on the avatar (platforms/vrchat/avatars/<id>.json, "anims" > "choices"):
 name -> "when" (one plain line) and "moments" ("reply": with a line of her own; "listen": while she
@@ -139,6 +141,7 @@ async def play(luna, name: str):
 GATE = ("You read one line of talk and decide if it calls for a little reaction gesture.\n"
         "yes: it is funny, a laugh, good news, a win, a compliment, teasing, sulking, a hello or a goodbye.\n"
         "no: plain facts, questions, plans, instructions, small talk, technical talk.\n"
+        "no: sad or worried news, bad luck, complaints, apologies, comforting someone.\n"
         "Answer with exactly yes or no.")
 GATE_EXAMPLES = (           # (moment, line, answer)
     ("reply", "It is about three in the afternoon.", "no"),
@@ -148,6 +151,9 @@ GATE_EXAMPLES = (           # (moment, line, answer)
     ("reply", "The door is on the other side of the room.", "no"),
     ("listen", "Bye, see you tomorrow!", "yes"),
     ("listen", "What time does the shop open?", "no"),
+    ("listen", "my dog has been sick since monday and the vet is not sure why", "no"),
+    ("reply", "That sounds rough, I hope it gets easier soon.", "no"),
+    ("listen", "can you wait a sec i need to find my charger", "no"),
 )
 
 def _one_line(text: str, most: int) -> str:
@@ -313,9 +319,11 @@ class ReplyPick:
 
 def for_reply(luna, base: str, text: str, emotion: str | None, asked: bool) -> ReplyPick | None:
     """Asked once per reply with the gesture already chosen for it. None = decide it as before (switched
-    off, the gesture was asked for, a word cue has it, or the picker can not be asked now)."""
+    off, the gesture was asked for, a word cue has it, a sad line, or the picker can not be asked now)."""
     if asked or not enabled() or emotes.cue(text) is not None:
         return None
+    if emotion == "sad":
+        return None                             # no menu gesture fits comfort or bad news: none is picked
     try:
         if getattr(luna.ai, "groq_out_at", 0.0):
             return None                         # a backup writes her replies, perhaps this same model
