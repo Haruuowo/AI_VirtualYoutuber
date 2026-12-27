@@ -54,6 +54,7 @@ from platforms.vrchat import speech_check, stt_budget, talk_gate  # noqa: E402
 from platforms.vrchat import one_reply, reply_guard  # noqa: E402
 from platforms.vrchat import reflect  # noqa: E402
 from platforms.vrchat import chatbox_filter, crowd, ear_gate, hearing, mic_key, quiet_mode, turn_taking, voices  # noqa: E402
+from platforms.vrchat import turn_end  # noqa: E402
 from platforms.vrchat import stay_close  # noqa: E402
 from platforms.vrchat import personal_space  # noqa: E402
 from platforms.vrchat import radar_face  # noqa: E402
@@ -858,14 +859,16 @@ class LunaInVRChat:
         except ValueError:
             rec.pause_threshold = 0.45
         rec.non_speaking_duration = min(0.30, rec.pause_threshold)
+        # Finished or just pausing? (turn_end.py) Quicker only while your avatar's meter would show you carrying on
+        ears = turn_end.shared().arm(lambda: time.time() - self._kai_voice_log.last() < 1.5)
         try:
             with sr.Microphone(device_index=index) as source:
                 rec.adjust_for_ambient_noise(source, duration=0.8)
                 print(f"[{tag}] listening for {speaker_label}...")
                 while True:
                     try:
-                        audio = rec.listen(source, phrase_time_limit=7)
-                        t_heard = time.time()
+                        audio = ears.listen(rec, source, 7)
+                        t_heard = ears.heard_at(time.time())
                         # No barge-in, but nothing is thrown away either: lines said while Luna is
                         # talking are queued and answered after her current reply.
                         # If VRChat Talk-Only mode is active, ignore mic speech unless you held V or unmuted in VRChat!
@@ -874,6 +877,7 @@ class LunaInVRChat:
                                 audio, t_heard, rec.pause_threshold, evidence):
                             continue
                         text = self._transcribe_audio(rec, audio, evidence=evidence)
+                        ears.report(text)
                         if evidence.get("gate") == "probe":   # sent for a second opinion (talk_gate.py)
                             self._gate().probed(text, time.time())
                         timing = {
@@ -2435,7 +2439,8 @@ class LunaInVRChat:
                 if src == "mic" and getattr(self, "_kai_voice_seen", False):
                     waited = await turn_taking.wait_for_floor(   # your avatar's Voice signal (this PC)
                         self._kai_voice_log.last, self.events.qsize,
-                        line_end_ts=ev.timing.get("spoke_end"), resumed_s=turn_taking.RESUMED_MIC_S)
+                        line_end_ts=ev.timing.get("spoke_end"), resumed_s=turn_taking.RESUMED_MIC_S,
+                        early_end=turn_end.shared().early_end)
                 elif src == "world":
                     now = time.time()
                     size = self._room_size(now)  # in a group she waits for a longer gap (crowd.py)
