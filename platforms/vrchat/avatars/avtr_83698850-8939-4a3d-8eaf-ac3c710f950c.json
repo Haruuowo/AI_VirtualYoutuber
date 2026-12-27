@@ -106,6 +106,18 @@
       "pout": "pout",
       "absolute_cinema": "absolute_cinema"
     },
+    "choices": {
+      "_about": "The menu she picks from herself (body_pick.py, VRCHAT_BODY_PICK, off by default): a name from actions above, or an animation's own name -> when it fits, in plain words the small model on this PC reads, and the moments it is offered in (reply: with a line of her own; listen: silently, while someone else talks). One-shot animations only, nothing that moves her around. absolute_cinema stays on its word cue.",
+      "wave": {"when": "hello or goodbye", "moments": ["reply", "listen"]},
+      "clap": {"when": "someone did something well", "moments": ["reply", "listen"]},
+      "cheer": {"when": "big happy news, a real win", "moments": ["reply", "listen"]},
+      "giggle": {"when": "something is funny, or she is teasing someone", "moments": ["reply", "listen"]},
+      "pout": {"when": "she is teased or told no and pretends to sulk", "moments": ["reply", "listen"]},
+      "idle_tap": {"when": "shy or flattered, someone said something nice about her", "moments": ["reply", "listen"]},
+      "idle_yes": {"when": "excited, a small win", "moments": ["reply", "listen"]},
+      "idle_peace": {"when": "posing, pleased with herself", "moments": ["reply"]},
+      "lean_stare": {"when": "curious about the person in front of her", "moments": ["listen"]}
+    },
     "talk": {
       "_about": "Small hand gestures while she TALKS (avatar_anims.py, VRCHAT_TALK_GESTURES): idle name -> the one-shot animations that may cut in on it. Each starts and ends in that idle's own stand, so only an idle they were made for is listed; in the other idles she keeps still while talking.",
       "main_idle": ["talk_open", "talk_both", "talk_point", "talk_chest", "talk_peace", "talk_fist"]

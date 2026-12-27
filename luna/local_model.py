@@ -61,6 +61,7 @@ class LocalModel:
         self.name = (name or brain.local_backup_model()).strip()
         self._client = client              # tests: a stand-in for ollama.Client
         self.state, self.why = MISSING, "not looked for yet"
+        self.asking = 0                    # questions being answered right now (body_pick.py stays out of the way)
         self._looked_at = float("-inf")
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -130,12 +131,14 @@ class LocalModel:
             thread.join(timeout)
         return thread is None or not thread.is_alive()
 
-    def ask(self, messages, max_tokens: int, temperature: float) -> str | None:
+    def ask(self, messages, max_tokens: int, temperature: float, timeout: float = ASK_TIMEOUT_S) -> str | None:
         """One answer from the model in memory, or None (`why` says why). Blocking: a worker thread."""
         if self.state != READY:
             return None
+        with self._lock:
+            self.asking += 1
         try:
-            resp = self._ollama(ASK_TIMEOUT_S).chat(
+            resp = self._ollama(timeout).chat(
                 model=self.name, messages=messages,
                 options={"temperature": temperature, "num_predict": max_tokens},
                 keep_alive=brain.LOCAL_BACKUP_KEEP_ALIVE)
@@ -145,6 +148,9 @@ class LocalModel:
             self.why = "it gave an empty answer"
         except Exception as e:
             self.why = f"it did not answer ({_short(e)})"
+        finally:
+            with self._lock:
+                self.asking -= 1
         self._looked_at = float("-inf")     # unloaded, busy, gone? look before the next try
         return None
 
