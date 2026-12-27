@@ -89,8 +89,8 @@ def frame(t):
         L["Hand" + side] = L["Hand" + side] @ rot(Y, -sg * 20.0 * sulk)       # wrists cocked back: fists flare out
         fingers(L, side, "fist", clench)
 
-    feet = {"_R": head["Foot_R"] + Z * (STAMP_HEIGHT * lift) + Y * (STAMP_BACK * ease(lift))}
-    W = {"Foot_R": rot(X, 12.0 * bump(t, STAMP_UP, 0.24, 0.27, STAMP_DOWN - 0.01))}   # heel first off the floor, toes hanging
+    feet = {"_R": foot_rest("_R") + Z * (STAMP_HEIGHT * lift) + Y * (STAMP_BACK * ease(lift))}
+    W = {"Foot_R": rot(X, 12.0 * bump(t, STAMP_UP, 0.24, 0.27, STAMP_DOWN - 0.01)) @ foot_turn("_R")}   # heel first off the floor, toes hanging
     act = (hips_off, solve(hips_off, hips_rot, L, feet=feet, W=W))
     w = span(t, 0.0, 0.10) * (1.0 - span(t, SECONDS - 0.14, SECONDS))
     return blend((s_off, s_D), act, w) if w > 0.0 else (s_off, s_D)                # first and last frame ARE the stand
@@ -122,7 +122,7 @@ for f in range(int(round(SECONDS * FPS)) + 1):
     off, D = frame(t)
     pos = positions(head["Hips"] + off, D)
     if not STAMP_UP < t < STAMP_DOWN:
-        worst["slip"] = max(worst["slip"], (pos["Foot_R"] - head["Foot_R"]).length * 1000.0)
+        worst["slip"] = max(worst["slip"], (pos["Foot_R"] - foot_rest("_R")).length * 1000.0)
     a, b = D["Head"] @ -Y, D["Hips"] @ -Y
     worst["turn"] = max(worst["turn"], (abs(math.degrees(math.atan2(a.x, -a.y) - math.atan2(b.x, -b.y))), t))
     for side, _ in SIDES:

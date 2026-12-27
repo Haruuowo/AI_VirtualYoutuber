@@ -114,12 +114,25 @@ def hand_facing(side, fingers_dir, palm_dir):
 
 ELBOW_HINT = {"_L": Vector((0.45, 0.35, -1.0)), "_R": Vector((-0.45, 0.35, -1.0))}   # elbows down, a little out and back
 
+# ── how she stands (asked for on 27 Dec: "more girly"): her feet a touch closer, toes turned in a little,
+#    knees leaning toward each other. solve() uses these wherever a clip does not place a foot itself ──
+FEET_IN = 0.003      # each ankle this far toward the other, metres (more, and her leg warmers run into each other)
+TOE_IN = 10.0        # each foot turned in by this many degrees
+KNEE_IN = 0.15       # how far her knees lean toward each other (0 = straight ahead)
+def foot_rest(side):
+    """Where that ankle stands."""
+    return head["Foot" + side] - X * ((1.0 if side == "_L" else -1.0) * FEET_IN)
+def foot_turn(side):
+    """How that foot is turned while it stands flat."""
+    return rot(Z, -(1.0 if side == "_L" else -1.0) * TOE_IN)
+
 def solve(hips_off, hips_rot, L, feet=None, hands=None, W=None):
     """The world rotation of every bone (what a tracks frame holds), from:
       hips_off, hips_rot  her hips: offset from rest (metres) and world rotation
       L      {bone: rotation ON TOP OF ITS PARENT, in her rest axes}; a bone not named follows its parent
-      feet   {"_L": ankle position, "_R": ...}: her legs are bent to reach them (default: where her ankles
-             rest, so her feet stay planted). A foot stays flat unless W names it.
+      feet   {"_L": ankle position, "_R": ...}: her legs are bent to reach them (default: foot_rest(), where
+             her ankles stand, so her feet stay planted). A foot stays flat and turned in (foot_turn())
+             unless W names it.
       hands  {"_L": wrist position or (wrist position, elbow direction), ...}: that arm is bent to reach it,
              its elbow toward the hint (default: down, a little out and back). Hands not named: arm from L.
       W      {bone: WORLD rotation}: overrides L for that bone (a hand from hand_facing(), a lifted foot).
@@ -130,9 +143,10 @@ def solve(hips_off, hips_rot, L, feet=None, hands=None, W=None):
     for side, sg in SIDES:
         up, lo, ft = "UpperLeg" + side, "LowerLeg" + side, "Foot" + side
         hip = hips_pos + hips_rot @ (head[up] - head["Hips"])
-        knee, end = two_bone(hip, feet.get(side, head[ft]), (head[lo] - head[up]).length, (head[ft] - head[lo]).length, -Y)
+        knee, end = two_bone(hip, feet.get(side, foot_rest(side)), (head[lo] - head[up]).length, (head[ft] - head[lo]).length,
+                             Vector((-sg * KNEE_IN, -1.0, 0.0)))
         D[up], D[lo] = from_to(head[lo] - head[up], knee - hip), from_to(head[ft] - head[lo], end - knee)
-        D[ft] = W.get(ft, ID)
+        D[ft] = W.get(ft, foot_turn(side))
         D["Toe" + side] = W.get("Toe" + side, D[ft])
     for b in order:
         n, p = b.name, b.parent
@@ -243,15 +257,17 @@ def front_at(z, x=0.0, half=0.03, back=False):
 STAND_S = 8.0
 def stand(t=0.0, breath_t=None):
     """Her main idle at second t of its 8 s loop: (hips_off, hips_rot, L). Weight settling from leg to leg,
-    her chest and head following late, three breaths a loop, arms hanging. breath_t: her breathing at this
-    second instead (stand(0.0, breath_t=t) = standing still on the spot, but breathing on)."""
+    her chest and head following late, three breaths a loop. Her arms hang close to her with her elbows in,
+    her forearms a little out and her wrists bent back, so her hands flare out beside her skirt.
+    breath_t: her breathing at this second instead (stand(0.0, breath_t=t) = standing still on the spot,
+    but breathing on)."""
     w = 2 * math.pi / STAND_S
     s = settle(w * t)                       # +1 = weight on her left leg
     s_chest, s_head, s_arm = settle(w * (t - 0.30)), settle(w * (t - 0.65)), settle(w * (t - 0.45))
     breath = math.sin(3 * w * (t if breath_t is None else breath_t) - 0.4)
     look = math.sin(w * t + 1.1)
-    hips_off = Vector((0.017 * s, -0.004 * math.sin(w * t + 0.6), -0.004 - 0.003 * s * s + 0.001 * breath))
-    hips_rot = rot(Y, -2.6 * s) @ rot(Z, 1.6 * settle(w * (t - 0.15))) @ rot(X, 1.0)
+    hips_off = Vector((0.021 * s, -0.004 * math.sin(w * t + 0.6), -0.004 - 0.003 * s * s + 0.001 * breath))   # no lower: her thighs come forward under her skirt
+    hips_rot = rot(Y, -3.4 * s) @ rot(Z, 1.8 * settle(w * (t - 0.15))) @ rot(X, 1.0)
     L = {
         "Spine": rot(Y, 1.4 * s_chest) @ rot(X, -0.6 + 0.3 * breath),
         "Chest": rot(Y, 2.6 * s_chest) @ rot(Z, -2.2 * s_chest) @ rot(X, -1.0 - 0.9 * breath),
@@ -260,12 +276,12 @@ def stand(t=0.0, breath_t=None):
     }
     for side, sg in SIDES:
         swing = 2.2 * s_arm * sg                                   # the arm on the weight side drifts back
-        L["Shoulder" + side] = rot(Y, sg * (3.0 - 1.1 * breath))
-        L["UpperArm" + side] = rot(X, -5.0 + swing + 0.6 * breath) @ rot(Y, sg * (73.0 - 0.8 * breath + 1.2 * s_arm * sg))
-        L["LowerArm" + side] = rot(Z, -sg * (13.0 + 2.0 * settle(w * (t - 0.7)) * sg))
-        L["Hand" + side] = rot(Z, -sg * 4.0) @ rot(Y, sg * 6.0)
+        L["Shoulder" + side] = rot(Y, sg * (1.5 - 1.1 * breath))
+        L["UpperArm" + side] = rot(X, -3.0 + swing + 0.6 * breath) @ rot(Y, sg * (79.0 - 0.8 * breath + 1.2 * s_arm * sg))
+        L["LowerArm" + side] = rot(Y, -sg * 13.0) @ rot(Z, -sg * (15.0 + 2.0 * settle(w * (t - 0.7)) * sg))     # out a little, and forward
+        L["Hand" + side] = rot(Z, -sg * 6.0) @ rot(Y, -sg * (30.0 + 2.5 * settle(w * (t - 0.9)) * sg))          # wrist bent back: her hand flares out
         for i, f in enumerate(FINGERS):
-            curl = 14.0 + 5.0 * i + 1.5 * breath
+            curl = (9.0, 14.0, 17.0, 11.0)[i] + 1.5 * breath        # soft and nearly straight, her little finger lifted
             L[f + "Proximal" + side] = rot(Y, sg * curl)
             L[f + "Intermediate" + side] = rot(Y, sg * (curl + 6.0))
             L[f + "Distal" + side] = rot(Y, sg * (curl * 0.7))
@@ -307,7 +323,7 @@ def check_clip(frame, seconds, loop=False, planted=("_L", "_R")):
         off, D = frame(t % seconds if loop else t)
         pos = positions(head["Hips"] + off, D)
         for side in planted:
-            out["slip_mm"] = max(out["slip_mm"], (pos["Foot" + side] - head["Foot" + side]).length * 1000.0)
+            out["slip_mm"] = max(out["slip_mm"], (pos["Foot" + side] - foot_rest(side)).length * 1000.0)
         gap = (palm(pos, "_L") - palm(pos, "_R")).length * 1000.0
         if gap < out["palms_mm"]: out["palms_mm"], out["palms_at"] = gap, t
         if prev is not None:

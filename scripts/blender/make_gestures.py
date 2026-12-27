@@ -3,8 +3,8 @@
 # second 0, the first frame of main_idle), so it can cut in on that idle and hand back to it without a jump.
 #   talk_*            small arm and hand movements for while she talks. "pose" animations in her avatar:
 #                     her head stays tracked, so the head in these clips only matters for the preview.
-#   idle_*            little things her hands do in a quiet moment of her main idle (a peace sign, fingertips
-#                     tapping together, a small "yes!" fist). "pose" animations too.
+#   idle_*            little things she does in a quiet moment of her main idle (a peace sign with a foot pop,
+#                     fingertips tapping together, two little "yes!" fists). "pose" animations too.
 #   absolute_cinema   the meme: both hands up beside her head, palms out, held. An "emote" (her whole body);
 #                     the words are a sign on her avatar that shows while it plays (Unity: LunaPropSetup.cs).
 #   blender -b yumeka.blend --python make_gestures.py -- <name> <out.json>      (names: GESTURES below)
@@ -48,13 +48,20 @@ def body(t, L, lean=0.0, turn=0.0, tilt=0.0, lift=None):
         up = (lift or {}).get(side, 0.0)
         if up: L["Shoulder" + side] = rot(Y, -sg * up) @ L["Shoulder" + side]   # that shoulder rises a little
 
-def finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.0):
-    hips_off = hips_off + V((0.0, 0.0, -dip))
-    act = (hips_off, solve(hips_off, hips_rot, L, hands=hands, W=W))
+def finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.0, shift=0.0, feet=None):
+    """dip: her hips sink this far (a little bounce). shift: her weight goes this far onto her LEFT leg
+    (metres; her hips tip with it). feet: an ankle that leaves its spot ({"_R": position})."""
+    hips_off = hips_off + V((shift, 0.0, -dip - 0.15 * abs(shift)))
+    hips_rot = rot(Y, -140.0 * shift) @ hips_rot
+    act = (hips_off, solve(hips_off, hips_rot, L, feet=feet, hands=hands, W=W))
     return blend((s_off, s_D), act, smoother(t / 0.2) * (1.0 - smoother((t - (seconds - 0.4)) / 0.4)))
 
 # Every gesture: she stands on the spot (the stand's sway held at its first frame, so it joins her main idle)
 # but keeps BREATHING, her chest moves a moment before her arm does, and the arm takes about 0.8 s each way.
+# The girly part (asked for on 27 Dec): her elbows stay tucked in at her ribs (TUCK), her hands work at chest
+# height, not at her waist, her chest tilts toward the hand, her weight goes onto the other leg (shift) and
+# every beat is a small bounce.
+def TUCK(sg): return (sg * 0.19, 0.45, -1.0)          # an elbow pointing down, barely out, a little back
 
 # ── "you know?": her right hand opens out beside her, palm up, one soft beat ──
 def talk_open():
@@ -63,12 +70,12 @@ def talk_open():
         hips_off, hips_rot, L = stand(0.0, breath_t=t)
         hands, W = {}, {}
         beat = pulse(t, 1.50, 0.42)
-        w = raise_hand(t, L, hands, W, "_R", (0.18, 1.00, 1.95, 2.95), (-0.205, -0.125, 0.935), (-0.45, -0.88, 0.12), (0.30, -0.05, 1.0), "open",
-                       arc=(-0.035, -0.03, 0.0), nudge=V((-0.010, -0.008, -0.013)) * beat)
+        w = raise_hand(t, L, hands, W, "_R", (0.18, 1.00, 1.95, 2.95), (-0.192, -0.135, 0.990), (-0.72, -0.66, 0.20), (0.22, -0.05, 1.0), "open",
+                       arc=(-0.035, -0.03, 0.0), nudge=V((-0.010, -0.008, -0.013)) * beat, elbow=TUCK(-1.0))
         lead = swell(t, 0.06, 0.90, 1.85, 2.90)
-        body(t, L, lean=1.2 * lead, turn=-3.0 * lead, tilt=-1.5 * lead, lift={"_R": 3.0 * w})
+        body(t, L, lean=1.2 * lead, turn=-3.0 * lead, tilt=-3.5 * lead, lift={"_R": 4.0 * w})
         L["UpperArm_L"] = rot(X, 2.5 * lead) @ L["UpperArm_L"]                  # her other arm drifts back a touch
-        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.003 * beat)
+        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.006 * beat, shift=0.012 * lead)
     return seconds, frame
 
 # ── "so, like...": both hands come up in front of her, palms up, two soft beats ──
@@ -78,13 +85,13 @@ def talk_both():
         hips_off, hips_rot, L = stand(0.0, breath_t=t)
         hands, W = {}, {}
         b1, b2 = pulse(t, 1.35, 0.36), pulse(t, 1.95, 0.36)
-        wl = raise_hand(t, L, hands, W, "_L", (0.24, 1.06, 2.20, 3.16), (0.150, -0.150, 0.925), (0.30, -0.93, 0.18), (-0.50, 0.0, 0.87), "open",
-                        arc=(0.03, -0.03, 0.0), nudge=V((0.008, -0.005, -0.012)) * b1 + V((0.012, -0.004, -0.009)) * b2, k=1.3)
-        wr = raise_hand(t, L, hands, W, "_R", (0.16, 0.98, 2.12, 3.08), (-0.158, -0.145, 0.940), (-0.34, -0.92, 0.20), (0.50, 0.0, 0.87), "open",
-                        arc=(-0.03, -0.03, 0.0), nudge=V((-0.010, -0.005, -0.013)) * b1 + V((-0.011, -0.004, -0.008)) * b2)
+        wl = raise_hand(t, L, hands, W, "_L", (0.24, 1.06, 2.20, 3.16), (0.130, -0.155, 0.985), (0.30, -0.93, 0.18), (-0.50, 0.0, 0.87), "open",
+                        arc=(0.03, -0.03, 0.0), nudge=V((0.008, -0.005, -0.012)) * b1 + V((0.012, -0.004, -0.009)) * b2, k=1.3, elbow=TUCK(1.0))
+        wr = raise_hand(t, L, hands, W, "_R", (0.16, 0.98, 2.12, 3.08), (-0.136, -0.150, 0.998), (-0.34, -0.92, 0.20), (0.50, 0.0, 0.87), "open",
+                        arc=(-0.03, -0.03, 0.0), nudge=V((-0.010, -0.005, -0.013)) * b1 + V((-0.011, -0.004, -0.008)) * b2, elbow=TUCK(-1.0))
         lead = swell(t, 0.06, 0.90, 2.05, 3.05)
-        body(t, L, lean=2.2 * lead + 0.6 * (b1 + b2), tilt=1.2 * lead, lift={"_L": 2.5 * wl, "_R": 3.0 * wr})
-        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.003 * (b1 + b2))
+        body(t, L, lean=2.2 * lead + 0.6 * (b1 + b2), tilt=3.0 * lead, lift={"_L": 3.5 * wl, "_R": 4.0 * wr})
+        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.006 * (b1 + b2), shift=-0.008 * lead)
     return seconds, frame
 
 # ── "actually!": her left index finger up beside her, two little wags ──
@@ -95,11 +102,11 @@ def talk_point():
         hands, W = {}, {}
         wag = pulse(t, 1.35, 0.30) + pulse(t, 1.90, 0.30)
         w = raise_hand(t, L, hands, W, "_L", (0.18, 1.00, 2.15, 3.08), (0.170, -0.150, 1.060), (0.0, -0.22, 1.0), (-0.75, -0.66, 0.0), "point",
-                       arc=(0.05, -0.04, 0.0), nudge=V((0.0, -0.018, -0.006)) * wag, turn=rot(X, 11.0 * wag))
+                       arc=(0.05, -0.04, 0.0), nudge=V((0.0, -0.018, -0.006)) * wag, turn=rot(X, 11.0 * wag), elbow=TUCK(1.0))
         lead = swell(t, 0.06, 0.90, 2.05, 3.00)
-        body(t, L, lean=1.5 * lead, turn=2.5 * lead, tilt=2.0 * lead, lift={"_L": 3.5 * w})
+        body(t, L, lean=1.5 * lead, turn=2.5 * lead, tilt=4.0 * lead, lift={"_L": 4.5 * w})
         L["UpperArm_R"] = rot(X, 2.0 * lead) @ L["UpperArm_R"]
-        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.002 * wag)
+        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.005 * wag, shift=-0.012 * lead)
     return seconds, frame
 
 # ── "me?": her right hand on her upper chest, a small lean ──
@@ -112,8 +119,8 @@ def talk_chest():
         w = raise_hand(t, L, hands, W, "_R", (0.18, 1.05, 2.10, 3.08), (-0.075, -0.150, 1.035), (0.86, -0.10, 0.50), (0.10, 0.99, -0.10), "relaxed",
                        arc=(-0.06, -0.07, 0.0), nudge=V((0.0, 0.006, 0.0)) * press)
         lead = swell(t, 0.06, 0.95, 2.00, 3.00)
-        body(t, L, lean=1.8 * lead, turn=-1.5 * lead, tilt=-2.5 * lead, lift={"_R": 4.0 * w})
-        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.003 * press)
+        body(t, L, lean=1.8 * lead, turn=-1.5 * lead, tilt=-4.0 * lead, lift={"_R": 5.0 * w})
+        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.005 * press, shift=0.010 * lead)
     return seconds, frame
 
 # ── a peace sign beside her face, a little tilt ──
@@ -124,10 +131,10 @@ def talk_peace():
         hands, W = {}, {}
         tilt = pulse(t, 1.35, 0.32) - 0.6 * pulse(t, 1.90, 0.32)
         w = raise_hand(t, L, hands, W, "_R", (0.16, 0.98, 2.15, 3.08), (-0.180, -0.160, 1.085), (-0.28, -0.12, 1.0), (0.10, -1.0, 0.0), "peace",
-                       arc=(-0.06, -0.04, 0.0), nudge=V((-0.008, 0.0, 0.006)) * tilt, turn=rot(Y, 8.0 * tilt))
+                       arc=(-0.06, -0.04, 0.0), nudge=V((-0.008, 0.0, 0.006)) * tilt, turn=rot(Y, 8.0 * tilt), elbow=TUCK(-1.0))
         lead = swell(t, 0.05, 0.88, 2.05, 3.00)
-        body(t, L, lean=1.0 * lead, turn=-2.0 * lead, tilt=-3.0 * lead, lift={"_R": 4.0 * w})
-        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.004 * pulse(t, 0.95, 0.4))
+        body(t, L, lean=1.0 * lead, turn=-2.0 * lead, tilt=-5.0 * lead, lift={"_R": 5.0 * w})
+        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.007 * pulse(t, 0.95, 0.4), shift=0.014 * lead)
     return seconds, frame
 
 # ── "let's go!": both fists up in front of her shoulders, two small pumps ──
@@ -139,9 +146,9 @@ def talk_fist():
         p1, p2 = pulse(t, 1.30, 0.28), pulse(t, 1.82, 0.28)
         pump = V((0.0, -0.005, -0.020))
         wl = raise_hand(t, L, hands, W, "_L", (0.22, 1.02, 2.05, 3.00), (0.135, -0.150, 1.020), (-0.18, -0.10, 1.0), (-0.95, 0.30, 0.0), "fist",
-                        arc=(0.05, -0.05, 0.0), nudge=pump * (p1 + 0.8 * p2), k=1.3)
+                        arc=(0.05, -0.05, 0.0), nudge=pump * (p1 + 0.8 * p2), k=1.3, elbow=TUCK(1.0))
         wr = raise_hand(t, L, hands, W, "_R", (0.16, 0.96, 1.99, 2.94), (-0.140, -0.145, 1.030), (0.18, -0.10, 1.0), (0.95, 0.30, 0.0), "fist",
-                        arc=(-0.05, -0.05, 0.0), nudge=pump * (p1 + 0.8 * p2))
+                        arc=(-0.05, -0.05, 0.0), nudge=pump * (p1 + 0.8 * p2), elbow=TUCK(-1.0))
         lead = swell(t, 0.06, 0.90, 1.95, 2.90)
         body(t, L, lean=2.0 * lead + 1.2 * (p1 + p2), lift={"_L": 4.0 * wl, "_R": 4.0 * wr})
         return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.008 * (p1 + 0.8 * p2))
@@ -150,19 +157,28 @@ def talk_fist():
 
 # ── quiet moments of her main idle: her hands do something small, then hang again ──
 
-# a peace sign beside her face (her LEFT hand; the talking one is her right), two little bounces
+# a peace sign beside her face (her LEFT hand; the talking one is her right): her weight goes onto her left
+# leg, her right foot pops up behind her, and she bounces twice while she holds it. The pop is her lower leg
+# only: her knee stays beside the other one (a thigh swinging forward comes out through her skirt).
+SHIN_R = s_pos["Foot_R"] - s_pos["LowerLeg_R"]            # knee -> ankle as she stands
 def idle_peace():
     seconds = 3.6
     def frame(t):
         hips_off, hips_rot, L = stand(0.0, breath_t=t)
         hands, W = {}, {}
         b1, b2 = pulse(t, 1.28, 0.27), pulse(t, 1.80, 0.27)
-        w = raise_hand(t, L, hands, W, "_L", (0.16, 0.96, 2.45, 3.40), (0.200, -0.155, 1.105), (0.30, -0.10, 1.0), (-0.12, -1.0, 0.0), "peace",
-                       arc=(0.07, -0.05, 0.0), nudge=V((0.006, 0.0, 0.010)) * (b1 + b2), turn=rot(Y, -7.0 * (b1 - b2)))
+        w = raise_hand(t, L, hands, W, "_L", (0.16, 0.96, 2.45, 3.40), (0.195, -0.160, 1.110), (0.30, -0.10, 1.0), (-0.12, -1.0, 0.0), "peace",
+                       arc=(0.07, -0.05, 0.0), nudge=V((0.006, 0.0, 0.010)) * (b1 + b2), turn=rot(Y, -7.0 * (b1 - b2)),
+                       elbow=TUCK(1.0))
         lead = swell(t, 0.05, 0.86, 2.35, 3.30)
-        body(t, L, lean=1.0 * lead, turn=2.5 * lead, tilt=3.5 * lead, lift={"_L": 4.5 * w})
-        L["UpperArm_R"] = rot(X, 3.0 * lead) @ L["UpperArm_R"]                  # her other arm drifts back a touch
-        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.008 * (b1 + b2))
+        pop = swell(t, 0.30, 0.98, 2.30, 3.18)                                 # her right foot, up behind her
+        kick = 56.0 * pop + 5.0 * (b1 + b2)
+        knee = s_pos["LowerLeg_R"] + V((0.034, 0.004, -0.004)) * pop           # going with her hips, toward her other knee
+        feet = {"_R": knee + rot(X, kick) @ SHIN_R}
+        W["Foot_R"] = rot(X, kick + 16.0 * pop) @ foot_turn("_R")              # toes pointed
+        body(t, L, lean=1.0 * lead, turn=2.5 * lead, tilt=5.0 * lead, lift={"_L": 5.0 * w})
+        L["UpperArm_R"] = rot(X, 4.0 * lead) @ L["UpperArm_R"]                  # her other arm drifts back a touch
+        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.006 * (b1 + b2), shift=0.028 * pop, feet=feet)
     return seconds, frame
 
 # her index fingertips tapping together in front of her chest, three taps, a small rock from side to side
@@ -184,23 +200,27 @@ def idle_tap():
             ws[side] = raise_hand(t, L, hands, W, side, (0.20 + 0.03 * sg, 1.02 + 0.03 * sg, 2.80, 3.78), wrist, fdir, pdir, "point",
                                   arc=(sg * 0.04, -0.05, 0.0), k=0.65 + 0.65 * sg)
         lead = swell(t, 0.06, 0.92, 2.70, 3.65)
-        body(t, L, lean=2.4 * lead, tilt=1.6 * rock, lift={"_L": 4.0 * ws["_L"], "_R": 4.0 * ws["_R"]})
-        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.002 * min(1.0, taps))
+        body(t, L, lean=2.4 * lead, tilt=2.6 * rock, lift={"_L": 5.0 * ws["_L"], "_R": 5.0 * ws["_R"]})
+        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.003 * min(1.0, taps), shift=0.009 * rock)   # a shy sway
     return seconds, frame
 
-# "yes!": her right fist comes up beside her shoulder and pulls down once, her knees dip with it
+# "yes!" the cute way: both little fists up in front of her chest, elbows tucked in, two quick bounces
 def idle_yes():
-    seconds = 3.0
+    seconds = 3.2
+    front = front_at(1.04, 0.08, 0.04)
+    wrist_y = (front if front is not None else -0.10) - 0.085     # her wrists that far in front of her chest
     def frame(t):
         hips_off, hips_rot, L = stand(0.0, breath_t=t)
         hands, W = {}, {}
-        pull = pulse(t, 1.30, 0.30)
-        w = raise_hand(t, L, hands, W, "_R", (0.14, 0.90, 1.95, 2.85), (-0.165, -0.140, 1.080), (0.10, -0.12, 1.0), (0.97, 0.25, 0.0), "fist",
-                       arc=(-0.06, -0.05, 0.0), nudge=V((0.0, 0.004, -0.045)) * pull)
-        lead = swell(t, 0.05, 0.82, 1.85, 2.75)
-        body(t, L, lean=1.5 * lead + 2.0 * pull, turn=-2.0 * lead, tilt=-2.0 * lead, lift={"_R": 5.0 * w})
-        L["UpperArm_L"] = rot(X, 3.0 * lead) @ L["UpperArm_L"]
-        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.013 * pull)
+        bounce = pulse(t, 1.22, 0.24) + 0.8 * pulse(t, 1.70, 0.24)
+        ws = {}
+        for side, sg in SIDES:
+            ws[side] = raise_hand(t, L, hands, W, side, (0.16 + 0.03 * sg, 0.92 + 0.03 * sg, 2.15, 3.05), (sg * 0.088, wrist_y, 1.035),
+                                  (-sg * 0.12, -0.10, 1.0), (-sg * 0.90, 0.40, 0.0), "fist", arc=(sg * 0.05, -0.05, 0.0),
+                                  nudge=V((0.0, -0.004, -0.016)) * bounce, k=0.65 + 0.65 * sg, elbow=TUCK(sg))
+        lead = swell(t, 0.05, 0.85, 2.05, 2.95)
+        body(t, L, lean=2.0 * lead + 1.0 * bounce, lift={"_L": 6.0 * ws["_L"], "_R": 6.0 * ws["_R"]})
+        return finish(t, seconds, hips_off, hips_rot, L, hands, W, dip=0.010 * bounce)
     return seconds, frame
 
 
@@ -242,10 +262,11 @@ def clearance(frame, seconds, step=2):
 GESTURES = {"talk_open": talk_open, "talk_both": talk_both, "talk_point": talk_point,
             "talk_chest": talk_chest, "talk_peace": talk_peace, "talk_fist": talk_fist, "absolute_cinema": absolute_cinema,
             "idle_peace": idle_peace, "idle_tap": idle_tap, "idle_yes": idle_yes}
+LIFTS = {"idle_peace": ("_L",)}            # a clip where a foot leaves the floor: only the other one is checked for sliding
 for name in (GESTURES if which == "all" else [which]):
     seconds, frame = GESTURES[name]()
     print("LUNA-BL", name)
-    check_clip(frame, seconds)
+    check_clip(frame, seconds, planted=LIFTS.get(name, ("_L", "_R")))
     if os.environ.get("LUNA_CLEAR"): clearance(frame, seconds)
     write_tracks(os.path.join(out, name + ".json") if which == "all" else out, name, seconds, frame, loop=False,
                  source="Blender, authored for her skeleton (make_gestures.py)")
