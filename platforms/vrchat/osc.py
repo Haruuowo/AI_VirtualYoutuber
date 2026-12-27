@@ -446,7 +446,14 @@ class VRChatOSC:
         if self.hands is not None:
             self.hands.tick(calm=calm)
         if self.anims is not None:
-            self.anims.tick(calm=calm, moving=self._walking())
+            self.anims.tick(calm=calm, moving=self._stepping())
+
+    def _stepping(self) -> bool:
+        """Her legs are taking her somewhere. Turning on the spot to face someone is not that: her
+        avatar idle stays on through it (it used to end at every small turn)."""
+        forward, _turn = getattr(self, "drive_state", (0.0, 0.0))
+        lock = getattr(self, "_move_lock", None)
+        return abs(forward) > 0.02 or bool(lock is not None and lock.locked())
 
     def _walking(self) -> bool:
         forward, turn = getattr(self, "drive_state", (0.0, 0.0))

@@ -50,6 +50,7 @@ from platforms.vrchat.flags import env_flag
 TABLE_DIR = Path(__file__).resolve().parents[2] / "data" / "avatar_anims"
 IDLE_SWAP_S = (180.0, 300.0)   # with several idles named: one stays 3 to 5 minutes, then the next
 IDLE_KEEPS = ("stare_smug", "cutesy_idle")   # stances her head does: the idle stays under them
+IDLE_BACK_S = 1.2           # ... but an idle that was only interrupted is back this soon (less standing with her arms out)
 IDLE_AFTER_S = 4.0          # calm for this long before the idle starts
 MODES = ("emote", "pose", "arms")
 _IDLE = "(idle)"            # who started what is playing: an action's name, the idle or the console
@@ -235,7 +236,7 @@ class AvatarAnims:
             return
         if self._calm_since is None:
             self._calm_since = now
-        elif now - self._calm_since >= IDLE_AFTER_S:
+        elif now - self._calm_since >= (IDLE_BACK_S if self._idle_last in idles and now < self._idle_until else IDLE_AFTER_S):
             self._next_idle(idles, now)
 
     def _next_idle(self, idles: list, now: float):

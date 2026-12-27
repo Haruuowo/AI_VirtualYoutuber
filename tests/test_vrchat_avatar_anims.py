@@ -163,10 +163,10 @@ for _ in range(300):
 assert sent == [(P, 1)], "it loops inside the avatar: nothing more to send"
 a.tick(calm=False)                      # she starts talking
 assert sent[-1] == (P, 0) and a.playing is None
-for _ in range(20):
+for _ in range(8):
     clock.t += 0.1
     a.tick(calm=True)
-assert sent[-1] == (P, 0), "calm has to last again"
+assert sent[-1] == (P, 0), "calm has to last again (a second or so for an idle that was only interrupted)"
 for _ in range(30):
     clock.t += 0.1
     a.tick(calm=True)
@@ -225,10 +225,13 @@ calm_for(46.0)
 assert sent[-1] == (P, 1), "and round again; a name the avatar does not have is skipped"
 a.tick(calm=False)
 assert sent[-1] == (P, 0)
-calm_for(aa.IDLE_AFTER_S + 0.3)
-assert sent[-1] == (P, 1), "interrupted inside its turn: the SAME idle comes back, not the next one"
+assert aa.IDLE_BACK_S <= 1.5 < aa.IDLE_AFTER_S
+calm_for(aa.IDLE_BACK_S - 0.3)
+assert sent[-1] == (P, 0), "not at once"
+calm_for(0.6)
+assert sent[-1] == (P, 1), "interrupted inside its turn: the SAME idle comes back, and soon (no long stand with her arms out)"
 a.tick(calm=False)
-calm_for(aa.IDLE_AFTER_S + 0.3)
+calm_for(aa.IDLE_BACK_S + 0.3)
 assert sent[-1] == (P, 1), "however often she is interrupted"
 calm_for(46.0)
 assert sent[-1] == (P, 12), "the next one only when its time is up"
@@ -350,6 +353,17 @@ try:
     osc.drive_state = (0.6, 0.0)                    # walking after someone
     asyncio.run(osc.perform("wave"))
     assert osc.poses == ["point", "wave"] and len(osc.sent) == 3, "while she walks her wave is the streamed one"
+    osc.drive_state = (0.0, 0.0)
+
+    # turning on the spot to face someone is not walking: her idle stays on (it used to end at every small turn)
+    seen = []
+    osc.anims.tick = lambda calm=True, moving=False: seen.append(moving)
+    for drive, stepping in (((0.0, 0.6), False), ((0.0, -0.3), False), ((0.5, 0.0), True), ((-0.3, 0.2), True), ((0.0, 0.0), False)):
+        osc.drive_state = drive
+        osc.tick_look(calm=True)
+        assert seen[-1] is stepping, drive
+    osc.drive_state = (0.0, 0.6)
+    assert osc._walking() is True, "for an action's own animation a turn still counts as moving, as before"
     osc.drive_state = (0.0, 0.0)
 
     for off in ("no parameter", "no table", "switch off"):
