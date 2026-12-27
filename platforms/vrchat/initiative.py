@@ -97,16 +97,17 @@ class Situation:
 
 
 _BASE = {"chill": 3.0, "explore": 3.0, "look_for_people": 2.0, "approach_person": 2.0,
-         "show_off": 1.0, "follow_for_a_while": 1.0, "offer_game": 1.5, "greet_newcomer": 4.0}
+         "show_off": 1.0, "follow_for_a_while": 1.0, "offer_game": 1.5, "greet_newcomer": 4.0,
+         "stare_prank": 1.0}      # only offered every few minutes with someone in view (stare_prank.py): a surprise
 _ROAMING = ("explore", "look_for_people", "approach_person", "follow_for_a_while")
 _WITH_COMPANY = {"show_off": 3.0, "offer_game": 2.0, "chill": 1.5, "explore": 0.5, "look_for_people": 0.3}
 _JUST_GONE = {"look_for_people": 4.0, "approach_person": 2.0, "show_off": 0.5, "follow_for_a_while": 0.05}
 _ALONE = {"explore": 1.2, "show_off": 0.5, "approach_person": 0.6, "follow_for_a_while": 0.05}
 _MOOD = {   # keyed on words in brain.AIHandler.moods
-    "bouncy": {"show_off": 2.0, "explore": 1.4, "chill": 0.6},
+    "bouncy": {"show_off": 2.0, "explore": 1.4, "chill": 0.6, "stare_prank": 1.3},
     "chill": {"chill": 1.6, "show_off": 0.7},
     "smug": {"show_off": 1.5, "chill": 1.2},
-    "teasing": {"approach_person": 1.5, "offer_game": 1.5, "follow_for_a_while": 1.3},
+    "teasing": {"approach_person": 1.5, "offer_game": 1.5, "follow_for_a_while": 1.3, "stare_prank": 1.8},
 }
 _REPEAT = (0.12, 0.5, 0.75)   # her last goal, the one before, the one before that
 
@@ -147,7 +148,8 @@ def pick_goal(allowed, sit: Situation, rng=random) -> str | None:
 
 
 _COMMENT = {"chill": 0.06, "explore": 0.22, "look_for_people": 0.18, "approach_person": 0.25,
-            "show_off": 0.25, "follow_for_a_while": 0.2, "offer_game": 0.0, "greet_newcomer": 0.0}
+            "show_off": 0.25, "follow_for_a_while": 0.2, "offer_game": 0.0, "greet_newcomer": 0.0,
+            "stare_prank": 0.0}
 
 
 def wants_to_comment(goal: str, sit: Situation, rng=random) -> bool:

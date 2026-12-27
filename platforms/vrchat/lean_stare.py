@@ -13,6 +13,8 @@ VRCHAT_LEAN_STARE=false        off: she never leans in on her own (console `anim
 VRCHAT_LEAN_STARE_GAP_S=90     at least this long between two leans
 VRCHAT_LEAN_STARE_CHANCE=0.25  how often an idle gesture becomes a lean once the gap has passed (0..1)
 
+Walking up to someone for it is stare_prank.py; a prank counts toward the gap here (note).
+
 Pure: the clock and the dice are passed in (tests/test_vrchat_lean_stare.py).
 """
 from __future__ import annotations
@@ -61,9 +63,12 @@ class LeanStare:
     def recent(self) -> bool:
         return self._last is not None and self._clock() - self._last < gap_s()
 
-    def note(self):
-        """She leans in now, chosen elsewhere (body_pick.py): it counts for the gap."""
+    def note(self) -> None:
+        """She leans in now, chosen elsewhere (body_pick.py, stare_prank.py): the gap starts now."""
         self._last = self._clock()
+
+    def since_s(self) -> float:
+        return float("inf") if self._last is None else self._clock() - self._last
 
     def swap(self, action: str, anims, seen_s: float) -> str:
         """The gesture she makes: `action`, or the lean in its place."""
@@ -80,13 +85,17 @@ class LeanStare:
 _default = LeanStare()
 
 
+def note() -> None:
+    _default.note()
+
+
+def since_s() -> float:
+    return _default.since_s()
+
+
 def swap(action: str, anims, seen_s: float) -> str:
     return _default.swap(action, anims, seen_s)
 
 
 def recent() -> bool:
     return _default.recent()
-
-
-def note():
-    _default.note()

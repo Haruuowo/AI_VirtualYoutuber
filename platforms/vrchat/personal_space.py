@@ -34,6 +34,8 @@ The stick is cut when the tape says STOP_M is left, when the picture "jumps" (th
 one look than walking can explain: she is on top of them, or it is a different box), and when the
 last look is too old to walk on (her eyes stalled). After a stop she stands for HOLD_S and looks.
 If her own walk ended with the person filling her view she takes one small step back (back_off).
+A walk-up on purpose (a hug, stare_prank.py) says how near it may come (come_close); the prank also
+has her stay there for a moment (stay_put) and then step back to where she normally stands (step_back).
 
 VRCHAT_PERSONAL_SPACE=false -> off: the stick is passed through untouched, as before.
 VRCHAT_VIEW_VFOV=<degrees>  -> how high her camera picture is (default 58.7: the 90 degree wide
@@ -95,6 +97,7 @@ BACK_RADAR_M = 0.45     # ... or their head this close: one small step back
 BACK_M = 0.3
 BACK_STICK = -0.3
 BACK_WINDOW_S = 4.0     # only this soon after her own walk (never when THEY step in close)
+BACK_MAX_S = 2.5        # a step back that was asked for (step_back) is dropped after this long
 
 
 def enabled() -> bool:
@@ -231,6 +234,9 @@ class PersonalSpace:
         self._steps: list[tuple[float, float]] | None = None    # the same from her own steps, the last few
         self._arrived: tuple[Look | None, float] | None = None   # (the look, tape) where she got to them
         self._close_until = 0.0           # a hug walk-up is on until then: HUG_M instead of STOP_M
+        self._close = (HUG_M, RADAR_HUG_M, FRONT_HUG)   # how near it may come: tape, head sensors, front sensor
+        self._stay_until = 0.0            # she is close on purpose until then: no step back
+        self._back_to: tuple[float, float] | None = None    # (tape position, until when) of a step back asked for
         self._own_walk_ts = -1e9          # when her own forward walk last ended
         self._back_from: float | None = None
         self._news: list[str] = []
@@ -313,13 +319,47 @@ class PersonalSpace:
         at = self._stop_at(now)
         return None if at is None or at[1] in ("hop", "there") else at[0] - self.odometer + self._keep(now)
 
-    def come_close(self, until: float) -> None:
-        """A walk-up for a hug is on until `until`: she may come within HUG_M (and RADAR_HUG_M)."""
+    def come_close(self, until: float, keep_m: float = HUG_M, head_m: float = RADAR_HUG_M,
+                   front: float = FRONT_HUG) -> None:
+        """A walk-up is on until `until`: she may come within keep_m by the tape measure, head_m by her
+        head sensors, `front` on the raw front sensor (default: a hug)."""
         self._close_until = until
+        self._close = (keep_m, head_m, front)
         self._arrived = None
 
+    def with_them(self, now: float) -> bool:
+        """Her walk got her to them and they have not moved off since."""
+        at = self._stop_at(now)
+        return at is not None and at[1] == "there"
+
+    def ahead(self) -> Ahead | None:
+        """What her head sensors say about the space in front of her (None: nobody, or no sensors)."""
+        try:
+            return self._radar() if self._radar is not None else None
+        except Exception:
+            return None
+
+    def measure_again(self, now: float) -> None:
+        """Her head sensors measure more room than her tape made of it (it errs toward 'closer'): start
+        the tape afresh, in short steps. The sensors' own stop stays as it is."""
+        self._base = self._steps = self._whole = self._arrived = None
+        self._hops = 0
+        self._hold_until = self._rest_until = now
+
+    def stay_put(self, until: float) -> None:
+        """She stands this close on purpose: no step back until `until`."""
+        self._stay_until = until
+
+    def step_back(self, now: float, metres: float) -> None:
+        """The walk-up is over: her usual distance holds again, and back_off() first takes her `metres` back."""
+        self._close_until = self._stay_until = now
+        self._back_to = (self.odometer - metres, now + BACK_MAX_S) if metres > 0.05 else None
+
+    def stepping_back(self) -> bool:
+        return self._back_to is not None
+
     def _keep(self, now: float) -> float:
-        return HUG_M if now < self._close_until else STOP_M
+        return self._close[0] if now < self._close_until else STOP_M
 
     # ── the stick (osc.py, about 30 times a second) ───────────────────────
 
@@ -391,9 +431,9 @@ class PersonalSpace:
                 radar = None
         if radar is not None:
             hug = now < self._close_until
-            if radar.distance is not None and radar.distance <= (RADAR_HUG_M if hug else RADAR_STOP_M):
+            if radar.distance is not None and radar.distance <= (self._close[1] if hug else RADAR_STOP_M):
                 return 0.0, self._stop(now, f"someone's head is {radar.distance:.1f} m in front of her (head sensors)")
-            if radar.front_leads and radar.front >= (FRONT_HUG if hug else FRONT_STOP):
+            if radar.front_leads and radar.front >= (self._close[2] if hug else FRONT_STOP):
                 return 0.0, self._stop(now, f"her front head sensor reads {radar.front:.2f}: someone is right ahead")
             if (radar.distance is not None and radar.distance <= RADAR_SLOW_M) or \
                     (radar.front_leads and radar.front >= FRONT_SLOW):
@@ -436,7 +476,14 @@ class PersonalSpace:
 
     def back_off(self, now: float, hr: float | None) -> float:
         """The stick for a small step back (BACK_STICK), or 0.0. Only right after her OWN forward
-        walk left her on top of someone; when they step in close she stands her ground."""
+        walk left her on top of someone; when they step in close she stands her ground.
+        Or the step back that was asked for (step_back); none while she is to stay_put."""
+        if now < self._stay_until:
+            return 0.0
+        if self._back_to is not None:
+            if self.odometer > self._back_to[0] and now < self._back_to[1]:
+                return BACK_STICK
+            self._back_to = None
         own_walk = self._sent > 0.02 or now - self._own_walk_ts <= BACK_WINDOW_S
         too_close = hr is not None and hr >= BACK_HR
         if not too_close and self._radar is not None:

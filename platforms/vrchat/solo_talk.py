@@ -93,7 +93,7 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
-from platforms.vrchat import initiative, turn_taking
+from platforms.vrchat import initiative, stare_prank, turn_taking
 from platforms.vrchat.flags import env_flag
 
 log = logging.getLogger(__name__)
@@ -410,6 +410,8 @@ def _blocked(luna, now: float, kai_voice: float, mine: bool) -> str | None:
         return "a game is on"
     if not world.snapshot()["players"]:
         return "nobody else is in this instance"
+    if stare_prank.on(luna):
+        return "she is staring at someone, and that is a silent joke"
     # Kai: his avatar's voice meter when it reports, else his talk key (the raw level is room noise too)
     kai_now = kai_voice if getattr(luna, "_kai_voice_seen", False) else getattr(luna, "last_vrc_talk_ts", 0.0)
     if now - kai_now < VOICE_S:

@@ -53,7 +53,7 @@ import time
 
 from pathlib import Path
 
-from platforms.vrchat import ear_side, people, turn_size
+from platforms.vrchat import ear_side, people, stare_prank, turn_size
 from platforms.vrchat.attention import Attention, Focus
 from platforms.vrchat.flags import env_flag
 from platforms.vrchat.people import Circle, Sight, call_name
@@ -289,6 +289,8 @@ class GroupTalk:
                 print(f"[group] with {call_name(focus.name) if focus.name else 'the voice she just heard'} ({where})")
         if focus is None:
             return None
+        if not focus.held and stare_prank.on(self.luna):
+            return focus                    # nobody is talking to her: her eyes are on whoever she is staring at
         if focus.place.kind == "seen":
             tid = focus.place.track_id
             role = {"answering": "answering", "addressed": "addressed", "with": "addressed"}.get(focus.why)

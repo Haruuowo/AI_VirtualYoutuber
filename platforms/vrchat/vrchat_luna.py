@@ -62,6 +62,7 @@ from platforms.vrchat import wall_sense  # noqa: E402
 from platforms.vrchat import group_talk  # noqa: E402
 from platforms.vrchat import initiative, solo_talk  # noqa: E402
 from platforms.vrchat import lean_stare  # noqa: E402
+from platforms.vrchat import stare_prank  # noqa: E402
 from platforms.vrchat import emotes  # noqa: E402
 from platforms.vrchat import mood  # noqa: E402
 from platforms.vrchat import body_pick, listen_react  # noqa: E402
@@ -1343,6 +1344,8 @@ class LunaInVRChat:
         recent_chat = (now - self.last_user_activity) < 90.0
         if getattr(self, "is_seated", False) or now < getattr(self, "_stuck_until", 0.0):
             return False  # in a seat, or just bumped into something: don't push forward
+        if stare_prank.on(self):
+            return False  # her stare prank walks her itself
         return mode == "follow" or (mode == "roam" and recent_chat)
 
     # ── Her avatar's parameter list (avatar_profile.py) ────────────────────
@@ -1650,9 +1653,10 @@ class LunaInVRChat:
             print(f"[motion] {'overshoot' if err >= 0 else 'stopped short'} {err:+.2f} "
                   f"-> brake lookahead {self.motion.lookahead_s:.2f}s ({self.motion.samples} tries)")
 
-    async def approach_until(self, stop_hr: float, timeout: float = 4.0):
+    async def approach_until(self, stop_hr: float, timeout: float = 4.0, near: tuple = ()):
         """Walks up to the person she can see and stops at `stop_hr` (used by hug).
-        Returns at once if nobody is visible, so she never walks blind."""
+        Returns at once if nobody is visible, so she never walks blind.
+        near: how close personal_space.come_close lets this one bring her (default: a hug)."""
         if time.time() - getattr(self, "_last_person_seen_ts", 0.0) > 0.6:
             return
         if (self._ema_hr or 0.0) >= stop_hr - 0.10:
@@ -1660,7 +1664,7 @@ class LunaInVRChat:
         deadline = time.time() + timeout
         space = getattr(self, "personal_space", None)
         if space is not None and stop_hr > FOLLOW_STOP_HR + 0.1:
-            space.come_close(deadline)      # a hug: she may come nearer than talking distance
+            space.come_close(deadline, *near)      # a hug: she may come nearer than talking distance
         self._approach_goal = (stop_hr, deadline)
         self._approaching = False
         try:
@@ -1901,6 +1905,8 @@ class LunaInVRChat:
             # Never wander off while she's thinking of a reply, talking, or about to answer someone
             if not self.autonomy_enabled or self.speaking or self.busy or not self.events.empty():
                 continue
+            if stare_prank.on(self):
+                continue    # a small idle gesture would end the lean
 
             mode = self.world.snapshot()["mode"]
             # perception_loop() keeps _last_person_seen_ts fresh (gaze + following live there)
@@ -1952,6 +1958,8 @@ class LunaInVRChat:
         if not (games is not None and games.may_offer(now) and now - getattr(self, "_last_person_seen_ts", 0.0) < 5.0
                 and initiative.can_afford(self, now)):     # the offer is one of her few unprompted lines
             names = [n for n in names if n != "offer_game"]
+        if not stare_prank.may_offer(self, now):
+            names = [n for n in names if n != stare_prank.GOAL]
         if getattr(self, "is_seated", False):
             names = [n for n in names if not SKILLS[n].moves]  # she's in a seat: nothing that walks
         if stay_engaged_enabled():  # don't wander off / look around while someone's hanging out with her
@@ -2046,7 +2054,7 @@ class LunaInVRChat:
         if result != "done":
             print(f"[will] {goal} -> {result}")
         about = "a word about what she is doing"
-        if talk and result == "done" and not self._skill_should_stop() and initiative.may_speak(self, about):
+        if talk and not SKILLS[goal].silent and result == "done" and not self._skill_should_stop() and initiative.may_speak(self, about):
             self._will_spoke_ts = time.time()
             line = (f"[System: You just decided on your own to {SKILLS[goal].description}. Say one short, "
                     f"natural line about it. Don't claim anything you weren't told.{self._sight_clause()}]")

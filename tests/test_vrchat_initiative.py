@@ -88,6 +88,16 @@ assert (share(ALONE, S(seen_ago_s=900.0, quiet_s=900.0), "explore")
         > share(ALONE, S(seen_ago_s=900.0, quiet_s=10.0), "explore"))
 # told to chill: staying put is the favourite
 assert share(["chill", "show_off"], S(mode="chill"), "chill") > 0.5
+# the stare prank: a surprise, not a habit, and never announced
+PRANK = WITH + ["stare_prank"]
+assert 0.03 < share(PRANK, company, "stare_prank") < 0.2, share(PRANK, company, "stare_prank")
+assert (share(PRANK, S(near=True, mood="playful and teasing"), "stare_prank")
+        > share(PRANK, S(near=True, mood="chill and a little sarcastic"), "stare_prank"))
+assert (share(PRANK, S(near=True, recent=("stare_prank",)), "stare_prank")
+        < 0.3 * share(PRANK, S(near=True), "stare_prank"))
+assert not any(ini.wants_to_comment("stare_prank", company, random.Random(i)) for i in range(200))
+assert {k: v for k, v in ini.weights(PRANK, company).items() if k != "stare_prank"} == ini.weights(WITH, company), \
+    "her other goals weigh what they did"
 print("goal weights OK")
 
 # varied and natural, not a fixed cycle
