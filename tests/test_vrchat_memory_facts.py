@@ -37,4 +37,12 @@ left = [f["fact"] for f in PersistentMemory(path).facts]
 assert "Kai: No, I play Tekken." in left and any(f.startswith("Friend Mika") for f in left)
 assert any(f.startswith("Kai is Luna's creator") for f in left) and len(left) == 3
 assert mem.prune_junk() == []
+
+# Her own account once got saved as a friend: forgetting it takes only that entry out, and stays out on disk.
+mem.remember_friend("LunaBotPastry", world="1's Optimized Box")
+assert any(f.get("friend") == "LunaBotPastry" for f in PersistentMemory(path).facts)
+assert mem.forget_friend("lunabotpastry") is True and mem.forget_friend("LunaBotPastry") is False
+left = [f["fact"] for f in PersistentMemory(path).facts]
+assert not any("LunaBotPastry" in f for f in left) and any(f.startswith("Friend Mika") for f in left) and len(left) == 3
+assert mem.forget_friend("") is False
 print("ALL MEMORY FACT CHECKS PASSED")

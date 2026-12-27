@@ -92,6 +92,7 @@ from platforms.vrchat.vision import (  # noqa: E402
 from platforms.vrchat.world_watcher import (  # noqa: E402
     VRChatWorldState,
     get_target_instance_for_luna,
+    remember_join,
     watch_vrchat_logs,
 )
 
@@ -2138,7 +2139,7 @@ class LunaInVRChat:
             return
 
         if kind == "player_join":
-            self.ai.long_term_memory.remember_friend(value, world=self.world.snapshot().get("world", ""))
+            remember_join(self.world, self.ai.long_term_memory, value)      # never herself (world_watcher)
             if not self.world.is_self(value):
                 self._last_join = (value, time.time())
                 if self.loop is not None:

@@ -25,6 +25,17 @@ from platforms.vrchat.flags import env_flag
 
 log = logging.getLogger("luna.vrchat.world")
 
+def remember_join(world: "VRChatWorldState", memory, name: str) -> None:
+    """Someone joined: remember them as a friend, unless it is Luna herself. Her own account was
+    once saved as "Friend LunaBotPastry"; an entry like that is dropped here, so it also goes when
+    the running brain still holds it in memory."""
+    own = world.luna_account
+    if own and world.is_self(own):
+        memory.forget_friend(own)
+    if not world.is_self(name):
+        memory.remember_friend(name, world=world.snapshot().get("world", ""))
+
+
 # Strong refs so fire-and-forget event tasks aren't garbage-collected mid-run
 _event_tasks: set[asyncio.Task] = set()
 

@@ -212,7 +212,8 @@ assert (low, high) == (180.0, 300.0), "a few minutes on one idle, not a fixed be
 calm_for(low - 2.0)
 assert sent == [(P, 1)], "under three minutes: its turn is not over"
 calm_for(high - low + 3.0)
-assert sent == [(P, 1), (P, 12)], "within five minutes: straight to the next one (the avatar hands over between numbers)"
+assert sent[:2] == [(P, 1), (P, 12)], "within five minutes: straight to the next one (the avatar hands over between numbers)"
+assert sent[2:] in ([], [(P, 1)]), "a change is short, so she may already be back in her main one"
 os.environ["VRCHAT_AVATAR_IDLE_SWAP_S"] = "45"      # a fixed time of your own
 a, sent, clock = make()
 del sent[:]

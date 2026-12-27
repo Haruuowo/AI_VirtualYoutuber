@@ -20,8 +20,8 @@ Last updated: 2026-12-27
 
 | Step | What | Status |
 |---|---|---|
-| 1a | Rewrite her character text for the new tone. It must stay inside the 2,900-character cap (now 2,898), so this is a rewrite, not an addition. | Not started |
-| 1b | A "who I am" sheet: her favourites, things she can't stand, obsessions and running bits, pulled into a reply only when the topic comes up, each with a cool-down so nothing gets repeated. Stops her liking a game on Monday and hating it on Tuesday. | Not started. First entry: cats. |
+| 1a | Rewrite her character text for the new tone. It must stay inside the 2,900-character cap (now 2,898), so this is a rewrite, not an addition. | Done 27 Dec (2,899 characters): Kai is her creator and dad figure, she teases him fondly and never puts him down. Mean style examples and "be sharper" lessons are filtered out (`luna/kindness.py`). One trial of 12 replies; the fixes made after it are not re-tried yet. Not heard live. |
+| 1b | A "who I am" sheet: her favourites, things she can't stand, obsessions and running bits, pulled into a reply only when the topic comes up, each with a cool-down so nothing gets repeated. Stops her liking a game on Monday and hating it on Tuesday. | Started 27 Dec: cats, as a one-turn note when cats come up (`luna/likes.py`). No cool-down and no other entries yet. |
 | 1c | Her own best lines fed back as the examples she imitates. She has saved them since 25 Dec (`data/luna_best_lines.jsonl`). | Not started |
 | 1d | A way for Kai to mark a reply good or bad (typed in her console, or said out loud). | Not started |
 | 1e | Initiative: she starts things without being spoken to. The goal loop is off because it used up the free requests; bring it back using far fewer. | Built 26 Dec: goals cost no requests, unprompted lines capped at 6 an hour and none while Groq is out. Still switched off in `.env`; not tried live |
@@ -67,7 +67,7 @@ Kai wants her to converse naturally with other people, not only with him.
 | What | Status |
 |---|---|
 | Full-body animations inside her avatar (16 now). The VRoid ones play right since the arms-only layer was removed. | Seen live 27 Dec |
-| Two idles she takes turns with, 3 to 5 minutes each: hand on hip (`anim 10`) and hands behind her back (`anim 17`). She keeps the idle while she talks instead of raising both hands. | Built 27 Dec; needs the publish below |
+| Three idles: a main one with her hands down (`anim 19`, 3 to 5 minutes), and two changes from it, 1 to 2 minutes each, after which she returns to the main one: hand on hip held with a hip sway (`anim 18`) and hands behind her back (`anim 17`). An idle fades in over 0.8 s. She keeps the idle while she talks and while she turns; only walking or an arm gesture ends it, and it is back in about a second. | Built 27 Dec; needs a publish and a restart of her VRChat. Not seen live |
 | Lean and stare (`anim 16`): she bends toward you slowly, creeps closer, straightens up. Her body decides when. | Built 27 Dec; needs the publish below |
 | After every publish Luna's VRChat has to be restarted (close her window, run `start_vrchat.bat`): it keeps wearing the old build until then, and restarting only her brain is not enough. | Published 27 Dec 14:59; her VRChat was closed, so the next start loads it |
 | Touch sensors (headpat, boop, slap, hug) and four wall rays (ahead, left, right, down ahead). | Built 26 Dec; needs one publish |

@@ -126,4 +126,17 @@ assert "Your own VRChat account" not in w.get_prompt_context()
 os.environ.pop("VRCHAT_OWN_TAG")
 print("her own tag OK")
 
+# ── her memory of friends: she is never saved as her own friend, and an entry from before is dropped ──
+from luna.dataset_retriever import PersistentMemory  # noqa: E402
+mem = PersistentMemory(Path(tempfile.mkdtemp()) / "mem.json")
+mem.remember_friend(HER, world="1's Optimized Box")           # what the old code saved
+w = room()
+ww.remember_join(w, mem, KAI)
+assert not any(f.get("friend") == HER for f in mem.facts), mem.facts      # gone at the first join she sees
+ww.remember_join(w, mem, HER)
+ww.remember_join(w, mem, GUEST)
+friends = [f.get("friend") for f in mem.facts if f.get("friend")]
+assert HER not in friends and GUEST in friends, friends
+print("not her own friend OK")
+
 print("\nALL SELF NAME CHECKS PASSED")

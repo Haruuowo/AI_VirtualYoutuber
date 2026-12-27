@@ -46,8 +46,8 @@ TOUCHES = {
         "booped Luna"),
     "slap": TouchKind(
         "slap", "annoyed", "sassy_react",
-        "{who} just playfully slapped you. React in one short sassy line (you're not actually hurt).",
-        "{who} keeps slapping you. React in one short sassy line.",
+        "{who} just playfully slapped you. React in one short goofy, mock-offended line (you're not actually hurt, and you stay friendly).",
+        "{who} keeps slapping you. React in one short goofy, mock-offended line, still friendly.",
         "playfully slapped Luna"),
     "hug": TouchKind(
         "hug", "soft", "hug",

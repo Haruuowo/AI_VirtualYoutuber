@@ -262,6 +262,16 @@ class PersistentMemory:
         self.facts.append({"user": clean, "friend": clean, "fact": entry, "ts": int(time.time())})
         self._save()
 
+    def forget_friend(self, name: str) -> bool:
+        """Drops a friend entry saved by mistake (her own account was once listed as a player)."""
+        clean = (name or "").strip().lower()
+        kept = [f for f in self.facts if not clean or f.get("friend", "").lower() != clean]
+        if len(kept) == len(self.facts):
+            return False
+        self.facts = kept
+        self._save()
+        return True
+
     def maybe_remember(self, user: str, message: str):
         """Automatically saves notable personal facts or explicit 'remember' statements."""
         if not message or user == "System" or message.startswith("[System:"):
