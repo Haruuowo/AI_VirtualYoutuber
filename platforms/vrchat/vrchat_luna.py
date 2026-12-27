@@ -64,6 +64,7 @@ from platforms.vrchat import initiative, solo_talk  # noqa: E402
 from platforms.vrchat import lean_stare  # noqa: E402
 from platforms.vrchat import emotes  # noqa: E402
 from platforms.vrchat import mood  # noqa: E402
+from platforms.vrchat import body_pick, listen_react  # noqa: E402
 from platforms.vrchat import gemini_ears, local_ears  # noqa: E402
 from platforms.vrchat import reply_wording  # noqa: E402
 from platforms.vrchat.flags import env_flag  # noqa: E402
@@ -555,6 +556,8 @@ class LunaInVRChat:
     def _on_heard(self, ev: LunaEvent):
         self.enqueue(ev)
         self._heard_lines = (getattr(self, "_heard_lines", []) + [(ev.created, ev.user, ev.text)])[-8:]
+        if ev.heard:    # a silent giggle or wave (listen_react.py)
+            listen_react.heard(self, ev.user, ev.text, True, ev.timing.get("heard", ev.created))
         if ev.heard and getattr(self, "face_speaker_enabled", False):
             self._bg(self.face_speaker(ev.user, named=is_luna_mentioned(ev.text),   # look at them right away,
                                        since=ev.timing.get("spoke_end")))           # not only once she replies
@@ -920,6 +923,7 @@ class LunaInVRChat:
             print(f"[mic] side chat ({d.reason}): \"{text}\"")
             if self.crowd is not None:
                 self.crowd.note(HOST_NAME, text, now)   # she still knows what was said
+            listen_react.heard(self, HOST_NAME, text, False, (timing or {}).get("heard"))
             return
         print(f"\n[mic heard {HOST_NAME}] {text}")
         self.osc.typing(True)
@@ -1056,6 +1060,7 @@ class LunaInVRChat:
                         since_spoke=since_spoke)
                     if not d.speak:
                         log.info("[world-ears] (%s: \"%s\")", d.reason, text[:60])
+                        listen_react.heard(self, who, text, False, t_heard)
                         if size != "pair" and self.loop is not None:   # a glance at whoever is talking
                             self.loop.call_soon_threadsafe(self._glance_at, who)
                         continue
@@ -1237,8 +1242,10 @@ class LunaInVRChat:
             # a giggle, a pout or the "absolute cinema" pose in its place, when her words or her mood call for one
             # (a body with no avatar animations has no emotes: the gesture stays as it is)
             avatar_anims = getattr(self.osc, "anims", None)
-            chosen_action = emotes.swap(chosen_action, first[1], first[0], avatar_anims,
-                                        asked=bool(action or self.ai.last_action))
+            asked = bool(action or self.ai.last_action)
+            pick = body_pick.for_reply(self, chosen_action, first[0], first[1], asked)   # her own choice, or None
+            if pick is None:
+                chosen_action = emotes.swap(chosen_action, first[1], first[0], avatar_anims, asked=asked)
             self.world.record_action(chosen_action)
 
             self.speaking = True
@@ -1283,7 +1290,7 @@ class LunaInVRChat:
                     if timing is not None and idx == 0:
                         timing["voice"] = time.time()
                 if move_task is None:
-                    move_task = asyncio.create_task(self.osc.perform(chosen_action))
+                    move_task = asyncio.create_task(pick.perform() if pick else self.osc.perform(chosen_action))
                 elif move_task.done() and emotes.cue(text) == emotes.CINEMA:      # the meme, said later in her reply
                     late = emotes.swap("", emo, text, getattr(self.osc, "anims", None))
                     if late:

@@ -133,6 +133,7 @@ class AnimMap:
     by_name: dict[str, Anim] = field(default_factory=dict)
     by_number: dict[int, Anim] = field(default_factory=dict)
     actions: dict[str, Anim] = field(default_factory=dict)      # action tag -> its animation
+    choices: dict[str, tuple[str, frozenset]] = field(default_factory=dict)     # her own menu (body_pick.py): name -> (when, moments)
     talk: dict[str, list[Anim]] = field(default_factory=dict)   # idle -> the gestures she makes while she talks in it
     talk_moods: dict[str, set[str]] = field(default_factory=dict)   # gesture -> only for these emotions
     fidgets: dict[str, list[Anim]] = field(default_factory=dict)    # idle -> what her hands do in its quiet moments
@@ -161,6 +162,12 @@ class AnimMap:
             anim = amap.by_name.get(str(name).lower())
             if anim is not None and not str(action).startswith("_"):
                 amap.actions[str(action)] = anim
+        choices = sec.get("choices")
+        for name, c in (choices.items() if isinstance(choices, dict) else ()):
+            anim = amap.actions.get(name) or amap.by_name.get(name)
+            if (anim is not None and not anim.loop and isinstance(c, dict) and isinstance(c.get("when"), str)
+                    and isinstance(c.get("moments"), list)):
+                amap.choices[name] = (c["when"], frozenset(map(str, c["moments"])))
         for key, into in (("talk", amap.talk), ("fidgets", amap.fidgets)):
             section = sec.get(key)
             for idle, names in (section.items() if isinstance(section, dict) else ()):

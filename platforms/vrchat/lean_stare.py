@@ -58,16 +58,22 @@ class LeanStare:
         self._rng = rng
         self._last: float | None = None
 
+    def recent(self) -> bool:
+        return self._last is not None and self._clock() - self._last < gap_s()
+
+    def note(self):
+        """She leans in now, chosen elsewhere (body_pick.py): it counts for the gap."""
+        self._last = self._clock()
+
     def swap(self, action: str, anims, seen_s: float) -> str:
         """The gesture she makes: `action`, or the lean in its place."""
         if action not in IDLE_GESTURES or seen_s > SEEN_WITHIN_S or not enabled() or not available(anims):
             return action
-        now = self._clock()
-        if self._last is not None and now - self._last < gap_s():
+        if self.recent():
             return action
         if self._rng.random() >= chance():
             return action
-        self._last = now
+        self.note()
         return ACTION
 
 
@@ -76,3 +82,11 @@ _default = LeanStare()
 
 def swap(action: str, anims, seen_s: float) -> str:
     return _default.swap(action, anims, seen_s)
+
+
+def recent() -> bool:
+    return _default.recent()
+
+
+def note():
+    _default.note()

@@ -95,6 +95,13 @@ class Emotes:
         self._rng = rng
         self._last: dict[str, float] = {}
 
+    def recent(self, emote: str) -> bool:
+        """She made this one within the gap (whoever chose it: also body_pick.py's gestures)."""
+        return self._clock() - self._last.get(emote, -1e9) < gap_s()
+
+    def note(self, emote: str):
+        self._last[emote] = self._clock()
+
     def _take(self, emote: str, anims, gap: float) -> str | None:
         now = self._clock()
         if not available(anims, emote) or now - self._last.get(emote, -1e9) < gap:
@@ -128,3 +135,11 @@ _default = Emotes()
 
 def swap(action: str, emotion: str | None, text: str | None, anims, asked: bool = False) -> str:
     return _default.swap(action, emotion, text, anims, asked)
+
+
+def recent(emote: str) -> bool:
+    return _default.recent(emote)
+
+
+def note(emote: str):
+    _default.note(emote)
