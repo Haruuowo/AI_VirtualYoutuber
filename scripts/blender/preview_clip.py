@@ -1,0 +1,124 @@
+# Blender, headless: play one of her motion tracks (the JSON LunaAnimSetup bakes from) on her model and
+# render it as a video plus a few stills.   blender -b yumeka.blend --python preview_clip.py -- tracks.json out_dir tex_dir [stills]
+import sys, os, json, math
+import bpy
+from mathutils import Quaternion, Vector, Matrix
+
+args = sys.argv[sys.argv.index("--") + 1:]
+tracks_path, out_dir, tex_dir = args[:3]
+n_stills = int(args[3]) if len(args) > 3 else 6
+tr = json.load(open(tracks_path, encoding="utf-8-sig"))
+arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
+scene = bpy.context.scene
+
+# her bones by the names the tracks use (VRM names -> this model's bones)
+def bone_name(vrm: str) -> str:
+    for side, tag in (("left", "_L"), ("right", "_R")):
+        if vrm.startswith(side):
+            part = vrm[len(side):]
+            part = {"ThumbMetacarpal": "ThumbProximal", "ThumbProximal": "ThumbIntermediate", "Toes": "Toe"}.get(part, part)
+            return part + tag
+    return vrm[0].upper() + vrm[1:]
+
+names = [bone_name(b) for b in tr["bones"]]
+missing = [n for n in names if n not in arm.data.bones]
+print("LUNA-BL bones in the tracks:", len(names), "missing on her:", missing)
+col = {n: i for i, n in enumerate(names)}
+rest = {b.name: b.matrix_local.to_quaternion() for b in arm.data.bones}
+hips = arm.data.bones["Hips"]
+print("LUNA-BL hips rest:", tuple(round(v, 3) for v in hips.head_local), "left hand:", tuple(round(v, 3) for v in arm.data.bones["Hand_L"].head_local),
+      "toe:", tuple(round(v, 3) for v in arm.data.bones["Toe_L"].head_local))
+scale = hips.head_local.z / tr["hips_height"] if tr.get("hips_height", 0) > 0.01 else 1.0
+order = []                                   # parents before children
+def walk(b):
+    order.append(b)
+    for c in b.children: walk(c)
+for b in arm.data.bones:
+    if b.parent is None: walk(b)
+
+stride, frames, data = tr["stride"], tr["frames"], tr["data"]
+mean_x = sum(data[f * stride] for f in range(frames)) / frames
+mean_z = sum(data[f * stride + 2] for f in range(frames)) / frames
+fps = int(round(tr["fps"]))
+scene.render.fps = fps
+scene.frame_start, scene.frame_end = 1, frames
+for pb in arm.pose.bones:
+    pb.rotation_mode = "QUATERNION"
+ident = Quaternion()
+for f in range(frames):
+    o = f * stride
+    delta = {}
+    for b in order:
+        if b.name in col:
+            i = o + 3 + 4 * col[b.name]
+            x, y, z, w = data[i:i + 4]
+            d = Quaternion((w, x, z, -y))        # Unity (left-handed, y up, +z forward) -> Blender (z up, -y forward)
+        else:
+            d = delta[b.parent.name] if b.parent else ident
+        delta[b.name] = d
+        dp = delta[b.parent.name] if b.parent else ident
+        pb = arm.pose.bones[b.name]
+        q = rest[b.name].inverted() @ dp.inverted() @ d @ rest[b.name]
+        pb.rotation_quaternion = q
+        pb.keyframe_insert("rotation_quaternion", frame=f + 1)
+    ux, uy, uz = data[o] - mean_x, data[o + 1], data[o + 2] - mean_z
+    off = Vector((-ux, -uz, uy)) * scale
+    pb = arm.pose.bones["Hips"]
+    pb.location = rest["Hips"].inverted() @ off
+    pb.keyframe_insert("location", frame=f + 1)
+
+# flat textures so she looks like herself
+tex = {"Yumeka_Body": "Yumeka_body.png", "Yumeka_Clothes": "Yumeka_clothes.png", "Yumeka_Face": "Yumeka_face.png",
+       "Yumeka_Face_Transparent": "Yumeka_face.png", "Yumeka_Hair": "Yumeka_hair.png", "Yumeka_Hair_Transparent": "Yumeka_hair.png",
+       "Yumeka_Wing_Transparent": "Yumeka_clothes.png"}
+for mat in bpy.data.materials:
+    f = tex.get(mat.name.split(".")[0])
+    if not f or not os.path.exists(os.path.join(tex_dir, f)):
+        continue
+    mat.use_nodes = True
+    nt = mat.node_tree
+    img = nt.nodes.new("ShaderNodeTexImage")
+    img.image = bpy.data.images.load(os.path.join(tex_dir, f), check_existing=True)
+    bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if bsdf:
+        nt.links.new(img.outputs["Color"], bsdf.inputs["Base Color"])
+    nt.nodes.active = img
+for o in bpy.data.objects:                   # the big-chest and underwear-only variants are not what she wears
+    if o.type == "MESH" and o.name in os.environ.get("LUNA_HIDE", "Yumeka_Cos_Jacket").split(","):
+        o.hide_render = True                 # Luna does not wear the jacket
+
+scene.render.engine = "BLENDER_WORKBENCH"
+sh = scene.display.shading
+sh.light = "FLAT"; sh.color_type = "TEXTURE"; sh.show_object_outline = False
+scene.view_settings.view_transform = "Standard"
+scene.world = scene.world or bpy.data.worlds.new("w")
+scene.world.color = (0.72, 0.78, 0.9)
+scene.render.film_transparent = False
+scene.render.resolution_x, scene.render.resolution_y, scene.render.resolution_percentage = 540, 720, 100
+cam = scene.camera
+if cam is None:
+    cd = bpy.data.cameras.new("cam"); cam = bpy.data.objects.new("cam", cd); scene.collection.objects.link(cam); scene.camera = cam
+cam.data.type = "PERSP"; cam.data.lens = 70
+target = Vector((0.0, 0.0, 0.68))
+ang = math.radians(float(os.environ.get("LUNA_CAM_DEG", "20")))
+dist = float(os.environ.get("LUNA_CAM_DIST", "3.1"))
+cam.location = target + Vector((math.sin(ang) * dist, -math.cos(ang) * dist, 0.25))
+cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
+
+name = tr["name"]
+os.makedirs(out_dir, exist_ok=True)
+for k in range(n_stills):
+    scene.frame_set(1 + round(k * (frames - 1) / max(1, n_stills - 1)))
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.filepath = os.path.join(out_dir, f"{name}_still_{k}.png")
+    bpy.ops.render.render(write_still=True)
+if os.environ.get("LUNA_VIDEO", "1") == "1":
+    if hasattr(scene.render.image_settings, "media_type"):
+        scene.render.image_settings.media_type = "VIDEO"       # Blender 5: video is its own media type
+    scene.render.image_settings.file_format = "FFMPEG"
+    scene.render.ffmpeg.format = "MPEG4"; scene.render.ffmpeg.codec = "H264"
+    scene.render.ffmpeg.constant_rate_factor = "MEDIUM"
+    scene.render.filepath = os.path.join(out_dir, f"{name}_")
+    bpy.ops.render.render(animation=True)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, f"{name}.blend"))
+print("LUNA-BL done", name, frames, "frames at", fps, "fps")
