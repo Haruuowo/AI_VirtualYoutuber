@@ -226,7 +226,15 @@ assert sent[-1] == (P, 1), "and round again; a name the avatar does not have is 
 a.tick(calm=False)
 assert sent[-1] == (P, 0)
 calm_for(aa.IDLE_AFTER_S + 0.3)
-assert sent[-1] == (P, 12), "after she talked she takes the other one, not always the first"
+assert sent[-1] == (P, 1), "interrupted inside its turn: the SAME idle comes back, not the next one"
+a.tick(calm=False)
+calm_for(aa.IDLE_AFTER_S + 0.3)
+assert sent[-1] == (P, 1), "however often she is interrupted"
+calm_for(46.0)
+assert sent[-1] == (P, 12), "the next one only when its time is up"
+a.tick(calm=False)
+calm_for(50.0)
+assert sent[-1] == (P, 1), "a turn that ran out while she was busy: on to the next"
 os.environ["VRCHAT_AVATAR_IDLE_SWAP_S"] = "0"
 a, sent, clock = make()
 del sent[:]
@@ -252,6 +260,10 @@ for _ in range(50):
     clock.t += 0.1
     a.tick(calm=False)
 assert sent[-1] == (P, 1), "and it comes back while she is still talking, once she stands"
+n = len(sent)
+for stance in aa.IDLE_KEEPS:            # the stances that come with her replies: her head does them
+    assert a.start(stance) is None and len(sent) == n and a.playing.name == "happy_idle", stance
+assert "stare_smug" in aa.IDLE_KEEPS and "cutesy_idle" in aa.IDLE_KEEPS
 assert a.start("point") is None and sent[-1] == (P, 0), "a gesture of her own still takes over"
 os.environ["VRCHAT_AVATAR_IDLE_TALK"] = "false"         # the old way
 a, sent, clock = make()
@@ -259,6 +271,8 @@ del sent[:]
 calm_for(aa.IDLE_AFTER_S + 0.3)
 a.tick(calm=False)
 assert sent == [(P, 1), (P, 0)], "off: the idle is dropped the moment she talks, as before"
+calm_for(aa.IDLE_AFTER_S + 0.3)
+assert a.start("stare_smug") is None and sent[-1] == (P, 0), "off: her smug stance ends it too, as before"
 os.environ.pop("VRCHAT_AVATAR_IDLE_TALK")
 os.environ.pop("VRCHAT_AVATAR_IDLE")
 print("idle while talking OK")

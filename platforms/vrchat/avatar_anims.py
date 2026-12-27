@@ -24,9 +24,11 @@ VRCHAT_AVATAR_IDLE=<name>    an idle from the table (e.g. happy_idle) she falls 
                              seconds; dropped the moment she talks, acts or walks. Empty = no idle.
                              Several, with commas (cute_idle,vroid_model_pose): she takes turns.
 VRCHAT_AVATAR_IDLE_TALK=false  the idle is dropped the moment she talks, and her streamed talking hands (raised
-                             in front of her) show instead. Default: she keeps the idle while she talks, so
-                             her arms stay in the pose; her head is still tracked. Walking, an action or a
-                             gesture of her own end it either way.
+                             in front of her) show instead. Default: she keeps the idle while she talks and
+                             through the stances that come with nearly every reply (IDLE_KEEPS: her smug
+                             stare is a head tilt, and her head is still tracked in a "pose"), so her arms
+                             stay put. Walking, an action or an arm gesture of her own end it either way.
+                             An idle that was interrupted comes back as the SAME one until its time is up.
 VRCHAT_AVATAR_IDLE_SWAP_S=   how long one idle stays before the next takes over. Not set: somewhere between
                              3 and 5 minutes, picked anew each time. A number = that many seconds; 0 = never.
 Console: `anim` lists them, `anim <name or number>` plays one (a loop stays until `anim off`).
@@ -47,6 +49,7 @@ from platforms.vrchat.flags import env_flag
 
 TABLE_DIR = Path(__file__).resolve().parents[2] / "data" / "avatar_anims"
 IDLE_SWAP_S = (180.0, 300.0)   # with several idles named: one stays 3 to 5 minutes, then the next
+IDLE_KEEPS = ("stare_smug", "cutesy_idle")   # stances her head does: the idle stays under them
 IDLE_AFTER_S = 4.0          # calm for this long before the idle starts
 MODES = ("emote", "pose", "arms")
 _IDLE = "(idle)"            # who started what is playing: an action's name, the idle or the console
@@ -151,6 +154,7 @@ class AvatarAnims:
         self._calm_since: float | None = None
         self._idle_turn = 0                 # which of the named idles is next
         self._idle_until = 0.0
+        self._idle_last: Anim | None = None  # the idle whose turn it is, also while it is interrupted
         self._sent: int | None = None
 
     @property
@@ -185,6 +189,9 @@ class AvatarAnims:
         if not self.active or self._by == _CONSOLE and self.playing is not None:
             return None
         anim = self.map.actions.get(action)
+        if (anim is None and not moving and self._by == _IDLE and action in IDLE_KEEPS
+                and env_flag("VRCHAT_AVATAR_IDLE_TALK", True)):
+            return None                     # a stance of her head: streamed as always, her idle stays on
         if anim is None or moving:          # her own gesture or her legs: nothing of ours in the way
             if self.playing is not None:
                 self.stop()
@@ -232,9 +239,12 @@ class AvatarAnims:
             self._next_idle(idles, now)
 
     def _next_idle(self, idles: list, now: float):
-        idle = idles[self._idle_turn % len(idles)]
-        self._idle_turn += 1
-        self._idle_until = now + (_idle_swap_s() or float("inf"))
+        idle = self._idle_last
+        if idle not in idles or now >= self._idle_until:    # else: interrupted inside its turn, the same one again
+            idle = idles[self._idle_turn % len(idles)]
+            self._idle_turn += 1
+            self._idle_until = now + (_idle_swap_s() or float("inf"))
+            self._idle_last = idle
         self._play(idle, _IDLE, None)
 
     def console(self, text: str) -> str | None:
