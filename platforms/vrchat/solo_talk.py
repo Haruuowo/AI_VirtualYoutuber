@@ -46,10 +46,12 @@ WHAT IT COSTS
   Without it every idle line is one cloud request, and those are scarce (Groq's free tier is
   about 100 requests a day per model), so they are capped: at most VRCHAT_SOLO_CLOUD_PER_HOUR
   (12) in any hour, spread out (at least an hour / that number apart: 5 minutes, so she does not
-  use the hour up in its first minutes and then fall silent), and none while her brain is low
-  (initiative.brain_low: Groq used up or on a spare model), so people talking to her keep
-  getting answers. While Groq's main model is used up that leaves about one idle line every ten
-  minutes; the local model is what gives her the full 15-30 s rhythm. They are counted on the one
+  use the hour up in its first minutes and then fall silent), and none while every Groq pool
+  has refused and a backup is answering (initiative.brain_low), so people talking to her keep
+  getting answers. While only her MAIN Groq model is used up, the spare Groq models may write
+  her idle lines, inside the same cap (Kai's choice, 27 Dec; VRCHAT_SOLO_SPARE=false keeps the
+  spare ones for answering people, which leaves about one idle line every ten minutes). The
+  local model is what gives her the full 15-30 s rhythm. They are counted on the one
   counter for every unprompted line she pays for, initiative.Budget: her will's comments and game
   offers stop at 6 an hour on it (VRCHAT_INITIATIVE_PER_HOUR), her idle lines at 12. An idle line
   never costs a look through her cloud eyes: it uses what vision_refresh_loop already knows.
@@ -64,6 +66,8 @@ SETTINGS (.env; the same block is in .env.example)
   VRCHAT_SOLO_CLOUD_PER_HOUR=12    most cloud-paid idle lines in an hour, spread evenly (12 = at
                                    least 5 minutes apart); 0 or empty = no cap and no spacing;
                                    off = never a cloud-paid idle line (local model or nothing)
+  VRCHAT_SOLO_SPARE=false          no cloud-paid idle line while her main Groq model is used up (the
+                                   spare Groq models are then kept for answering people)
   VRCHAT_SOLO_LOCAL=false          never use the local model for idle lines (every one is cloud-paid)
   VRCHAT_REPLY_CHANCE=0.20         how often she answers a line that was not said to her (crowd.py)
   VRCHAT_CONVO_WINDOW_S=30         she counts as in a conversation this long after she spoke (crowd.py)
@@ -462,8 +466,8 @@ def cloud_refusal(luna, now: float) -> str | None:
     if cap == 0:
         return "cloud-paid idle lines are switched off (VRCHAT_SOLO_CLOUD_PER_HOUR=off)"
     low = initiative.brain_low(getattr(luna, "ai", None), now)
-    if low:
-        return _LOW.get(low, low)
+    if low and not (low == initiative.SPARE and env_flag("VRCHAT_SOLO_SPARE", True)):
+        return _LOW.get(low, low)       # a spare Groq model may write idle lines; a backup (Gemini, local) may not
     if cap is not None:
         if initiative.budget_of(luna).used(now) >= cap:
             return f"that is this hour's {cap} cloud-paid lines of her own"

@@ -950,13 +950,24 @@ async def costs():
         assert not await goes_quiet(me) and me.events.empty() and not cloud.asked
     assert "[solo] kept an idle line to herself: too soon after her last cloud-paid idle line" in out.getvalue(), out.getvalue()
     assert console_view.kind(out.getvalue().strip().splitlines()[-1]) == "detail", "an everyday reason in her chat view"
-    # her brain is low (Groq used up, or on a spare model): no cloud-paid idle line, the requests are for people
-    for low in (dict(groq_out_at=now - 10), dict(model="spare-model", _primary_retry_at=now + 600)):
-        me = new_luna()
-        for key, value in low.items():
-            setattr(me.ai, key, value)
-        who, why = st.source(me, now)
-        assert who == "none" and "answering people" in why, (who, why)
+    # every Groq pool refused and a backup is answering: no cloud-paid idle line, the requests are for people
+    me = new_luna()
+    me.ai.groq_out_at = now - 10
+    who, why = st.source(me, now)
+    assert who == "none" and "answering people" in why, (who, why)
+    # only her MAIN Groq model is used up and a spare one answers: her idle lines may use the spare ones
+    # (Kai's choice, 27 Dec), still inside the hourly cap and the spacing. VRCHAT_SOLO_SPARE=false: not then
+    me = new_luna()
+    me.ai.model, me.ai._primary_retry_at = "spare-model", now + 600
+    assert st.source(me, now)[0] == "cloud", st.source(me, now)
+    me._solo_cloud_at = now - 10.0
+    assert st.source(me, now)[0] == "none" and st.TOO_SOON in st.source(me, now)[1], "the spacing still holds on a spare model"
+    os.environ["VRCHAT_SOLO_SPARE"] = "false"
+    me = new_luna()
+    me.ai.model, me.ai._primary_retry_at = "spare-model", now + 600
+    who, why = st.source(me, now)
+    assert who == "none" and "answering people" in why, (who, why)
+    os.environ.pop("VRCHAT_SOLO_SPARE")
     # the local model is loaded: it writes the line. No cloud request, nothing counted, also while her brain is low
     box = Ollama(loaded={"tiny-test-model"}, answer="[emo:happy] I am starting a sock museum. Entry is one sock. "
                                                     "And a third sentence. And a fourth.")
