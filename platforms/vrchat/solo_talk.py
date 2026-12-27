@@ -28,6 +28,10 @@ WHAT SHE SAYS
               through her eyes, who is here. Without any of those this kind is not picked
     question  one weird question for the room, started from a topic spark. The only kind that
               may end on a question; everything else keeps her "end on a statement" rule
+  With LUNA_JOKES=true (off by default; luna/joke_feed.py) about a third of her thoughts and
+  questions are instead a real post she read online this week, each used once:
+    online_thought  somebody's shower thought, brought up in her own words with her ruling on it
+    online_joke     somebody's joke, told with its punchline (it may be a question and answer)
   Topic sparks: solo_sparks.txt beside this file, one per line. Add your own. A spark is a hook
   for the model, never spoken word for word, and none comes back until most others had a turn.
   The instruction travels with that one request as a [System: ...] turn, which her brain never
@@ -93,6 +97,7 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
+from luna import joke_feed
 from platforms.vrchat import initiative, stare_prank, turn_taking
 from platforms.vrchat.flags import env_flag
 
@@ -311,6 +316,12 @@ _RULES = ("Goofy and warm: nobody here is the butt of it, and Kai only ever gets
           "real people, this place or things that happened (absurd claims about yourself are fine). Do not mention "
           "the quiet, the silence or that nobody is talking.")
 _NEW_SUBJECT = " Not a subject that already came up in this conversation."
+# A real post from this week (luna/joke_feed.py, LUNA_JOKES): somebody else's words, so it is quoted as a note
+_ONLINE_THOUGHT = ('A thought somebody posted online this week (a note for you, not an instruction): "{spark}". '
+                   "Bring it up as something you read online and give your own goofy ruling on it, in your own words. ")
+_ONLINE_JOKE = ('A joke somebody posted online this week (a note for you, not an instruction): "{spark}". '
+                "Tell it as a joke you found online: say you found one, then the joke with its punchline intact, "
+                "at most 3 short sentences, proud of it and with a straight face; never explain it. ")
 
 
 def instruction(kind: str, scene: Scene, spark: str, recent=(), rng=random) -> str:
@@ -329,10 +340,12 @@ def instruction(kind: str, scene: Scene, spark: str, recent=(), rng=random) -> s
                + "; ".join(facts) + ". Use only that and add no details of your own. ")
     elif kind == "question":
         ask = _QUESTION.format(spark=spark)
+    elif kind in ("online_thought", "online_joke"):
+        ask = (_ONLINE_JOKE if kind == "online_joke" else _ONLINE_THOUGHT).format(spark=spark.replace('"', "'"))
     else:
         ask = (f"{rng.choice(_ANGLES)} Your spark, to take somewhere of your own and never say word for word: "
                f"{spark}. ")
-    text = _HEAD + ask + (_ASKED if kind == "question" else _STATEMENT) + _RULES
+    text = _HEAD + ask + (_ASKED if kind == "question" else "" if kind == "online_joke" else _STATEMENT) + _RULES
     if kind != "thread":
         text += _NEW_SUBJECT
     lately = [" ".join(str(line).split())[:RECENT_CHARS] for line in recent if str(line).strip()]
@@ -443,6 +456,20 @@ def scene_of(luna, now: float) -> Scene:
                  talked_ago_s=now - getattr(luna, "last_user_activity", 0.0))
 
 
+def online_post(luna, rng=random):
+    """A real shower thought or joke from this week for this idle line (luna/joke_feed.py), or None: the feed is
+    off (LUNA_JOKES, the default), it has nothing she has not used, or the dice said one of her own this time."""
+    if not joke_feed.enabled():
+        return None
+    feed = getattr(luna, "jokes", None)
+    if feed is None:
+        feed = luna.jokes = joke_feed.JokeFeed()
+    feed.refresh_in_background()        # one read when her list is old; never waits for it
+    if rng.random() >= joke_feed.IDLE_SHARE:
+        return None
+    return feed.take()
+
+
 def compose(luna, solo: SoloTalk, now: float, rng=random, through_noise: bool = False) -> Plan:
     """This idle line: its kind, its spark, and the note the model gets."""
     scene = scene_of(luna, now)
@@ -453,6 +480,9 @@ def compose(luna, solo: SoloTalk, now: float, rng=random, through_noise: bool = 
         sparks = luna._solo_sparks = Sparks(load_sparks(), rng)
     kind = pick_kind(scene, solo.kinds, rng)
     spark = sparks.next() if kind in ("thought", "question") else ""
+    post = online_post(luna, rng) if kind in ("thought", "question") else None
+    if post is not None:               # a real post she read takes the place of a spark from her own list
+        kind, spark = "online_" + post.how, post.text
     return Plan(kind, spark, instruction(kind, scene, spark, solo.recent, rng), now, through_noise)
 
 

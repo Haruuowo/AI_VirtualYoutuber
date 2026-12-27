@@ -28,6 +28,7 @@ KEYS = ("VRCHAT_SOLO_TALK", "VRCHAT_SOLO_MIN_S", "VRCHAT_SOLO_MAX_S", "VRCHAT_SO
 for key in KEYS:
     os.environ.pop(key, None)
 os.environ["LUNA_WEB"] = "false"              # nothing here may reach the web
+os.environ["LUNA_JOKES"] = "false"            # nor read real posts, or use up the ones she has kept
 os.environ["LUNA_GEMINI_BACKUP"] = "false"
 os.environ["OLLAMA_MODEL"] = "tiny-test-model"
 
