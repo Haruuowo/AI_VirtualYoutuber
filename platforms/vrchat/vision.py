@@ -19,6 +19,7 @@ import cv2
 import httpx
 import numpy as np
 from PIL import Image, ImageGrab
+from platforms.vrchat import chatbox_detect
 from platforms.vrchat.flags import env_flag
 
 user32 = ctypes.windll.user32
@@ -792,7 +793,9 @@ def read_chatbox_bubbles(img: Image.Image, known_names: list[str] | None = None,
     except Exception:
         _ocr_log.debug("OCR failed", exc_info=True)
         return []
-    return parse_chatbox_ocr(result, gray, h, w, known_names, tags_out)
+    bubbles = parse_chatbox_ocr(result, gray, h, w, known_names, tags_out)
+    # Text that sits in no chat bubble a detector can find is not chat (chatbox_detect.py, off by default)
+    return chatbox_detect.filter_bubbles(bubbles, arr)
 
 
 # VRChat's own menus (Quick Menu, Launch Pad, world/instance pages, settings). When one is open in
