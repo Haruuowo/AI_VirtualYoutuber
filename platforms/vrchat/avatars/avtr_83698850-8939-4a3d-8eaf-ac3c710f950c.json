@@ -156,6 +156,30 @@
     }
   },
 
+  "marks": {
+    "_about": "Manga marks over her head (platforms/vrchat/manga_marks.py): the free BOOTH item Manga Marks by EclipseForge, put on in Unity by LunaMangaSetup.cs through Modular Avatar. While the parameter holds a mark's number the mark pops up and throbs; 0 = none. The numbers are the item's own. Its number 7 is a heart (Love): not listed, and the code drops it anyway (strictly platonic). emotions: the mark a sentence with that emotion may bring, first choice first; at least gap_s between two marks and repeat_s before the same one again. actions: a gesture or a touch (touch_<kind>) that always brings its mark. set: the item's own switches, sent once when her avatar loads (its Zzz for VRChat's AFK flag is off: Luna decides herself). Sleepy is not brought by anything yet.",
+    "param": "EF_MMK_Mark",
+    "show_s": 1.7,
+    "gap_s": 10,
+    "repeat_s": 40,
+    "marks": {"Anger": 1, "Sweat": 2, "Question": 3, "Surprise": 4, "Sleepy": 5, "Music": 6, "Idea": 8},
+    "set": {"EF_MMK_On": true, "EF_MMK_AFK": false},
+    "emotions": {
+      "annoyed": ["Anger"],
+      "surprised": ["Surprise"],
+      "curious": ["Question", "Idea"],
+      "sad": ["Sweat"],
+      "excited": ["Music"]
+    },
+    "actions": {
+      "dance": "Music",
+      "pout": "Anger",
+      "shrug_big": "Question",
+      "touch_slap": "Anger",
+      "touch_boop": "Surprise"
+    }
+  },
+
   "touch": {
     "_about": "Contact receivers on the avatar that mean someone touched her: avatar parameter name -> headpat | boop | slap | hug (touch.py). Built in Unity by Assets/Editor/LunaSensorSetup.cs: other players only, local only, not synced. Headpat: top of her head, 10 cm sphere, hands and fingers. Boop: nose tip, 2.5 cm, fingers. Slap: cheeks and mouth, 7.5 cm, a hand arriving faster than 1.2 m/s. Hug: chest, 11 cm, another player's torso.",
     "sensors": {"Touch/Headpat": "headpat", "Touch/Boop": "boop", "Touch/Slap": "slap", "Touch/Hug": "hug",

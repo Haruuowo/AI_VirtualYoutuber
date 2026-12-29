@@ -34,6 +34,7 @@ from pythonosc.udp_client import SimpleUDPClient
 from platforms.vrchat import avatar_anims, emotes, eye_focus
 from platforms.vrchat.avatar_profile import AvatarProfile, luna_params
 from platforms.vrchat.face import Face, FaceMap
+from platforms.vrchat.manga_marks import MarkMap, Marks
 from platforms.vrchat.hands import HandMap, Hands
 from platforms.vrchat.motion import HUG_STOP_HR, ramp_step
 from platforms.vrchat.vr_tracker import VirtualVRPoseController
@@ -147,6 +148,7 @@ class VRChatOSC:
         # Her face and fingers (face.py, hands.py): moments that end by themselves in tick_look()
         self.face = Face(self.set_param)
         self.hands = Hands(self.set_param)
+        self.marks = Marks(self.set_param)          # manga marks over her head (manga_marks.py)
         self.anims = avatar_anims.AvatarAnims(self.set_param, on_idle=self._idle_look)
         # What her avatar actually has (avatar_profile.py); None = unknown, send everything as before
         self.set_avatar(None)
@@ -396,6 +398,9 @@ class VRChatOSC:
             self.face.use(FaceMap.from_data(data))
         if self.hands is not None:
             self.hands.use(HandMap.from_data(data))
+        marks = getattr(self, "marks", None)        # not there on a body built without __init__ (tests)
+        if marks is not None:
+            marks.use(MarkMap.from_data(data))
         if self.anims is not None:
             amap = avatar_anims.for_avatar(data, profile.avatar_id) if profile is not None else None
             self.anims.use(amap, amap is not None and profile.has(amap.param))
@@ -433,13 +438,19 @@ class VRChatOSC:
         face.py). force = show it even if the same emotion was just shown (touch reactions)."""
         if self.face is not None:
             self.face.show(emotion, hold_s=hold_s, force=force)
+        marks = getattr(self, "marks", None)
+        if marks is not None:
+            marks.feel(emotion)             # a manga mark over her head, now and then
         if self.anims is not None:
             self.anims.feel(emotion)        # some talking gestures belong to a mood
 
     def apply_touch_face(self, names, hold_s: float | None = None) -> bool:
         """The face her avatar file names for a touch (face "actions": "touch_headpat", "touch_cheek_l", ...): the
         first of `names` it has, for hold_s, also while she talks. False = it names none of them (touch.py then
-        shows the touch's emotion instead)."""
+        shows the touch's emotion instead). A touch with a manga mark of its own (a slap) shows that too."""
+        marks = getattr(self, "marks", None)
+        if marks is not None:
+            any(marks.gesture(n) for n in names)
         if self.face is None:
             return False
         return any(self.face.gesture(n, hold_s=hold_s, firm=True) for n in names)
@@ -478,6 +489,9 @@ class VRChatOSC:
         up, and gives her fingers a little idle life while she is calm."""
         if self.face is not None:
             self.face.tick()
+        marks = getattr(self, "marks", None)
+        if marks is not None:
+            marks.tick()
         if self.hands is not None:
             self.hands.tick(calm=calm)
         if self.anims is not None and not self.showing_hand():      # her avatar idle would take the arm back
@@ -505,6 +519,9 @@ class VRChatOSC:
     async def perform(self, action: str):
         """Executes a named physical behavior: locomotion step, 6-DOF VR arm/head pose, jump."""
         self._show_until = 0.0
+        marks = getattr(self, "marks", None)
+        if marks is not None:
+            marks.gesture(action)           # a gesture with a manga mark of its own (her dance: a music note)
         # An animation inside her avatar for this action (avatar_anims.py): her whole body plays it,
         # and the streamed pose and finger shape below are not sent on top of it
         anim_s = self.anims.start(action, moving=self._walking()) if self.anims is not None else None

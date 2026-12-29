@@ -363,7 +363,8 @@ def write_config(root, avatar_id, params, name="LUNA"):
 OLD_LIST = [param(n, "Bool") for n in ("Face/Cheek", "Face/Sweat", "Face/Tear", "Face/KirakiraEye",
                                        "Face/HeartEye", "Cos/Shoes")] + [
     param("VelocityMagnitude", "Float", settable=False)]                    # saved before the re-publish
-NEW_LIST = OLD_LIST + [param(PARAM, "Int"), param("Luna/HandL", "Int"), param("Luna/HandR", "Int")] + [
+NEW_LIST = OLD_LIST + [param(PARAM, "Int"), param("Luna/HandL", "Int"), param("Luna/HandR", "Int"),
+                       param("EF_MMK_Mark", "Int"), param("EF_MMK_On", "Bool"), param("EF_MMK_AFK", "Bool")] + [  # manga marks
     param(n, "Float", settable=False) for n in luna_params(data)[1]]     # head radar, touch sensors, wall rays
 
 osc_root = Path(tempfile.mkdtemp()) / "OSC"
@@ -425,7 +426,7 @@ osc, sent = make_osc()
 osc.set_avatar(load_avatar(LUNA_AVATAR_ID, osc_root), data)
 osc.vr_tracker = types.SimpleNamespace(speaking=True, HOLD_POSES=(), trigger_pose=lambda *a, **k: None)
 osc.apply_emotion_face("sad")
-sad_face = sent[-1]
+sad_face = [m for m in sent if m[0] == face_addr][-1]     # (a manga mark may follow it)
 asyncio.run(osc.perform("wave"))
 assert [m for m in sent if m[0] == face_addr][-1] == sad_face, "talking: the wave does not paint over her sad face"
 # ... but an emote inside her avatar brings its own face, also mid-sentence (VRCHAT_EMOTE_FACES=false: it does not)

@@ -38,6 +38,7 @@ from platforms.vrchat import avatar_anims, wall_sense
 from platforms.vrchat.face import FaceMap
 from platforms.vrchat.flags import env_flag
 from platforms.vrchat.hands import HandMap
+from platforms.vrchat.manga_marks import MarkMap
 from platforms.vrchat.world_watcher import default_vrc_log_dir
 
 log = logging.getLogger("luna.avatar_profile")
@@ -160,7 +161,7 @@ def touch_sensors(data: dict | None) -> dict[str, str]:
 def luna_params(data: dict | None) -> tuple[list[str], list[str]]:
     """(parameters Luna sets, parameters Luna reads) on this avatar, from our notes on it."""
     sets: list[str] = []
-    for part in (FaceMap.from_data(data), HandMap.from_data(data)):
+    for part in (FaceMap.from_data(data), HandMap.from_data(data), MarkMap.from_data(data)):
         if part is not None:
             sets += [n for n in part.params() if n not in sets]
     anim_param = avatar_anims.param_for(data)      # only with VRCHAT_AVATAR_ANIMS on
